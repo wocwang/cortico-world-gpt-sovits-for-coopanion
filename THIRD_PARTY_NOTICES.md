@@ -31,3 +31,5 @@
 | fast_langdetect lid.176.bin | [fastText](https://fasttext.cc/docs/en/language-identification.html) | CC BY-SA 3.0 |
 | CPython 3.12(运行时包内) | [python-build-standalone](https://github.com/astral-sh/python-build-standalone) | PSF |
 | PyTorch 等 Python 依赖(运行时包内) | PyPI / download.pytorch.org | 各自许可，见运行时包内各包的元数据 |
+| gsv.cpp 一键包（可选，实验后端） | [KakaruHayate/gsv.cpp](https://github.com/KakaruHayate/gsv.cpp)、[GSV.CPP](https://huggingface.co/KakaruHayate/GSV.CPP) | 引擎 MIT；模型为 GPT-SoVITS 权重转换（MIT）；内含 G2PW（Apache-2.0）与 GAG（MIT） |
+| Open JTalk 日语词典（随包，可选） | [r9y9/open_jtalk](https://github.com/r9y9/open_jtalk) | 修改版 BSD（BSD-3-Clause） |

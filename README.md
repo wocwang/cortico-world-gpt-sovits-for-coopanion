@@ -96,7 +96,7 @@
 | 显卡（CUDA） | V2 Pro Plus | 1.90 s | 6.19 s | 0.31 |
 | CPU | V2 Pro Plus | 7.74 s | 6.34 s | 1.22 |
 
-**显卡上两套底模速度只差约一成**，V2 Pro Plus 并没有慢多少；CPU 档比显卡慢 4–5 倍。CPU 档选不了 V5 turbo：我们没在 CPU 上实测过它，社区反馈是慢到出不来，代码里直接挡掉。没有 NVIDIA 但有官方支持的 AMD 显卡时走 ROCm 档（同样是 V5 turbo）：RX 9070 XT / 9070 GRE / 9070、AI PRO R9700、RX 9060 XT、RX 7900 XTX / 7900 XT / 7900 GRE、PRO W7900 / W7800、RX 7800 XT / 7700 XT / 7700、PRO W7700（四套架构：gfx1201 / gfx1200 / gfx1100 / gfx1101；板卡厂系列名如「大地之神」不影响识别，按芯片名匹配），要求 Windows 11、Adrenalin 26.2.2 或更新。ROCm 的内核库文件名会超过 Windows 260 字符的路径上限，所以这一档要先自己开启长路径（系统设置里改注册表 `LongPathsEnabled=1`，插件不会替你改），或者把 Coopanion 装在很短的路径下。其余显卡（含 RX 6000 系列、RX 7600 系、Intel）自动走 CPU 档（v2ProPlus），能出声但慢一些。
+**显卡上两套底模速度只差约一成**，V2 Pro Plus 并没有慢多少；CPU 档比显卡慢 4–5 倍。CPU 档选不了 V5 turbo：我们没在 CPU 上实测过它，社区反馈是慢到出不来，代码里直接挡掉。没有 NVIDIA 但有官方支持的 AMD 显卡时走 ROCm 档（同样是 V5 turbo）：RX 9070 XT / 9070 GRE / 9070、AI PRO R9700、RX 9060 XT、RX 7900 XTX / 7900 XT / 7900 GRE、PRO W7900 / W7800、RX 7800 XT / 7700 XT / 7700、PRO W7700（四套架构：gfx1201 / gfx1200 / gfx1100 / gfx1101；板卡厂系列名如「大地之神」不影响识别，按芯片名匹配），要求 Windows 11、Adrenalin 26.2.2 或更新。ROCm 的内核库文件名会超过 Windows 260 字符的路径上限，所以这一档要先自己开启长路径（系统设置里改注册表 `LongPathsEnabled=1`，插件不会替你改），或者把 Coopanion 装在很短的路径下。其余显卡（含 RX 6000 系列、RX 7600 系、Intel）自动走 CPU 档（v2ProPlus），能出声但慢一些。RDNA2 的 `gfx1031`（RX 6700 / 6750 系列等）在 AMD 官方 ROCm Windows 支持表里是 Runtime ❌ / HIP SDK ❌，插件不会硬上；这类 A 卡建议改用「本地 · gsv.cpp 加速（实验）」，它走 Vulkan、不需要 ROCm，内存也比 CPU 档轻得多（见下方 gsv.cpp 章节）。
 
 **会联网吗？会泄露隐私吗？**
 联网只发生在**下载**运行时与模型的时候；之后所有语音合成都在你电脑上完成，**不上传任何录音与文本**。
@@ -482,6 +482,28 @@ worlds.qqbot.voice.tts       = true
    目录约定见 Cortico `docs/runtimes.md`。每个文件按顺序试多个来源，大小与 SHA-256 对上才算装好。
 
 本机服务以 `runtime/python.exe -I -X utf8 -u api_v2.py` 在运行时根下启动，监听 127.0.0.1 的空闲端口。
+
+### gsv.cpp 加速后端（实验，仅 V5）
+
+「语音」页的语音引擎选「本地 · gsv.cpp 加速（实验）」后，本地推理改走
+[gsv.cpp](https://github.com/KakaruHayate/gsv.cpp)：基于 ggml/Vulkan 的 C++ 引擎，
+只支持 V5 turbo / V5 dev，速度约为 PyTorch 的 3 倍，适合低配或没有 NVIDIA 显卡的机器。
+
+- **只做推理**：训练、ASR、降噪、切片仍要切回「本地（PyTorch）」；不支持 v2ProPlus 与 v1~v4。
+- **两种接法**：填已解压的 gsv.cpp 一键包目录（插件启动 `gsv_server` 与文本前端 sidecar），
+  或填已在运行的 `gsv_server` 地址（插件只连接，不启动进程）。
+- **一键安装**：面板的「安装 gsv.cpp（约 3.2 GB）」优先从 **hf-mirror** 下载、官方 Hugging Face 兜底，
+  按字节数与 SHA-256 校验后解压到 `runtimes/gsv-cpp/<版本>`；国内网络可直接下，不需要手动找包。
+- **参考音频**：4 个内置音色（xll / dfy / female / male）的参考音频与台本随插件包一起发，
+  不需要联网下载；自定义音色沿用你选的参考音频。
+- **日语词典**：gsv.cpp 一键包不带 pyopenjtalk 的日语词典，插件自带 22.6 MB 词典，
+  首次启动自动补进去，避免第一次日语合成去 GitHub 慢速下载。
+- **设备**：默认 Vulkan；老显卡 / 核显可切 CPU（约为实时的十分之一，不建议日常使用）。
+- **AMD / 没有 N 卡**：走 Vulkan，不需要 ROCm；RDNA2（如 `gfx1031` 的 RX 6700 / 6750 系列）
+  也能用。实测 RTX 5070 Ti Laptop 上显存空闲约 2.0 GB、峰值约 2.6 GB，服务 + 文本前端
+  内存约 1.6 GB；对比 PyTorch CPU 档的 4–6 GB 内存，16 GB 机器更不容易被吃满。
+- **局限**：默认 AR Q8，音质略低于 PyTorch；项目较新，接口可能变化。
+  随时可在同一位置切回「本地（PyTorch）」。
 
 ### 自备训练权重细节
 

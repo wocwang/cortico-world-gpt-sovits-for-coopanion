@@ -73,8 +73,19 @@ const voicePanel: WebUiPanel = {
 
     // ---- L0：语音引擎（下拉；放在页首，新用户第一件事就是选本地还是云端）
     const engineSec = ui.section(t.engineTitle, t.engineHint);
-    const engineSel = ui.select({ onChange: (v) => { if (v) void call('setEngine', [v]); } });
-    for (const [value, label] of [['', t.engineChoose], ['local', t.engineLocal], ['cloud', t.engineCloud]] as const) {
+    const engineSel = ui.select({
+      onChange: (v) => {
+        if (!v) return;
+        if (v === 'local:gsv') void call('setEngine', ['local', { localBackend: 'gsv-cpp' }]);
+        else void call('setEngine', [v, { localBackend: 'torch' }]);
+      },
+    });
+    for (const [value, label] of [
+      ['', t.engineChoose],
+      ['local', t.engineLocal],
+      ['local:gsv', t.engineLocalGsv],
+      ['cloud', t.engineCloud],
+    ] as const) {
       const option = ui.h('option', null, label);
       option.value = value;
       engineSel.append(option);
@@ -425,10 +436,73 @@ const voicePanel: WebUiPanel = {
       void refresh();
     }
 
+    // ---- gsv.cpp 加速（实验）：只有选中「本地 · gsv.cpp」时显示
+    const gsvSec = ui.section(t.gsvTitle, t.gsvHint);
+    const gsvLimits = ui.h('div', 'gsv-limits');
+    gsvLimits.append(ui.h('div', 'gsv-detail gsv-warn', t.gsvLimitsTitle));
+    const gsvLimitList = ui.h('ul');
+    for (const text of [t.gsvLimitV5, t.gsvLimitNoTrain, t.gsvLimitQuality, t.gsvLimitVulkan, t.gsvLimitExperimental]) {
+      gsvLimitList.append(ui.h('li', 'gsv-detail', text));
+    }
+    gsvLimits.append(gsvLimitList);
+
+    const gsvDirBox = ui.h('div', 'gsv-cfg');
+    const gsvDirInput = ui.input({ placeholder: t.gsvDirPh });
+    const gsvInstallBtn = ui.button(t.gsvInstall, { variant: 'primary', size: 'sm', onClick: () => void call('gsvInstall') });
+    const gsvCancelBtn = ui.button(t.cancel, { size: 'sm', onClick: () => void call('gsvCancelInstall') });
+    const gsvDirActs = ui.actions();
+    gsvDirActs.append(
+      gsvInstallBtn,
+      gsvCancelBtn,
+      ui.button(t.gsvChooseDir, { size: 'sm', onClick: () => void pickGsvDir() }),
+      ui.button(t.gsvSave, { size: 'sm', onClick: () => void call('setGsvDir', [gsvDirInput.value]) }),
+    );
+    const gsvDirNote = ui.h('div', 'gsv-detail');
+    const gsvJobNote = ui.h('div', 'gsv-detail');
+    gsvJobNote.hidden = true;
+    gsvDirBox.append(ui.h('div', 'gsv-detail', t.gsvDir), gsvDirInput, gsvDirActs, gsvDirNote, gsvJobNote);
+
+    const gsvUrlBox = ui.h('div', 'gsv-cfg');
+    const gsvUrlInput = ui.input({ placeholder: t.gsvUrlPh });
+    const gsvUrlActs = ui.actions();
+    gsvUrlActs.append(ui.button(t.gsvSave, { size: 'sm', onClick: () => void call('setGsvUrl', [gsvUrlInput.value]) }));
+    gsvUrlBox.append(ui.h('div', 'gsv-detail', t.gsvUrl), gsvUrlInput, gsvUrlActs);
+
+    const gsvRows = ui.h('div');
+    const gsvDeviceRow = row(t.gsvDevice, gsvRows);
+    const gsvDeviceSel = ui.select({ onChange: (v) => { if (v) void call('setGsvDevice', [v]); } });
+    for (const [value, label] of [['vulkan', t.gsvDeviceVulkan], ['cpu', t.gsvDeviceCpu]] as const) {
+      const option = ui.h('option', null, label);
+      option.value = value;
+      gsvDeviceSel.append(option);
+    }
+    gsvDeviceRow.acts.append(gsvDeviceSel);
+    const gsvServerRow = row(t.gsvService, gsvRows);
+    const gsvStartBtn = ui.button(t.gsvStart, { size: 'sm', onClick: () => void call('start') });
+    const gsvStopBtn = ui.button(t.gsvStop, { size: 'sm', onClick: () => void call('stop') });
+    gsvServerRow.acts.append(gsvStartBtn, gsvStopBtn);
+
+    const gsvTrainedNote = ui.h('div', 'gsv-detail gsv-warn', t.gsvTrainedIgnored);
+    gsvTrainedNote.hidden = true;
+    const gsvFoot = ui.actions();
+    gsvFoot.append(ui.button(t.gsvBackToTorch, { size: 'sm', onClick: () => void call('setEngine', ['local', { localBackend: 'torch' }]) }));
+    gsvSec.append(gsvLimits, gsvDirBox, gsvUrlBox, gsvRows, gsvTrainedNote, gsvFoot);
+    gsvSec.hidden = true;
+
+    async function pickGsvDir() {
+      if (typeof ctx.pickPath !== 'function') return;
+      try {
+        const picked = await ctx.pickPath({ kind: 'directory', title: t.gsvChooseDir, currentPath: gsvDirInput.value.trim() || undefined });
+        if (!picked) return;
+        gsvDirInput.value = picked;
+        await call('setGsvDir', [picked]);
+      } catch { /* 选择器不可用：保留手动输入 */ }
+    }
+
     // 未选引擎时整组本地设置隐藏；msg 留在外面，引擎相关的报错仍能看到。
     const localBox = ui.h('div');
-    localBox.append(setup, status, models, test);
-    ctx.root.append(engineSec, localBox, restartBar, msg);
+    localBox.append(setup, status, models);
+    ctx.root.append(engineSec, gsvSec, localBox, test, restartBar, msg);
 
     const setPill = (el: HTMLElement, label: string, tone: 'on' | 'off' | 'warn' | 'bad') => {
       el.textContent = label;
@@ -438,9 +512,50 @@ const voicePanel: WebUiPanel = {
     function render(s: PanelState) {
       state = s;
       // 引擎：未选择时只留顶部提示；选好后只显示所选引擎的设置。
-      engineSel.value = s.engine ?? '';
+      const gsv = s.engine === 'local' && s.localBackend === 'gsv-cpp';
+      engineSel.value = gsv ? 'local:gsv' : (s.engine ?? '');
       engineUnset.hidden = s.engine !== null;
-      localBox.hidden = s.engine !== 'local';
+      localBox.hidden = s.engine !== 'local' || gsv;
+      gsvSec.hidden = !gsv;
+      // 试听对两个本地后端都可用；云端与未选择时不显示。
+      test.hidden = s.engine !== 'local';
+      if (gsv) {
+        const g = s.gsv;
+        if (document.activeElement !== gsvDirInput) gsvDirInput.value = g.dir;
+        if (document.activeElement !== gsvUrlInput) gsvUrlInput.value = g.url;
+        const report = g.report;
+        gsvDirNote.textContent = report
+          ? (report.ok ? t.gsvReportReady(report.root) : report.problem ?? '')
+          : (g.dir.trim() ? '' : t.gsvDirMissing);
+        gsvDirNote.classList.toggle('gsv-bad', !!report && !report.ok);
+        // 一键包安装：没装好才显示「安装」；工作中有进度，失败留错误原因。
+        const job = g.job;
+        const installed = !!report?.ok;
+        gsvInstallBtn.hidden = installed || job.phase === 'working';
+        gsvCancelBtn.hidden = job.phase !== 'working';
+        if (job.phase === 'working') {
+          gsvJobNote.hidden = false;
+          gsvJobNote.classList.remove('gsv-bad');
+          gsvJobNote.textContent = `${t.gsvInstalling} ${sizeText(job.done)} / ${sizeText(job.total)}${job.detail ? ` · ${job.detail}` : ''}`;
+        } else if (job.phase === 'error' && !installed) {
+          gsvJobNote.hidden = false;
+          gsvJobNote.classList.add('gsv-bad');
+          gsvJobNote.textContent = `${t.error}: ${job.detail ?? ''}`;
+        } else {
+          gsvJobNote.hidden = true;
+          gsvJobNote.classList.remove('gsv-bad');
+        }
+        gsvDeviceSel.value = g.device;
+        const gs = g.server;
+        if (gs.phase === 'ready' && gs.warmed) setPill(gsvServerRow.pill, gs.external ? t.gsvExternal : t.gsvRunning, 'on');
+        else if (gs.phase === 'starting' || gs.warming) setPill(gsvServerRow.pill, gs.warming ? t.warming : t.starting, 'warn');
+        else if (gs.phase === 'error') setPill(gsvServerRow.pill, t.error, 'bad');
+        else setPill(gsvServerRow.pill, t.stopped, 'off');
+        gsvServerRow.detail.textContent = gs.phase === 'ready' && gs.startMs ? t.startMs(Math.round(gs.startMs / 1000)) : gs.detail ?? '';
+        gsvStartBtn.hidden = gs.phase !== 'stopped' && gs.phase !== 'error';
+        gsvStopBtn.hidden = gs.phase === 'stopped';
+        gsvTrainedNote.hidden = !g.trainedIgnored;
+      }
       engineCloudNote.hidden = s.engine !== 'cloud';
       if (s.engine === 'cloud') engineCloudNote.textContent = `${cloudSummary(s, t)} · ${t.engineCloudWhere}`;
       // 已有 GPT-SoVITS：先用配置回填一次输入框，之后交给用户自己改。
@@ -458,7 +573,7 @@ const voicePanel: WebUiPanel = {
       if (!setupReady) setupExpanded = false;
       setupNow.textContent = t.setupCurrent(setupPath ? `${setupLabel} · ${setupPath}` : setupLabel);
       syncSetup();
-      const bad = s.engine === 'cloud' ? null : s.mismatch;
+      const bad = s.engine === 'cloud' || gsv ? null : s.mismatch;
       engineMismatch.hidden = !bad;
       if (bad) engineMismatch.textContent = t.modelMismatch(modelLabel(bad.want), modelLabel(bad.current));
       // 推理档
@@ -519,7 +634,7 @@ const voicePanel: WebUiPanel = {
       // 页脚条：只在本地引擎运行/异常时出现；启动中/预热中保持禁用并给出文案。
       const starting = sv.phase === 'starting' || sv.warming;
       if (restartLock && Date.now() - restartLock > 1500 && !starting) restartLock = 0;
-      restartBar.hidden = s.engine !== 'local' || s.backend === 'remote' || sv.phase === 'stopped';
+      restartBar.hidden = gsv || s.engine !== 'local' || s.backend === 'remote' || sv.phase === 'stopped';
       restartBtn.disabled = !!restartLock || starting;
       restartNote.hidden = !starting && sv.phase !== 'error';
       restartNote.textContent = starting
@@ -1010,7 +1125,7 @@ const voicesPanel: WebUiPanel = {
       cloudCard.el.hidden = s.engine !== 'cloud';
       // 台词设置对本地和云端都生效，选了引擎才显示；云端模式下本地权重不参与合成，冲突提示不必露出来。
       speechCard.el.hidden = s.engine === null;
-      const bad = s.engine === 'cloud' ? null : s.mismatch;
+      const bad = s.engine === 'cloud' || (s.engine === 'local' && s.localBackend === 'gsv-cpp') ? null : s.mismatch;
       mismatchNote.hidden = !bad;
       if (bad) mismatchNote.textContent = t.modelMismatch(modelLabel(bad.want), modelLabel(bad.current));
       const summary = cloudSummary(s, t);

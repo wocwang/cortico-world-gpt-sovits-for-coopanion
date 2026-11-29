@@ -89,6 +89,24 @@ export const RUNTIME_ASSETS: Readonly<Record<Tier, RuntimeAsset>> = {
 };
 
 /**
+ * gsv.cpp 一键包（实验后端，仅 V5）：Windows x64，内含引擎、V5 GGUF 模型、文本前端与独立 Python。
+ * 国内优先 hf-mirror，官方 Hugging Face 兜底；SHA-256 与字节数按 v0.1.0 实测钉死。
+ */
+export const GSV_VERSION = '0.1.0';
+export const GSV_ASSET: PinnedFile = {
+  path: `GSV.CPP-win64-${GSV_VERSION}.zip`,
+  bytes: 3_391_530_739,
+  sha256: '852eaceb994d7e7422c62cb8153e80f19b2d759382e744d98ba186b3f16fccab',
+  sources: [
+    `https://hf-mirror.com/KakaruHayate/GSV.CPP/resolve/main/windows/GSV.CPP-win64-${GSV_VERSION}.zip`,
+    `https://huggingface.co/KakaruHayate/GSV.CPP/resolve/main/windows/GSV.CPP-win64-${GSV_VERSION}.zip`,
+  ],
+};
+
+/** 解压后实测约 3.89 GB；下载 + 解压至少留 8 GB。 */
+export const GSV_EXTRACT_BYTES = 4_180_000_000;
+
+/**
  * 每档用的模型版本，即 api_v2 配置里的 `version`。ROCm 档和显卡档同为 v5turbo，
  * 权重与显卡档共用，不额外下载；CPU 档用 v2ProPlus。
  */

@@ -131,6 +131,17 @@ export interface GptSovitsConfigSection {
    * 空串 = 新装还没选（面板只显示选择提示）；此时合成按本地走，与旧版默认一致。
    */
   ttsEngine: '' | 'local' | 'cloud';
+  /**
+   * 本地后端：`torch` = 原 GPT-SoVITS；`gsv-cpp` = ggml/Vulkan 加速版（实验性）。
+   * 只在 `ttsEngine` 为 local 时生效；云端与 PyTorch 链路都不受影响。
+   */
+  localBackend: 'torch' | 'gsv-cpp';
+  /** gsv.cpp 一键包解压目录；填了才由插件启动。 */
+  gsvCppDir: string;
+  /** 已在运行的 gsv_server 地址；填了就不启动本地进程。 */
+  gsvCppUrl: string;
+  /** gsv.cpp 推理设备：vulkan 优先；老驱动/核显可切 cpu（很慢）。 */
+  gsvCppDevice: 'vulkan' | 'cpu';
   /** 云端基址（到 `/v1` 这一层；也可以直接写到 `/audio/speech`）。 */
   cloudBaseUrl: string;
   /**
@@ -212,6 +223,10 @@ export const GPT_SOVITS_DEFAULTS: GptSovitsConfigSection = {
   playbackLead: 0,
   promptLanguage: 'zh',
   ttsEngine: '',
+  localBackend: 'torch',
+  gsvCppDir: '',
+  gsvCppUrl: '',
+  gsvCppDevice: 'vulkan',
   cloudBaseUrl: 'https://api.openai.com/v1',
   cloudProvider: '',
   cloudRegion: 'eastus',
@@ -239,6 +254,14 @@ export const AUDIO_BACKEND_VALUES = ['auto', 'wasapi', 'directsound', 'system'] 
 export const PROMPT_LANGUAGE_OPTIONS = `${GPT_SOVITS_ID}:prompt-language`;
 export const TEXT_LANGUAGE_OPTIONS = `${GPT_SOVITS_ID}:text-language`;
 export const VOICE_OPTIONS = `${GPT_SOVITS_ID}:voice`;
+export const LOCAL_BACKEND_OPTIONS = `${GPT_SOVITS_ID}:local-backend`;
+/** 本地后端的可选值；schema 的 enum 与下拉共用。 */
+export const LOCAL_BACKEND_VALUES = ['torch', 'gsv-cpp'] as const;
+
+/** 老配置或手填值归一：认不出的一律按 PyTorch，不让一个错值把本地服务卡死。 */
+export function normalizeLocalBackend(value: unknown): 'torch' | 'gsv-cpp' {
+  return value === 'gsv-cpp' ? 'gsv-cpp' : 'torch';
+}
 
 const TEXT = {
   zh: {
@@ -248,7 +271,16 @@ const TEXT = {
     groupLink: { title: '与其他插件联动', description: '把语音交给 QQ 等插件：旧 QQ 插件（cortico-world-qq-final / NapCat）用本地语音接口，QQ Bot 插件（cortico-world-qqbot）用音频句柄，最老的 QQ 插件（cortico-world-qq）也吃句柄。可按插件分别开启，互不冲突。' },
     groupService: { title: '推理服务', description: '推理档、随程序自启、闲置停服，以及改用自备运行时目录或已有服务。' },
     preset: { title: '音色', description: '预设或已保存的音色（音色名后 ✓ 表示已配置完整）。添加、改名、换音频/权重都在「音色」页里做。' },
-    engine: { title: '语音引擎', description: '本地 = 本机 GPT-SoVITS（底模/权重/音色都只在这边生效）；云端 = OpenAI 兼容的 /audio/speech，不占显卡。手动切换；云端模式不需要装运行时。主入口在「语音」页顶部的下拉；未选择时按本地合成。' },
+    engine: { title: '语音引擎', description: '本地 = 本机 GPT-SoVITS（底模/权重/音色都只在这边生效）；本地还可选 gsv.cpp 加速（实验，仅 V5）；云端 = OpenAI 兼容的 /audio/speech，不占显卡。手动切换；云端模式不需要装运行时。主入口在「语音」页顶部的下拉；未选择时按本地合成。' },
+    localBackend: {
+      title: '本机推理后端',
+      torch: 'PyTorch（原版）',
+      gsvcpp: 'gsv.cpp 加速（实验，仅 V5）',
+      description: 'PyTorch 支持 v1~v5、训练、ASR 与降噪；gsv.cpp 基于 ggml/Vulkan，只做 V5 推理，速度快约 3 倍，适合低配或没有 NVIDIA 显卡的机器。选 gsv.cpp 后，「语音」页会显示目录/已有服务/设备与启动按钮。',
+    },
+    gsvCppDir: { title: 'gsv.cpp 目录', description: '已解压的 gsv.cpp 一键包目录（含 gsv_server、models 与文本前端）。填了由插件启动；也可以改用下面的已有服务地址。' },
+    gsvCppUrl: { title: '已有的 gsv.cpp 服务地址', description: '已经自己启动了 gsv_server 时填这里（如 http://127.0.0.1:9880），插件只连接、不再启动进程。' },
+    gsvCppDevice: { title: 'gsv.cpp 推理设备', vulkan: 'Vulkan（推荐）', cpu: 'CPU（很慢）', description: '有 Vulkan 1.2 驱动就选 Vulkan；老显卡或核显跑不起来时，可切 CPU 兜底（约为实时的十分之一，不建议日常使用）。' },
     cloudBase: { title: '云端地址', description: 'OpenAI 兼容接口的基址，填到 /v1 这一层（如 https://api.openai.com/v1）；也可以直接填完整的 …/audio/speech。Azure 用下面的区域拼主机，不用这一栏。' },
     cloudProvider: { title: '云端语音服务商', description: '「音色」页云端卡顶部选中哪家，就按哪家的默认地址、字段、鉴权与请求体发送。选「自定义（OpenAI 兼容）」保持原行为；认不出的服务或老配置也按它处理。' },
     cloudRegion: { title: 'Azure 区域', description: '只给 Azure 用，如 eastus、eastasia；决定 https://{区域}.tts.speech.microsoft.com。' },
@@ -311,7 +343,16 @@ const TEXT = {
     groupLink: { title: 'Other plugins (QQ voice)', description: 'Hand the voice to QQ: the old plugin (cortico-world-qq-final / NapCat) calls the local voice API, the QQ Bot plugin (cortico-world-qqbot) takes an audio handle, and the oldest one (cortico-world-qq) takes a handle too. Each can be switched on separately.' },
     groupService: { title: 'Inference service', description: 'Tier, start with the app, stop-when-idle, and switching to your own runtime directory or an existing server.' },
     preset: { title: 'Voice', description: 'A preset or a saved voice (a ✓ after the name means fully configured). Add, rename and edit voices on the "Voices" page.' },
-    engine: { title: 'Speech engine', description: 'Local = GPT-SoVITS on this machine (base model, weights and voices only apply there); Cloud = an OpenAI-compatible /audio/speech endpoint, no GPU needed. Manual switch; cloud mode needs no runtime at all. The main switch is the dropdown at the top of the "Voice" page; when unset, synthesis uses local.' },
+    engine: { title: 'Speech engine', description: 'Local = GPT-SoVITS on this machine (base model, weights and voices only apply there); local also offers a gsv.cpp accelerator (experimental, V5 only); Cloud = an OpenAI-compatible /audio/speech endpoint, no GPU needed. Manual switch; cloud mode needs no runtime at all. The main switch is the dropdown at the top of the "Voice" page; when unset, synthesis uses local.' },
+    localBackend: {
+      title: 'Local inference backend',
+      torch: 'PyTorch (original)',
+      gsvcpp: 'gsv.cpp accelerator (experimental, V5 only)',
+      description: 'PyTorch covers v1–v5, training, ASR and denoising; gsv.cpp is a ggml/Vulkan engine for V5 inference only, roughly 3× faster, suited to low-end machines or computers without an NVIDIA GPU. Picking gsv.cpp shows folder / existing-service / device rows and a start button on the Voice page.',
+    },
+    gsvCppDir: { title: 'gsv.cpp folder', description: 'An extracted gsv.cpp one-click package (with gsv_server, models and the text frontend). The plugin starts it for you; alternatively use the existing-service URL below.' },
+    gsvCppUrl: { title: 'Existing gsv.cpp service URL', description: 'If you already run gsv_server yourself, put its URL here (e.g. http://127.0.0.1:9880); the plugin only connects and starts no process.' },
+    gsvCppDevice: { title: 'gsv.cpp device', vulkan: 'Vulkan (recommended)', cpu: 'CPU (very slow)', description: 'Use Vulkan when a Vulkan 1.2 driver is available; if an old GPU or iGPU cannot run it, CPU is a fallback (about a tenth of real time, not for daily use).' },
     cloudBase: { title: 'Cloud base URL', description: 'Base URL of the OpenAI-compatible API up to /v1 (for example https://api.openai.com/v1); a full …/audio/speech endpoint also works. Azure builds the host from the region below instead.' },
     cloudProvider: { title: 'Cloud speech provider', description: 'The provider picked at the top of the cloud card switches defaults, visible fields, auth and request shape. "Custom (OpenAI-compatible)" keeps the old behaviour and is also the fallback for unknown providers or old configs.' },
     cloudRegion: { title: 'Azure region', description: 'Azure only, e.g. eastus or eastasia; determines https://{region}.tts.speech.microsoft.com.' },
@@ -380,6 +421,11 @@ export function tierOptions(language: Language, platform: Platform = process.pla
 export function modelVersionOptions(language: Language): Array<{ value: string; label: string }> {
   const t = pick(language, TEXT).voiceModel;
   return [{ value: 'auto', label: t.auto }, { value: 'v5turbo', label: t.v5turbo }, { value: 'v2ProPlus', label: t.v2ProPlus }];
+}
+
+export function localBackendOptions(language: Language): Array<{ value: string; label: string }> {
+  const t = pick(language, TEXT).localBackend;
+  return [{ value: 'torch', label: t.torch }, { value: 'gsv-cpp', label: t.gsvcpp }];
 }
 
 /** WASAPI / DirectSound 是 Windows 的音频接口；macOS 用系统的 afplay，只留「自动」。 */
@@ -500,6 +546,17 @@ export function configGroups(language: Language): ConfigGroup[] {
         title: t.groupService.title,
         description: t.groupService.description,
         properties: {
+          [`${K}.localBackend`]: {
+            type: 'string',
+            title: t.localBackend.title,
+            description: t.localBackend.description,
+            enum: [...LOCAL_BACKEND_VALUES],
+            'x-options': LOCAL_BACKEND_OPTIONS,
+            'x-hot': true,
+          },
+          [`${K}.gsvCppDir`]: { type: 'string', title: t.gsvCppDir.title, description: t.gsvCppDir.description, 'x-path': { kind: 'directory' }, 'x-hot': true },
+          [`${K}.gsvCppUrl`]: { type: 'string', title: t.gsvCppUrl.title, description: t.gsvCppUrl.description, 'x-hot': true },
+          [`${K}.gsvCppDevice`]: { type: 'string', title: t.gsvCppDevice.title, description: t.gsvCppDevice.description, enum: ['vulkan', 'cpu'], 'x-hot': true },
           [`${K}.tier`]: { type: 'string', title: t.tier.title, description: t.tier.description, 'x-options': TIER_OPTIONS, 'x-hot': true },
           // 也写一份 enum：有的渲染器只认 enum 才画下拉，光有 x-options 会退化成一个手填的输入框。
           [`${K}.voiceModel`]: {

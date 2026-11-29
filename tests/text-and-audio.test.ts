@@ -179,6 +179,16 @@ describe('languageWords', () => {
     expect(languageWords('en', 'ja').rule).toContain('Japanese translation');
     expect(languageWords('en', 'en').name).toBe('English');
   });
+
+  it('配了翻译模型时改为照抄气泡原文，由插件翻译，避免拆成两轮', () => {
+    const zh = languageWords('zh', 'ja', true);
+    expect(zh.rule).toContain('逐字相同');
+    expect(zh.rule).toContain('插件会自动');
+    expect(zh.rule).not.toContain('日语翻译');
+    const en = languageWords('en', 'ja', true);
+    expect(en.rule).toContain('verbatim');
+    expect(en.rule).toContain('this plugin translates');
+  });
 });
 
 // 预设音色按语音语言换同音色的参考；没有对应语言的参考就回退默认。

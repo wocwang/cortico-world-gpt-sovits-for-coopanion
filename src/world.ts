@@ -13,21 +13,23 @@
  * 随下一批事件送达(piggyback),不单独唤醒 bot。
  */
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, extname, join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Language } from 'cortico/core/language.ts';
-import type { Logger, ToolDef, ToolOutcome, World, WorldHost, WorldLamp, WorldWebUiDecl } from 'cortico/core/types.ts';
+import type { EventEnvelope, Logger, ToolDef, ToolOutcome, World, WorldHost, WorldLamp, WorldWebUiDecl } from 'cortico/core/types.ts';
 import type { DeepPartial } from 'cortico/world.ts';
 import { nowIso } from 'cortico/core/util.ts';
 import { normalizeVoiceModel, officialVoice, OUTPUT_GAIN, resolveModelVersion, RUNTIME_ASSETS, RUNTIME_EXTRACT_BYTES, RUNTIME_VERSION, voiceModelNeedsNormalizing, weightPaths, type ModelVersion } from './catalog.ts';
 import { synthCloud } from './cloud.ts';
 import { cloudProvider, hiddenCloudProviderId, providerIdForStore, resolveCloudProvider } from './cloud-providers.ts';
 import { findFolders, inspectFolder, isLocalService, probeService } from './gptsovits-folder.ts';
+import { GsvCppServer, gsvSynthesize, inspectGsvDir, type GsvReport, type GsvServerState } from './gsv-cpp.ts';
+import { GsvJob } from './gsv-install.ts';
 import { defaultCloudVoices, effectiveCloudVoiceId, effectiveCloudVoices, fetchCloudVoices, isOpenAiBase, OPENAI_VOICES, type CloudVoice } from './cloud-voices.ts';
 import { CloudKeyStore } from './secret-store.ts';
 import { dirBytes, topLevelBytes } from './disk.ts';
 import { detectGpus, fallbackToCpu, pickTier, type AmdProbe, type GpuVendor } from './gpu.ts';
-import { AUDIO_BACKEND_OPTIONS, configGroups, DEVICE_OPTIONS, GPT_SOVITS_ID, MODEL_VERSION_OPTIONS, PROMPT_LANGUAGE_OPTIONS, REF_MAX_SECONDS, REF_MIN_SECONDS, RVC_INDEX_MAX, RVC_INDEX_MIN, RVC_PROTECT_MAX, RVC_PROTECT_MIN, RVC_TIMEOUT_MAX, RVC_TIMEOUT_MIN, TEXT_LANGUAGE_OPTIONS, TIER_OPTIONS, VOICE_OPTIONS, audioBackendOptions, modelVersionOptions, promptLanguageOptions, systemDeviceLabel, textLanguageOptions, tierOptions, type GptSovitsConfigSection, type Tier } from './config.ts';
+import { AUDIO_BACKEND_OPTIONS, configGroups, DEVICE_OPTIONS, GPT_SOVITS_ID, LOCAL_BACKEND_OPTIONS, MODEL_VERSION_OPTIONS, PROMPT_LANGUAGE_OPTIONS, REF_MAX_SECONDS, REF_MIN_SECONDS, RVC_INDEX_MAX, RVC_INDEX_MIN, RVC_PROTECT_MAX, RVC_PROTECT_MIN, RVC_TIMEOUT_MAX, RVC_TIMEOUT_MIN, TEXT_LANGUAGE_OPTIONS, TIER_OPTIONS, VOICE_OPTIONS, audioBackendOptions, localBackendOptions, modelVersionOptions, normalizeLocalBackend, promptLanguageOptions, systemDeviceLabel, textLanguageOptions, tierOptions, type GptSovitsConfigSection, type Tier } from './config.ts';
 import { effectiveWeights, emptyWeights, NEW_VOICE_PRESET, newCustomVoiceId, selectedCustomVoice, UNNAMED_VOICE, validateCustomVoice, type CustomVoice } from './custom-voice.ts';
 import { startHttpTts, SING_MARK, type HttpTtsHandle, type SynthResult, type TtsJob } from './http-tts.ts';
 import { channelWords, languageWords, panelText, qqbotWords, shareWords, stateWords } from './i18n.ts';
@@ -37,7 +39,7 @@ import { RvcLink, type RvcProbe } from './rvc-link.ts';
 import { SovitsServer, type ServerState } from './server.ts';
 import { customVoiceOptions, registerCustomVoiceOptions } from './voice-options.ts';
 import { promptLanguageOf, spokenReceipt, speechText, synthLangFor, ttsPlain, ttsSafe } from './speech-text.ts';
-import { isConnectionDrop, parseWavHeader, synthesize, switchWeights, type SpeechLang, type SynthRequest } from './synth.ts';
+import { isConnectionDrop, parseWavHeader, synthesize, switchWeights, type PcmChunk, type SpeechLang, type SynthRequest } from './synth.ts';
 import { SOVITS_TOOL_DECLS } from './tools.ts';
 import { TrainerManager } from './trainer.ts';
 import { translateTo } from './translate.ts';
@@ -53,6 +55,8 @@ const ENV_PROMPT_FILES = {
 
 /** 包内预设参考音频的路径特征：`assets/voices/<名>.wav`，含分语言的 `dfy.zh.wav` / `dfy.en.wav`。 */
 const PRESET_PATH = /[\\/]assets[\\/]voices[\\/][^\\/]+\.wav$/i;
+/** 随包预设参考音频目录；gsv.cpp 启动时要作为 `--allow-path` 放行。 */
+const PRESET_VOICE_DIR = fileURLToPath(new URL('../assets/voices', import.meta.url));
 
 /**
  * 预设音色在这个语音语言下的参考文件；没有对应语言的参考（或文件缺失）时回退到预设的默认语言。
@@ -83,6 +87,18 @@ const WARMUP_TEXT: Record<SpeechLang, string> = {
 /** `sovits_speak` 等第一块音频的上限;超时照常返回，声音晚到。 */
 const SPEAK_WAIT_MAX_MS = 3000;
 
+/**
+ * gsv.cpp 的首块音频来得比 PyTorch 早得多：模型还在下一轮生成 `pet_say`，声音就已经响了。
+ * 这一句开播前最多等气泡这么久（`pet_say` 的桌面宠记录事件），等不到就照常出声。
+ */
+const BUBBLE_WAIT_MAX_MS = 2200;
+/** 气泡比上一声还新时说明模型把顺序倒过来了，气泡已经在台上，不再等；再老就不算这句的气泡。 */
+const BUBBLE_FRESH_MS = 60_000;
+
+/** gsv.cpp 的采样参数：V5 turbo 是 4 步 / cfg 0；v5dev 需要 32 步 / 1.3，留给以后按 voice 细化。 */
+const GSV_SAMPLE_STEPS = 4;
+const GSV_CFG_RATE = 0;
+
 /** 开着「交给其他插件」时等整句音频的上限；超过就只回执文字，不附音频。 */
 const SHARE_WAIT_MAX_MS = 45_000;
 
@@ -103,6 +119,11 @@ interface QueuedLine {
   at: number;
   /** true = 只合成不本机外放（这一句是发给别的渠道的）。 */
   silent: boolean;
+  /**
+   * 非 0 时先等这一光标之后出现的 `pet_say` 气泡再开播；值是 `sovits_speak` 调用时的事件游标 + 1。
+   * 只有 gsv.cpp 后端、本机外放、面板试听之外的句子才会带上它。
+   */
+  bubbleFrom: number;
   /** 这一句开始出声（或失败、被清空、超时）时调用一次。 */
   started: () => void;
   /** 整句 PCM 就绪（或失败、被清空）时调用一次；`null` 表示这次没有音频。 */
@@ -176,6 +197,8 @@ export function panelOptionsFor(kind: unknown, language: Language): Array<{ valu
       return promptLanguageOptions();
     case TIER_OPTIONS:
       return tierOptions(language);
+    case LOCAL_BACKEND_OPTIONS:
+      return localBackendOptions(language);
     case MODEL_VERSION_OPTIONS:
       return modelVersionOptions(language);
     case AUDIO_BACKEND_OPTIONS:
@@ -197,6 +220,14 @@ export class GptSovitsWorld implements World {
   private readonly runtime: RuntimeJob;
   private readonly weights: WeightsJob;
   private server: SovitsServer;
+  /** gsv.cpp 加速后端（实验，仅 V5）；只在 localBackend = gsv-cpp 时使用。 */
+  private gsv: GsvCppServer;
+  /** gsv.cpp 一键包的下载/安装任务。 */
+  private readonly gsvJob: GsvJob;
+  /** 本次 gsv.cpp 启动时放行的参考音频目录；换到未放行的目录要重启服务。 */
+  private gsvAllowedDirs = new Set<string>();
+  /** gsv.cpp 目录探测结果缓存；面板每秒轮询，没必要每次都 readdir。 */
+  private gsvReportCache: { root: string; at: number; report: GsvReport } | null = null;
   private readonly player: Player;
   private readonly queue: QueuedLine[] = [];
   private pumping = false;
@@ -205,6 +236,8 @@ export class GptSovitsWorld implements World {
   private currentStart: (() => void) | null = null;
   private warming = false;
   private warmed = false;
+  /** 最近一次真正写进声卡的时刻；气泡比它新，说明这句的气泡已经先显示了。 */
+  private lastSoundAt = 0;
   private lastError: string | null = null;
   /** 最近一句真正送进合成器的文字：语音语言是 en/ja/ko 时这里是译文，和气泡本来就不同。 */
   private lastSpoken: { text: string; translated: boolean; at: string } | null = null;
@@ -277,6 +310,8 @@ export class GptSovitsWorld implements World {
     });
     this.weights = new WeightsJob(opts.modelsRoot, () => this.version(), () => officialVoice(this.cfg.voice.preset)?.files ?? [], () => opts.dataDir);
     this.server = new SovitsServer(this.log);
+    this.gsv = new GsvCppServer(this.log);
+    this.gsvJob = new GsvJob(() => opts.runtimesRoot(), async () => { this.hush(); await this.gsv.stop(); });
     this.player = new Player({
       device: () => opts.cfg.outputDevice,
       backend: () => opts.cfg.audioBackend ?? 'auto',
@@ -326,6 +361,36 @@ export class GptSovitsWorld implements World {
   /** 合成用引擎：没选时按本地走，与 0.6.x 的默认一致，免得还没选就发不出声。 */
   private engine(): 'local' | 'cloud' {
     return this.engineSelected() ?? 'local';
+  }
+
+  /** 本地后端：PyTorch 原版，或 gsv.cpp 加速（实验，仅 V5）。 */
+  private localBackend(): 'torch' | 'gsv-cpp' {
+    return normalizeLocalBackend(this.cfg.localBackend);
+  }
+
+  /** 只有「本地 + gsv.cpp」才走加速链路；云端与 PyTorch 分支完全不受影响。 */
+  private gsvActive(): boolean {
+    return this.engine() === 'local' && this.localBackend() === 'gsv-cpp';
+  }
+
+  /** 生效的 gsv.cpp 目录：配置优先；没配但插件装好了就用安装目录。 */
+  private gsvDir(): string {
+    const configured = (this.cfg.gsvCppDir ?? '').trim();
+    if (configured) return configured;
+    return this.gsvJob.status().phase === 'ready' ? this.gsvJob.dir() : '';
+  }
+
+  /** gsv.cpp 目录探测；结果缓存 5 秒，面板每秒轮询时不反复扫目录。 */
+  private gsvReport(): GsvReport | null {
+    const root = this.gsvDir();
+    if (!root) return null;
+    const now = Date.now();
+    if (this.gsvReportCache && this.gsvReportCache.root === root && now - this.gsvReportCache.at < 5000) {
+      return this.gsvReportCache.report;
+    }
+    const report = inspectGsvDir(root);
+    this.gsvReportCache = { root, at: now, report };
+    return report;
   }
 
   /** 生效的云端服务商：显式选的优先；空串按地址推断（老配置升级后行为不变）。 */
@@ -560,6 +625,8 @@ export class GptSovitsWorld implements World {
    * 换失败只警告，并尽量退回上一组权重;同一条配置不重复试。
    */
   private async applyWeights(url: string): Promise<void> {
+    // gsv.cpp 只认 GGUF，没有 /set_sovits_weights；自训练权重在 v1 明确不支持。
+    if (this.gsvActive()) return;
     // 已有服务在另一台机器上时，权重/参考音频路径在对面不存在；按约定只提示、不切。
     const backend = this.backend();
     if (backend.kind === 'remote' && !isLocalService(backend.url)) {
@@ -595,6 +662,12 @@ export class GptSovitsWorld implements World {
    * 上一次失败也清掉（换过音色就该重试，不能因为一次失败一直沿用旧权重）。
    */
   private syncWeightsAfterVoiceChange(): void {
+    if (this.gsvActive()) {
+      // gsv.cpp 的 --allow-path 只能在启动时给；换到未放行的参考目录时重启一次。
+      const audio = this.voice()?.audio;
+      if (audio && !this.gsvAllowedDirs.has(dirname(audio)) && this.url()) void this.restartServer();
+      return;
+    }
     this.weightsFailed = '';
     const url = this.url();
     if (!url || this.server.state().phase !== 'ready') return;
@@ -660,6 +733,7 @@ export class GptSovitsWorld implements World {
 
   /** 训练页的门槛：只有托管安装且运行时就绪才放行，否则把原因直接抛给面板。 */
   private trainerGate(): TrainerManager {
+    if (this.gsvActive()) throw new Error('gsv.cpp 只做推理，不能训练；请切回「本地（PyTorch）」再训练。');
     const b = this.backend();
     if (b.kind === 'remote') throw new Error('当前是「已有服务」模式：训练需要本机运行时。');
     if (b.kind === 'own') throw new Error('自备运行时目录不支持训练面板，请直接用该目录里的 webui.py。');
@@ -669,6 +743,10 @@ export class GptSovitsWorld implements World {
 
   /** 能接合成请求的地址;本机服务要预热完。 */
   private url(): string | null {
+    if (this.gsvActive()) {
+      const st = this.gsv.state();
+      return st.phase === 'ready' && this.warmed ? st.url : null;
+    }
     const b = this.backend();
     if (b.kind === 'remote') return b.url;
     const st = this.server.state();
@@ -804,7 +882,7 @@ export class GptSovitsWorld implements World {
 
   envPromptVars(): Record<string, string> {
     const w = stateWords(this.cfg.promptLanguage);
-    const lang = languageWords(this.cfg.promptLanguage, this.cfg.textLang);
+    const lang = languageWords(this.cfg.promptLanguage, this.cfg.textLang, this.autoTranslate());
     return {
       'sovits.state': this.stateFor(w),
       'sovits.language': `${lang.name}——${lang.rule}`,
@@ -818,7 +896,7 @@ export class GptSovitsWorld implements World {
     if (!this.voice()) return this.voiceIssue ?? w.noVoice;
     if (this.url()) return w.available;
     if (this.sleeping) return w.asleep;
-    const st = this.server.state();
+    const st = this.gsvActive() ? this.gsv.state() : this.server.state();
     if (st.phase === 'error') return w.error(st.detail ?? '');
     if (st.phase === 'starting' || this.warming || this.launching) return w.starting;
     return w.notInstalled;
@@ -827,7 +905,7 @@ export class GptSovitsWorld implements World {
   tools(): ToolDef[] {
     const [speak, hush] = SOVITS_TOOL_DECLS;
     // 工具描述每次请求都会带上：把当前语音语言规则附在这里，前缀过期或被旧记忆带偏时也能纠正。
-    const lang = languageWords('en', this.cfg.textLang);
+    const lang = languageWords('en', this.cfg.textLang, this.autoTranslate());
     // 补一句附件用法：模型才知道把回执里的 [blob …] 句柄填给别的发送工具。
     // 开了「交给其他插件」时整句都回附件；没开时 silent: true 也回，够旧 QQ 插件取语音条。
     const share = this.cfg.shareAudio
@@ -846,7 +924,7 @@ export class GptSovitsWorld implements World {
   }
 
   /** 排进队列，等这一句开始出声(或失败、被清空、超时)再返回；不外放的句子没有声音要对齐，直接返回。 */
-  private async speak(script: string, silent = false): Promise<ToolOutcome> {
+  private async speak(script: string, silent = false, syncBubble = true): Promise<ToolOutcome> {
     this.syncLanguage();
     // 以 `【唱】` 开头：这句不当台词念，交给唱歌插件唱出来并直接写进本机播放器（桌宠/对话页）。
     // 唱不出来（插件没装、引擎没就绪）就退回去念歌词，不影响正常出声。
@@ -913,8 +991,12 @@ export class GptSovitsWorld implements World {
     let finish: ((wav: Buffer | null) => void) | undefined;
     const finished = sharing ? new Promise<Buffer | null>((resolve) => { finish = resolve; }) : null;
     let timer: NodeJS.Timeout | undefined;
+    // gsv.cpp 合成太快，气泡还没显示声音就响了：记下当前事件游标，开播前等这之后出现的 pet_say。
+    const bubbleFrom = syncBubble && !silent && this.cfg.playLocally && this.gsvActive() && this.bubbleInUse()
+      ? (this.host?.store.latestCursor() ?? 0) + 1
+      : 0;
     const started = new Promise<void>((done) => {
-      this.queue.push({ text, spoken, at: Date.now(), silent, started: done, ...(finish ? { finish } : {}) });
+      this.queue.push({ text, spoken, at: Date.now(), silent, bubbleFrom, started: done, ...(finish ? { finish } : {}) });
       // 云端没有流式：等整句音频回来（成功写声卡、或失败/打断收尾）再回执，由请求自身的超时兜底，
       // 不套本地的 3 秒上限，免得气泡比声音早。本地仍是「第一块音频进声卡」的上限。
       if (!cloud) timer = setTimeout(done, SPEAK_WAIT_MAX_MS);
@@ -948,6 +1030,47 @@ export class GptSovitsWorld implements World {
     this.player.cut();
   }
 
+  /** 桌面宠有没有在用：它的 `pet_say` 会把气泡记成一条 `desktop-pet.self` 事件。 */
+  private bubbleInUse(): boolean {
+    const store = this.host?.store;
+    if (!store) return false;
+    try {
+      return store.range({ limit: 200 }).some((e) => this.isBubble(e));
+    } catch {
+      return false;
+    }
+  }
+
+  private isBubble(e: EventEnvelope): boolean {
+    return (e.type === 'desktop-pet.self' || e.type === 'desktop-pet.say')
+      && (e.meta as { kind?: unknown } | undefined)?.kind === 'say';
+  }
+
+  /**
+   * gsv.cpp 合成太快时，声音会早于炸泡出现：开播前等 `pet_say` 的桌面宠记录事件，最多
+   * `BUBBLE_WAIT_MAX_MS`。这句之前气泡就已经显示过（模型把两个调用顺序倒过来了）时直接开播，
+   * 不倒回去等——那只会让声音更晚。
+   */
+  private async waitForBubble(fromCursor: number, signal: AbortSignal): Promise<void> {
+    const store = this.host?.store;
+    if (!store) return;
+    try {
+      // 气泡比上一声还新（且不太老）：模型把顺序倒过来了，气泡已经在台上，不倒回去等。
+      const latest = store.range({ toCursor: fromCursor - 1, limit: 80 }).filter((e) => this.isBubble(e)).at(-1);
+      const newest = latest ? Date.parse(latest.ts) : 0;
+      if (newest > this.lastSoundAt && Date.now() - newest <= BUBBLE_FRESH_MS) return;
+      // 上一次尝试（连接断开 / 去标点重试）时气泡可能已经显示，别重复等。
+      if (store.range({ fromCursor, limit: 200 }).some((e) => this.isBubble(e))) return;
+      const until = Date.now() + BUBBLE_WAIT_MAX_MS;
+      while (Date.now() < until && !signal.aborted) {
+        if (store.range({ fromCursor, limit: 200 }).some((e) => this.isBubble(e))) return;
+        await new Promise((resolve) => { setTimeout(resolve, 80).unref(); });
+      }
+    } catch {
+      // 事件库读不了就不等，照常出声。
+    }
+  }
+
   /**
    * 合成一句话并写进播放器；返回首包时间和整句 PCM（只有开启保存或需要交付时才收）。
    * `silent` 为 true 时只合成不写播放器：这一句是给别的渠道（QQ 等）的，本机不该出声。
@@ -957,8 +1080,9 @@ export class GptSovitsWorld implements World {
   private async playLine(
     url: string, voice: { audio: string; text: string }, spoken: string,
     signal: AbortSignal, onFirst: () => void, silent: boolean, deliver: boolean, text = spoken,
+    bubbleFrom = 0,
   ): Promise<{ first: number; wav: Buffer | null }> {
-    const gain = this.backend().kind === 'remote' ? 1 : OUTPUT_GAIN[this.version()];
+    const gain = this.backend().kind === 'remote' || this.gsvActive() ? 1 : OUTPUT_GAIN[this.version()];
     // 落盘或这一句要交出去时收整句；都没有时不占内存。
     const archive = this.cfg.saveAudio || deliver ? { rate: 0, chunks: [] as Buffer[] } : null;
     let first = 0;
@@ -974,11 +1098,18 @@ export class GptSovitsWorld implements World {
       for (const part of held) await this.player.write(part.rate, part.pcm, gain);
       held = [];
       released = true;
-      if (hadAudio && !first) { first = Date.now(); onFirst(); }
+      if (hadAudio && !first) { first = Date.now(); this.lastSoundAt = first; onFirst(); }
     };
-    for await (const c of synthesize(url, this.request(spoken, voice), signal)) {
+    let bubbleWaited = false;
+    for await (const c of this.synthStream(url, this.request(spoken, voice), signal)) {
       const ms = (c.pcm.length / 2 / c.sampleRate) * 1000;
       audioMs += ms;
+      // gsv.cpp 的首块音频来得快，先等气泡显示再往声卡写；等待期间合成照常进行。
+      if (!silent && !bubbleWaited && bubbleFrom) {
+        bubbleWaited = true;
+        await this.waitForBubble(bubbleFrom, signal);
+        if (signal.aborted) break;
+      }
       if (archive) { archive.rate = c.sampleRate; archive.chunks.push(applyGain(c.pcm, gain)); }
       if (!silent) {
         if (released) {
@@ -989,7 +1120,7 @@ export class GptSovitsWorld implements World {
           if (heldMs >= leadMs) await release();
         }
       }
-      if (!first && (released || silent)) { first = Date.now(); onFirst(); }
+      if (!first && (released || silent)) { first = Date.now(); if (!silent) this.lastSoundAt = first; onFirst(); }
     }
     // 句子比门槛短时，别把最后几块压在手里白等：直接全部写出去。
     if (!silent && !released) await release();
@@ -1046,6 +1177,7 @@ export class GptSovitsWorld implements World {
       this.player.flush();
     }
     const first = Date.now();
+    if (!silent) this.lastSoundAt = first;
     onFirst();
     if (this.cfg.saveAudio) this.saveLine(audio.pcm, audio.sampleRate);
     return { first, wav: deliver ? audio.wav : null };
@@ -1101,7 +1233,7 @@ export class GptSovitsWorld implements World {
         const silent = item.silent || !this.cfg.playLocally;
         const cloud = this.engine() === 'cloud';
         // 换底模版本只能重启：api_v2 的 `version` 只在启动时读 yaml，热换权重换不了底座。云端不碰这些。
-        if (!cloud && this.backend().kind !== 'remote' && this.appliedVersion !== null && this.appliedVersion !== this.version()) {
+        if (!cloud && !this.gsvActive() && this.backend().kind !== 'remote' && this.appliedVersion !== null && this.appliedVersion !== this.version()) {
           this.log.info('模型版本变了，重启推理服务', { from: this.appliedVersion, to: this.version() });
           await this.server.stop();
           this.appliedWeights = '';
@@ -1125,7 +1257,7 @@ export class GptSovitsWorld implements World {
         try {
           const played = cloud
             ? await this.playCloudLine(spoken, abort.signal, onFirst, silent, !!item.finish, item.text)
-            : await (async () => { await this.applyWeights(url!); return this.playLine(url!, voice!, spoken, abort.signal, onFirst, silent, !!item.finish, item.text); })();
+            : await (async () => { await this.applyWeights(url!); return this.playLine(url!, voice!, spoken, abort.signal, onFirst, silent, !!item.finish, item.text, item.bubbleFrom); })();
           wav = played.wav;
           this.log.info(cloud ? '云端一句合成完' : 'GPT-SoVITS 一句合成完', { chars: [...spoken].length, silent, waitMs: played.first - at, totalMs: Date.now() - at });
           this.lastError = null;
@@ -1140,7 +1272,7 @@ export class GptSovitsWorld implements World {
             // 不该拿「去掉标点」去试（社区实测 0.6.1 在 ROCm 上就是这种错）。
             if (!cloud && !heard && isConnectionDrop(message)) {
               try {
-                wav = (await this.playLine(url!, voice!, spoken, abort.signal, onFirst, silent, !!item.finish, item.text)).wav;
+                wav = (await this.playLine(url!, voice!, spoken, abort.signal, onFirst, silent, !!item.finish, item.text, item.bubbleFrom)).wav;
                 ok = true;
                 recovered = '连接断开后重试';
               } catch { ok = false; }
@@ -1150,7 +1282,7 @@ export class GptSovitsWorld implements World {
             const plain = ttsPlain(spoken);
             if (!cloud && !ok && !heard && plain && plain !== spoken) {
               try {
-                wav = (await this.playLine(url!, voice!, plain, abort.signal, onFirst, silent, !!item.finish, item.text)).wav;
+                wav = (await this.playLine(url!, voice!, plain, abort.signal, onFirst, silent, !!item.finish, item.text, item.bubbleFrom)).wav;
                 ok = true;
                 recovered = '去掉标点后';
               } catch {
@@ -1188,7 +1320,9 @@ export class GptSovitsWorld implements World {
     }
     const minutes = this.cfg.idleMinutes;
     if (!minutes || minutes <= 0 || this.sleeping || this.stopped) return;
-    if (this.backend().kind === 'remote' || this.server.state().phase !== 'ready') return;
+    // gsv 模式下 PyTorch 那份是停的，得看真正在跑的后端，否则闲置回收永远不会触发。
+    const st = this.gsvActive() ? this.gsv.state() : this.server.state();
+    if (this.backend().kind === 'remote' || st.phase !== 'ready') return;
     if (this.queue.length || this.current || this.pumping) return;
     this.idleTimer = setTimeout(() => { void this.sleep(); }, minutes * 60_000);
     this.idleTimer.unref();
@@ -1199,6 +1333,14 @@ export class GptSovitsWorld implements World {
     this.idleTimer = undefined;
     if (this.stopped || this.sleeping) return;
     if (this.queue.length || this.current || this.pumping) return this.armIdle();
+    if (this.gsvActive()) {
+      if (this.gsv.state().phase !== 'ready') return;
+      this.sleeping = true;
+      this.warmed = false;
+      this.log.info('gsv.cpp 服务闲置，停掉以释放显存', { minutes: this.cfg.idleMinutes });
+      await this.gsv.stop();
+      return;
+    }
     if (this.backend().kind === 'remote' || this.server.state().phase !== 'ready') return;
     this.sleeping = true;
     this.warmed = false;
@@ -1208,7 +1350,7 @@ export class GptSovitsWorld implements World {
 
   /** 合成一句要用的请求参数；预热时可指定语言。 */
   private request(text: string, voice: { audio: string; text: string }, textLang: SpeechLang = this.cfg.textLang): SynthRequest {
-    const rocm = this.tier() === 'rocm';
+    const rocm = !this.gsvActive() && this.tier() === 'rocm';
     return {
       text, refAudio: voice.audio, refText: voice.text, speed: this.cfg.speed, seed: this.cfg.seed,
       // `auto` 不交给 api_v2 逐段猜（「主人，」「五十块」会被猜成日语），按这一行自己定语言。
@@ -1217,6 +1359,21 @@ export class GptSovitsWorld implements World {
       // 这一档改成整句一次算、非流式返回：短句本来就能过，长句也不再分段，代价是首音晚一点。
       ...(rocm ? { splitMethod: 'cut0', streamingMode: 0 } : {}),
     };
+  }
+
+  /**
+   * 按当前本地后端挑流式客户端：
+   * PyTorch 走 api_v2 的 `streaming_mode`，gsv.cpp 走它自己的 `stream: true`。
+   */
+  private synthStream(url: string, req: SynthRequest, signal?: AbortSignal): AsyncGenerator<PcmChunk> {
+    return this.gsvActive()
+      ? gsvSynthesize(url, req, { sampleSteps: GSV_SAMPLE_STEPS, cfgRate: GSV_CFG_RATE }, signal)
+      : synthesize(url, req, signal);
+  }
+
+  /** 配了翻译模型：英文/日文/韩文由插件翻译，提示词让模型照抄气泡原文，少一轮、气泡和声音更齐。 */
+  private autoTranslate(): boolean {
+    return !!(this.cfg.translateEndpoint ?? '').trim() && !!(this.cfg.translateModel ?? '').trim();
   }
 
   /**
@@ -1242,6 +1399,7 @@ export class GptSovitsWorld implements World {
     this.log = host.log;
     this.host = host;
     this.server = new SovitsServer(this.log, (detail) => this.onServerExit(detail));
+    this.gsv = new GsvCppServer(this.log, (detail) => this.onServerExit(detail));
     this.stopped = false;
     this.announced = null;
     this.sleeping = false;
@@ -1250,7 +1408,7 @@ export class GptSovitsWorld implements World {
     this.appliedVersion = null;
     this.appliedTarget = null;
     this.weightsFailed = '';
-    this.launching = this.cfg.autoStart && this.backend().kind !== 'remote' && this.engineSelected() === 'local';
+    this.launching = this.cfg.autoStart && this.engineSelected() === 'local' && (this.gsvActive() || this.backend().kind !== 'remote');
     const gpus = await detectGpus();
     this.cuda = gpus.nvidia;
     this.amd = gpus.amd;
@@ -1266,6 +1424,7 @@ export class GptSovitsWorld implements World {
     if (this.cfg.tier === 'cuda' && !gpus.nvidia && gpus.probe === 'ok') this.log.warn('配置的是显卡档，但没检测到 NVIDIA 显卡', { gpu: this.gpu });
     if (this.cfg.tier === 'rocm' && gpus.amd.kind !== 'supported') this.log.warn('配置的是 ROCm 档，但没检测到官方支持的 AMD 显卡', { gpu: this.gpu, amd: gpus.amd });
     if (voiceModelNeedsNormalizing(this.cfg.voiceModel)) this.log.warn('配置里的模型版本不是有效值，已按 auto 处理', { voiceModel: this.cfg.voiceModel });
+    if ((this.cfg.localBackend ?? '') !== this.localBackend()) this.log.warn('配置里的本地后端不是有效值，已按 PyTorch 处理', { localBackend: this.cfg.localBackend });
     if (normalizeVoiceModel(this.cfg.voiceModel) === 'v5turbo' && this.tier() === 'cpu') this.log.warn('CPU 档跑不动 V5 turbo，已按 V2 Pro Plus 运行', { voiceModel: this.cfg.voiceModel });
     // 旧 QQ 插件（qq-final / NapCat）是来拉 9880 的：接口没开就发不出语音，启动时说一声。
     if (this.cfg.channelVoice && !this.cfg.httpApi) this.log.warn('「其他渠道的语音交给对方插件」开着，但「开放本地语音接口」没开，旧 QQ 插件取不到音频', { httpPort: this.cfg.httpPort });
@@ -1288,6 +1447,8 @@ export class GptSovitsWorld implements World {
    */
   private onServerExit(detail: string): void {
     this.announce(false, detail);
+    // gsv.cpp 的退出原因已经在自己的状态里；不要拿它去改 ROCm 推理档。
+    if (this.gsvActive()) return;
     if (!fallbackToCpu(this.cfg.tier, this.tier())) return;
     this.log.warn('ROCm 推理服务起不来，「自动」档回落到 CPU', { detail });
     this.lastError = detail;
@@ -1318,7 +1479,7 @@ export class GptSovitsWorld implements World {
     const applied = this.appliedTextLang;
     this.appliedTextLang = this.cfg.textLang;
     if (applied === this.cfg.textLang || !this.host || this.stopped) return;
-    const lang = languageWords(this.cfg.promptLanguage, this.cfg.textLang);
+    const lang = languageWords(this.cfg.promptLanguage, this.cfg.textLang, this.autoTranslate());
     const text = this.cfg.promptLanguage === 'zh'
       ? `${initial ? '当前语音语言' : '语音语言已切换为'}${lang.name}：${lang.rule}`
       : `${initial ? 'Current speech language' : 'The speech language is now'} ${lang.name}: ${lang.rule}`;
@@ -1343,11 +1504,12 @@ export class GptSovitsWorld implements World {
     this.player.close();
     this.runtime.cancel();
     this.weights.cancel();
+    this.gsvJob.cancel();
     const api = this.httpTts;
     this.httpTts = null;
     this.httpApiIssue = null;
     if (api) await api.close();
-    await this.server.stop();
+    await Promise.all([this.server.stop(), this.gsv.stop()]);
   }
 
   /** 起「给其他插件取音频」的本地接口；没开或已经在跑就不做。 */
@@ -1465,7 +1627,7 @@ export class GptSovitsWorld implements World {
     }
     const url = this.url();
     if (!url) throw new Error(`voice not ready: ${this.stateFor(stateWords('en'))}`);
-    const gain = this.backend().kind === 'remote' ? 1 : OUTPUT_GAIN[this.version()];
+    const gain = this.backend().kind === 'remote' || this.gsvActive() ? 1 : OUTPUT_GAIN[this.version()];
     const spoken = await this.prepareSpeechText(job.text, this.cfg.textLang);
     const req = this.request(spoken, voice);
     const chunks: Buffer[] = [];
@@ -1478,7 +1640,7 @@ export class GptSovitsWorld implements World {
       ...(typeof job.speed === 'number' && job.speed > 0 ? { speed: job.speed } : {}),
       ...(typeof job.seed === 'number' && job.seed >= 0 ? { seed: job.seed } : {}),
     };
-    for await (const c of synthesize(url, asked, signal)) {
+    for await (const c of this.synthStream(url, asked, signal)) {
       if (firstMs === undefined) firstMs = Date.now() - started;
       rate = c.sampleRate;
       chunks.push(applyGain(c.pcm, gain));
@@ -1532,6 +1694,7 @@ export class GptSovitsWorld implements World {
   /** 本机服务要的东西都在。 */
   private canStart(): boolean {
     if (this.maintaining) return false;
+    if (this.gsvActive()) return !!this.cfg.gsvCppUrl.trim() || this.gsvReport()?.ok === true;
     const b = this.backend();
     if (b.kind === 'remote') return false;
     if (b.kind === 'own') return isRuntimeDir(b.dir);
@@ -1580,8 +1743,31 @@ export class GptSovitsWorld implements World {
   }
 
   private async launchServer(): Promise<void> {
+    if (this.stopped) return;
+    if (this.gsvActive()) {
+      this.sleeping = false;
+      this.warmed = false;
+      // 预设参考音频随包发在 assets/voices；自定义音色可能在任何目录。都要放行给 gsv_server。
+      const voice = this.voice();
+      const allow = [...new Set([
+        join(this.opts.dataDir, 'voices'),
+        PRESET_VOICE_DIR,
+        ...(voice ? [dirname(voice.audio)] : []),
+      ])];
+      this.gsvAllowedDirs = new Set(allow);
+      await this.gsv.start({
+        dir: this.gsvDir(),
+        device: this.cfg.gsvCppDevice === 'cpu' ? 'cpu' : 'vulkan',
+        dataDir: this.opts.dataDir,
+        allowPaths: allow,
+        externalUrl: this.cfg.gsvCppUrl.trim(),
+      });
+      await this.warmUp();
+      this.armIdle();
+      return;
+    }
     const b = this.backend();
-    if (b.kind === 'remote' || this.stopped) return;
+    if (b.kind === 'remote') return;
     this.sleeping = false;
     this.warmed = false;
     const trained = this.trained().weights;
@@ -1607,16 +1793,16 @@ export class GptSovitsWorld implements World {
   private async warmUp(): Promise<void> {
     // 云端没有本机服务要预热。
     if (this.engine() === 'cloud') { this.warmed = true; return; }
-    const st = this.server.state();
+    const st = this.gsvActive() ? this.gsv.state() : this.server.state();
     const voice = this.voice();
     if (st.phase !== 'ready' || !st.url) return;
     if (!voice) { this.warmed = true; return; }
     this.warming = true;
     try {
       const lang = this.cfg.textLang;
-      for await (const _ of synthesize(st.url, this.request(WARMUP_TEXT[lang], voice, lang))) { /* 只为加载，丢掉音频 */ }
+      for await (const _ of this.synthStream(st.url, this.request(WARMUP_TEXT[lang], voice, lang))) { /* 只为加载，丢掉音频 */ }
     } catch (err) {
-      this.log.warn('GPT-SoVITS 预热失败', { err: String(err) });
+      this.log.warn('GPT-SoVITS 预热失败', { err: String(err), backend: this.localBackend() });
     } finally {
       this.warming = false;
       this.warmed = true;
@@ -1627,12 +1813,13 @@ export class GptSovitsWorld implements World {
   private async restartServer(): Promise<void> {
     this.hush();
     this.sleeping = false;
-    await this.server.stop();
+    await Promise.all([this.server.stop(), this.gsv.stop()]);
     if (this.canStart()) await this.startServer();
   }
 
   /** 先装运行时，再装权重；替换运行时前停服，装好后恢复。 */
   private async install(): Promise<void> {
+    if (this.gsvActive()) return;
     if (this.backend().kind !== 'managed') return;
     const wasRunning = this.server.state().phase !== 'stopped';
     try {
@@ -1761,7 +1948,9 @@ export class GptSovitsWorld implements World {
       const schema = (groups.find((g) => g.id === group)?.schema ?? {}) as { title?: string; description?: string };
       return { id, title: schema.title ?? id, description: schema.description ?? '', getMethods: methods };
     };
-    const st = this.server.state();
+    // 侧边栏那颗灯跟着当前真正在跑的后端走：gsv 模式下 PyTorch 服务是停的，
+    // 读 this.server 会一直显示灰灯。
+    const st = this.gsvActive() ? this.gsv.state() : this.server.state();
     const remote = this.backend().kind === 'remote';
     // 启动兜底：本地模式下推理模型与音色权重版本不一致时，灯泡提示直接说出来。
     const bad = this.engineSelected() === 'cloud' ? null : this.modelMismatch();
@@ -1988,6 +2177,8 @@ export class GptSovitsWorld implements World {
     // 「我已经有 GPT-SoVITS 了」：只读检查目录，挑一个用；也有「填地址连已有服务」的试连。
     if (method === 'findFolders') return findFolders();
     if (method === 'inspectFolder') return inspectFolder(String(args[0] ?? ''));
+    // gsv.cpp：只读探测目录，不启动任何进程。
+    if (method === 'gsvInspect') return inspectGsvDir(String(args[0] ?? ''));
     if (method === 'applyFolder') return this.applyFolder(args[0], (args[1] ?? {}) as FolderPick);
     if (method === 'probeService') return this.useService(String(args[0] ?? ''));
     if (method === 'useManaged') return this.useManagedRuntime();
@@ -2046,26 +2237,59 @@ export class GptSovitsWorld implements World {
       case 'stop':
         this.serviceHeld = true;
         this.hush();
-        await this.server.stop();
+        await Promise.all([this.server.stop(), this.gsv.stop()]);
         return this.panelState();
       case 'restart':
         this.serviceHeld = false;
         void this.restartServer();
         return this.panelState();
-      case 'test': return this.speak(String(args[0] ?? ''));
+      // 面板试听没有气泡要对齐，别为了等 pet_say 白压 2 秒。
+      case 'test': return this.speak(String(args[0] ?? ''), false, false);
       case 'hush': this.hush(); return this.panelState();
       case 'usage': return this.usage(args[0] === 'refresh');
       case 'setEngine': {
         const engine = args[0] === 'cloud' ? 'cloud' : 'local';
-        // 换引擎后，上一档的失败原因不该当成这一档的；清掉，等下一次合成再写。
+        const backend = (args[1] as { localBackend?: string } | undefined)?.localBackend === 'gsv-cpp' ? 'gsv-cpp' : 'torch';
+        // 换引擎/后端后，上一档的失败原因不该当成这一档的；清掉，等下一次合成再写。
         if (this.engine() !== engine) this.lastError = null;
-        this.opts.persist({ ttsEngine: engine });
+        this.opts.persist({ ttsEngine: engine, localBackend: backend });
+        // 两个本机后端不要同时占显存：切到 gsv.cpp 就停 PyTorch，切回去就停 gsv.cpp。
+        if (engine === 'local' && backend === 'gsv-cpp') void this.server.stop();
+        else void this.gsv.stop();
         // 切回本地且服务没起时，按 autoStart 拉起（云端模式从不启动本机服务）。
         if (engine === 'local' && this.cfg.autoStart && !this.serviceHeld && !this.url() && this.canStart() && !this.launching) {
           void this.startServer().finally(() => { this.launching = false; });
         }
         return this.panelState();
       }
+      case 'setGsvDir': {
+        const dir = String(args[0] ?? '').trim();
+        this.gsvReportCache = null;
+        this.opts.persist({ gsvCppDir: dir, ttsEngine: 'local', localBackend: 'gsv-cpp' });
+        return this.panelState();
+      }
+      case 'setGsvUrl': {
+        const url = String(args[0] ?? '').trim();
+        this.opts.persist({ gsvCppUrl: url, ttsEngine: 'local', localBackend: 'gsv-cpp' });
+        return this.panelState();
+      }
+      case 'setGsvDevice': {
+        const device = args[0] === 'cpu' ? 'cpu' : 'vulkan';
+        this.opts.persist({ gsvCppDevice: device });
+        return this.panelState();
+      }
+      case 'gsvInstall': {
+        this.opts.persist({ ttsEngine: 'local', localBackend: 'gsv-cpp' });
+        void this.gsvJob.install().then(() => {
+          if (this.gsvJob.status().phase !== 'ready') return;
+          this.gsvReportCache = null;
+          this.opts.persist({ gsvCppDir: this.gsvJob.dir() });
+        });
+        return this.panelState();
+      }
+      case 'gsvCancelInstall':
+        this.gsvJob.cancel();
+        return this.panelState();
       case 'saveCloudKey': {
         const mask = this.cloudKeys.save(String(args[0] ?? ''));
         this.opts.persist({ cloudKeyMask: mask });
@@ -2158,9 +2382,11 @@ export class GptSovitsWorld implements World {
     this.settlePreset();
     const b = this.backend();
     const voice = this.voice();
+    const trained = this.trained();
     return {
       backend: b.kind,
       engine: this.engineSelected(),
+      localBackend: this.localBackend(),
       setup: {
         mode: b.kind,
         runtimeDir: this.cfg.runtimeDir,
@@ -2169,6 +2395,15 @@ export class GptSovitsWorld implements World {
         ready: b.kind === 'remote' ? !!this.cfg.serverUrl.trim()
           : b.kind === 'own' ? isRuntimeDir(b.dir) && existsSync(join(b.dir, 'tools', 'portable_runtime.py'))
             : this.runtime.status().phase === 'ready',
+      },
+      gsv: {
+        dir: this.gsvDir(),
+        url: this.cfg.gsvCppUrl ?? '',
+        device: this.cfg.gsvCppDevice === 'cpu' ? 'cpu' : 'vulkan',
+        report: this.gsvReport(),
+        job: { ...this.gsvJob.status(), dir: this.gsvJob.dir(), bytes: this.gsvJob.bytes() },
+        server: { ...this.gsv.state(), warming: this.warming, warmed: this.warmed },
+        trainedIgnored: this.gsvActive() && !!trained.weights,
       },
       mismatch: this.modelMismatch() ?? undefined,
       cloud: {
@@ -2200,10 +2435,10 @@ export class GptSovitsWorld implements World {
       amd: this.amd,
       gpu: this.gpu,
       gpuProbe: { status: this.gpuProbe, error: this.gpuProbeError },
-      version: this.version(),
+      version: this.gsvActive() ? 'v5turbo' : this.version(),
       runtime: { ...this.runtime.status(), dir: b.kind === 'remote' ? b.url : b.dir, published: this.runtime.published(), bytes: this.runtime.bytes(), own: b.kind === 'own' && isRuntimeDir(b.dir) },
       weights: { ...this.weights.status(), dir: this.weights.dir(), bytes: this.weights.bytes() },
-      trained: this.trained(),
+      trained,
       server: { ...this.server.state(), warming: this.warming, warmed: this.warmed },
       voice: voice ? { audio: voice.audio, text: voice.text, preset: voice.preset } : null,
       voices: (this.cfg.voices ?? []).map((v) => ({ id: v.id, name: v.name, audio: v.audio, text: v.text, weights: v.weights, selected: v.id === this.cfg.voice.preset })),
@@ -2253,7 +2488,7 @@ export class GptSovitsWorld implements World {
     const item = current.items.find((i) => i.id === id);
     if (!item) throw new Error(`没有可卸载的「${id}」`);
     this.hush();
-    await this.server.stop();
+    await Promise.all([this.server.stop(), this.gsv.stop()]);
     try {
       removeTreeSafely(item.dir);
     } catch (err) {
@@ -2304,6 +2539,20 @@ export interface PanelState {
   engine: 'local' | 'cloud' | null;
   /** 本地这一侧是怎么接上的：托管下载 / 自备目录 / 已有服务。 */
   setup: { mode: Backend['kind']; runtimeDir: string; serverUrl: string; localService: boolean; ready: boolean };
+  /** 本地后端：PyTorch 原版，或 gsv.cpp 加速（实验，仅 V5）。 */
+  localBackend: 'torch' | 'gsv-cpp';
+  /** gsv.cpp 的目录、已有服务、设备与进程状态；不在该后端时也返回配置，便于面板切回。 */
+  gsv: {
+    dir: string;
+    url: string;
+    device: 'vulkan' | 'cpu';
+    report: GsvReport | null;
+    /** 一键包的下载/安装进度。 */
+    job: JobState & { dir: string; bytes: number };
+    server: GsvServerState & { warming: boolean; warmed: boolean };
+    /** 配了自训练权重但 gsv.cpp 用不上（v1 明确忽略，按参考音频零样本合成）。 */
+    trainedIgnored: boolean;
+  };
   /** 当前推理模型与所选音色权重需要的版本不一致；启动兜底与面板提示共用。 */
   mismatch?: { want: ModelVersion; current: ModelVersion };
   /** 一次操作回执（换音色自动对齐、保存了版本不一致的权重等）。 */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AUDIO_BACKEND_OPTIONS, configGroups, GPT_SOVITS_DEFAULTS, MODEL_VERSION_OPTIONS, PLAYBACK_LEAD_MAX, TEXT_LANGUAGE_OPTIONS, TIER_OPTIONS, VOICE_OPTIONS } from '../src/config.ts';
+import { AUDIO_BACKEND_OPTIONS, configGroups, GPT_SOVITS_DEFAULTS, LOCAL_BACKEND_OPTIONS, MODEL_VERSION_OPTIONS, PLAYBACK_LEAD_MAX, TEXT_LANGUAGE_OPTIONS, TIER_OPTIONS, VOICE_OPTIONS } from '../src/config.ts';
 import { panelOptionsFor } from '../src/world.ts';
 
 describe('配置页的 x-options（下拉选项）', () => {
@@ -41,6 +41,14 @@ describe('配置页的 x-options（下拉选项）', () => {
     expect(field?.type).toBe('number');
     expect(field?.minimum).toBe(0);
     expect(field?.maximum).toBe(PLAYBACK_LEAD_MAX);
+  });
+
+  it('本地后端默认 PyTorch，选项与 schema enum 一致', () => {
+    expect(GPT_SOVITS_DEFAULTS.localBackend).toBe('torch');
+    expect(panelOptionsFor(LOCAL_BACKEND_OPTIONS, 'zh')?.map((option) => option.value)).toEqual(['torch', 'gsv-cpp']);
+    const props = configGroups('zh').flatMap((group) => Object.entries(group.schema.properties ?? {}));
+    const field = props.find(([key]) => key === 'worlds.gpt-sovits.localBackend')?.[1] as { enum?: string[] } | undefined;
+    expect(field?.enum).toEqual(['torch', 'gsv-cpp']);
   });
 
   it('云端服务商默认空（老配置按地址推断），区域默认 eastus，GroupId 默认空', () => {

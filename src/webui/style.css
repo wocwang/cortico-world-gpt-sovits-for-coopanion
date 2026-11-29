@@ -8,6 +8,10 @@
 .gsv-detail { font-size: .85em; opacity: .7; overflow-wrap: anywhere; }
 .gsv-warn { opacity: .9; color: var(--warn, #b8860b); }
 .gsv-bad { opacity: .9; color: var(--bad, #c0392b); }
+/* gsv.cpp（实验）的局限说明：左侧一条警告色，正文仍用普通字号。 */
+.gsv-limits { margin: .5em 0 .7em; padding: .5em .75em; border-left: 3px solid var(--warn, #b8860b); background: var(--bg-2, rgba(127, 127, 127, .08)); border-radius: .3em; }
+.gsv-limits ul { margin: .3em 0 0; padding-left: 1.1em; }
+.gsv-limits li { font-size: .85em; opacity: .82; }
 .gsv-acts { display: flex; gap: .4em; }
 .gsv-output { max-height: 12em; overflow: auto; font-size: .8em; opacity: .8; white-space: pre-wrap; }
 .gsv-voice-current { font-size: .85em; opacity: .8; overflow-wrap: anywhere; margin-bottom: .5em; }

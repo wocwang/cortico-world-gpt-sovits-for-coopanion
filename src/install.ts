@@ -420,7 +420,7 @@ export function extract(archive: string, into: string): Promise<void> {
 }
 
 /** 一件安装任务的进度与取消。 */
-abstract class Job {
+export abstract class Job {
   protected state: JobState = { phase: 'absent', done: 0, total: 0, detail: null };
   private running: Promise<void> | null = null;
   private abort: AbortController | null = null;
