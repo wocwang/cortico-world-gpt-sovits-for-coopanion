@@ -202,10 +202,17 @@ export const PLAYBACK_LEAD_MAX = .62;
 export const GSV_LEAD_DEFAULT_MS = 800;
 export const GSV_LEAD_MAX_MS = 2000;
 
+/**
+ * 托管 PyTorch 运行时的默认显存上限（GB）。12 GB 及以下的卡等于不限；
+ * 大显存卡默认留出余量，避免 v5turbo 卷积一次性把整卡工作区吃满。
+ */
+export const VRAM_CAP_DEFAULT_GB = 12;
+export const VRAM_CAP_MAX_GB = 64;
+
 export const GPT_SOVITS_DEFAULTS: GptSovitsConfigSection = {
   enabled: false,
   tier: 'auto',
-  maxVramGb: 0,
+  maxVramGb: VRAM_CAP_DEFAULT_GB,
   voiceModel: 'auto',
   runtimeDir: '',
   serverUrl: '',
@@ -312,7 +319,7 @@ const TEXT = {
     sovitsWeights: { title: '自备 SoVITS 权重', description: '自己训的 s2 权重(.pth)，版本要和「模型版本」一致（V5 turbo 的 LoRA 头是 08，V2 Pro Plus 是 06）。服务在跑时改这两项会就地换权重，不用重启。' },
     voiceModel: { title: '模型版本', auto: '跟随推理档', v5turbo: 'V5 turbo（快）', v2ProPlus: 'V2 Pro Plus（另一套底模，稍慢）', description: '用哪套底模。跟随推理档时：显卡 / ROCm 档用 V5 turbo，CPU 档用 V2 Pro Plus。显卡档也可以手动选 V2 Pro Plus（例如要加载自训的 LoRA）；本机 RTX 5070 Ti 实测同一句 30 字：显卡档 V5 turbo 约 1.7 s、V2 Pro Plus 约 1.9 s（只差约一成），CPU 档 V2 Pro Plus 约 7.7 s。首次切到 V2 Pro Plus 可能多下约 300 MB 权重（取决于已下载的版本）。CPU 档只能选 V2 Pro Plus：V5 turbo 没在 CPU 上验证过，社区反馈是慢到不可用，代码里直接挡掉。修改后推理服务会重启一次。' },
     tier: { title: '推理档', auto: '自动', cuda: '显卡(NVIDIA)', rocm: '显卡(AMD ROCm)', cpu: 'CPU', description: '自动：检测到 NVIDIA 显卡用显卡档；没有 NVIDIA 但有官方支持的 AMD 显卡（RX 9070 XT / 9070 GRE / 9070、AI PRO R9700、RX 9060 XT、RX 7900 XTX / 7900 XT / 7900 GRE、PRO W7900 / W7800、RX 7800 XT / 7700 XT / 7700、PRO W7700）就用 ROCm 档；其余用 CPU 档。AMD 需要 Windows 11、Adrenalin 26.2.2 或更新，且系统开启长路径（安装前会检查，不会自己改系统）。Intel 显卡与不在列表里的 AMD 显卡只能用 CPU 档。显卡档常驻约 2–3 GB 显存（按需加载后约 1.5–2.5 GB），但 V5 turbo 的卷积瞬时工作区在显存充裕时可能涨到十几 GB；可用下面的「显存上限」压住。ROCm 档约 2 GB 显存；CPU 档约 4–6 GB 内存。macOS 只能走 CPU 档，运行时与权重都要自备（见 README 的 macOS 一节）。修改后重启推理服务生效。' },
-    maxVramGb: { title: '显存上限（GB，0 为不限）', description: '只对托管 PyTorch 运行时生效：给推理进程设一个显存上限。V5 turbo 在显存充裕时会申请十几 GB 的卷积临时工作区，设成 8–12 后通常改用更小的算法，反而更快，也不会把 24G 卡顶满。0 为不限。改完重启推理服务生效。' },
+    maxVramGb: { title: '显存上限（GB，0 为不限）', description: '只对托管 PyTorch 运行时生效：给推理进程设一个显存上限，默认 12。V5 turbo 在显存充裕时会申请十几 GB 的卷积临时工作区；12 GB 及以下的卡等于不限，大显存卡留出余量、不会把整卡顶满。设成 8–12 后通常改用更小的算法，反而更快；长句 OOM 时再往上加。0 为不限。改完重启推理服务生效。' },
     speed: { title: '语速', description: '1 为原速。' },
     textLang: {
       title: '语音语言',
@@ -386,7 +393,7 @@ const TEXT = {
     sovitsWeights: { title: 'Own SoVITS weights', description: 'Your own trained s2 weights (.pth). Its version must match the model version (v5turbo LoRA header is 08, v2ProPlus is 06). Editing either field switches the running server in place, no restart.' },
     voiceModel: { title: 'Model version', auto: 'Follow the tier', v5turbo: 'V5 turbo (fast)', v2ProPlus: 'V2 Pro Plus (the other base model, a bit slower)', description: 'Which base model to use. Follow the tier: V5 turbo on the GPU / ROCm tier, V2 Pro Plus on the CPU tier. The GPU tier can also use V2 Pro Plus by hand, for example to load your own trained LoRA; on the local RTX 5070 Ti a 30-character line took about 1.7 s with V5 turbo and 1.9 s with V2 Pro Plus on the GPU tier (roughly 10% apart), and about 7.7 s with V2 Pro Plus on the CPU tier. The first switch to V2 Pro Plus may download about 300 MB more weights, depending on what is already installed. The CPU tier is V2 Pro Plus only: V5 turbo has not been verified on CPU and reports say it is unusably slow, so the code blocks it. The inference server restarts once after a change.' },
     tier: { title: 'Inference tier', auto: 'Auto', cuda: 'GPU (NVIDIA)', rocm: 'GPU (AMD ROCm)', cpu: 'CPU', description: 'Auto uses the GPU tier when an NVIDIA GPU is found; without one, an AMD card from the official list (RX 9070 XT / 9070 GRE / 9070, AI PRO R9700, RX 9060 XT, RX 7900 XTX / 7900 XT / 7900 GRE, PRO W7900 / W7800, RX 7800 XT / 7700 XT / 7700, PRO W7700) uses the ROCm tier; everything else uses the CPU tier. AMD needs Windows 11, Adrenalin 26.2.2 or newer, and long paths enabled in Windows (checked before installing; the plugin never changes system settings itself). Intel GPUs and AMD cards outside the list can only use the CPU tier. GPU tier sits at about 2–3 GB VRAM (1.5–2.5 GB with on-demand loading), but the v5turbo convolution workspace may spike to a dozen GB when plenty of VRAM is free; cap it with the VRAM limit below. ROCm tier: about 2 GB VRAM; CPU tier: about 4–6 GB RAM. macOS can only use the CPU tier and needs an own runtime and weights (see the macOS section in the README). Takes effect when the inference server restarts.' },
-    maxVramGb: { title: 'VRAM cap (GB, 0 = unlimited)', description: 'Managed PyTorch runtime only: caps the inference process\'s VRAM. With plenty of free memory, v5turbo asks cuDNN for a 12–20 GB convolution workspace; capping to 8–12 GB usually picks a smaller, faster algorithm and stops a 24 GB card from filling up. 0 = unlimited. Restart the inference service to apply.' },
+    maxVramGb: { title: 'VRAM cap (GB, 0 = unlimited)', description: 'Managed PyTorch runtime only: caps the inference process\'s VRAM. Default 12. With plenty of free memory, v5turbo asks cuDNN for a 12–20 GB convolution workspace; 12 GB and smaller cards are effectively unlimited, while larger cards keep headroom instead of filling up. Capping to 8–12 GB usually picks a smaller, faster algorithm; raise it if long lines run out of memory. 0 = unlimited. Restart the inference service to apply.' },
     speed: { title: 'Speech rate', description: '1 is the original rate.' },
     textLang: {
       title: 'Speech language',
@@ -579,7 +586,7 @@ export function configGroups(language: Language): ConfigGroup[] {
           [`${K}.gsvCppUrl`]: { type: 'string', title: t.gsvCppUrl.title, description: t.gsvCppUrl.description, 'x-hot': true },
           [`${K}.gsvCppDevice`]: { type: 'string', title: t.gsvCppDevice.title, description: t.gsvCppDevice.description, enum: ['vulkan', 'cpu'], 'x-hot': true },
           [`${K}.tier`]: { type: 'string', title: t.tier.title, description: t.tier.description, 'x-options': TIER_OPTIONS, 'x-hot': true },
-          [`${K}.maxVramGb`]: { type: 'number', title: t.maxVramGb.title, description: t.maxVramGb.description, minimum: 0, maximum: 64, multipleOf: 1, 'x-hot': true },
+          [`${K}.maxVramGb`]: { type: 'number', title: t.maxVramGb.title, description: t.maxVramGb.description, minimum: 0, maximum: VRAM_CAP_MAX_GB, multipleOf: 1, 'x-hot': true },
           // 也写一份 enum：有的渲染器只认 enum 才画下拉，光有 x-options 会退化成一个手填的输入框。
           [`${K}.voiceModel`]: {
             type: 'string',

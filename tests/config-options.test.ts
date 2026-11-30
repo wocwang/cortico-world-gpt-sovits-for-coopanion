@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AUDIO_BACKEND_OPTIONS, configGroups, GPT_SOVITS_DEFAULTS, GSV_LEAD_MAX_MS, LOCAL_BACKEND_OPTIONS, MODEL_VERSION_OPTIONS, PLAYBACK_LEAD_MAX, TEXT_LANGUAGE_OPTIONS, TIER_OPTIONS, VOICE_OPTIONS } from '../src/config.ts';
+import { AUDIO_BACKEND_OPTIONS, configGroups, GPT_SOVITS_DEFAULTS, GSV_LEAD_MAX_MS, LOCAL_BACKEND_OPTIONS, VRAM_CAP_DEFAULT_GB, VRAM_CAP_MAX_GB, MODEL_VERSION_OPTIONS, PLAYBACK_LEAD_MAX, TEXT_LANGUAGE_OPTIONS, TIER_OPTIONS, VOICE_OPTIONS } from '../src/config.ts';
 import { panelOptionsFor } from '../src/world.ts';
 
 describe('配置页的 x-options（下拉选项）', () => {
@@ -43,14 +43,15 @@ describe('配置页的 x-options（下拉选项）', () => {
     expect(field?.maximum).toBe(PLAYBACK_LEAD_MAX);
   });
 
-  it('显存上限默认 0（不限），范围 0–64 GB', () => {
-    expect(GPT_SOVITS_DEFAULTS.maxVramGb).toBe(0);
+  it('显存上限默认 12GB（0 为不限），范围 0–64 GB', () => {
+    expect(GPT_SOVITS_DEFAULTS.maxVramGb).toBe(VRAM_CAP_DEFAULT_GB);
+    expect(VRAM_CAP_DEFAULT_GB).toBe(12);
     const field = configGroups('zh')
       .find((group) => group.id.endsWith(':service'))
       ?.schema.properties['worlds.gpt-sovits.maxVramGb'] as { type?: string; minimum?: number; maximum?: number } | undefined;
     expect(field?.type).toBe('number');
     expect(field?.minimum).toBe(0);
-    expect(field?.maximum).toBe(64);
+    expect(field?.maximum).toBe(VRAM_CAP_MAX_GB);
   });
 
   it('gsv 播放预缓冲默认 800ms，范围 0–2000', () => {

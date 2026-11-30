@@ -317,7 +317,7 @@ id 为空时按钮是灰的。
 | `tier` | `auto` | 推理档：`auto` / `cuda` / `cpu` |
 | `autoStart` | true | 启动时自动拉起本机推理服务 |
 | `idleMinutes` | 0 | 本机推理服务空闲这么多分钟就停掉，释放显存与内存；下一句自动重新拉起（会先排队等加载）。0 为不停 |
-| `maxVramGb` | 0 | 托管 PyTorch 运行时的进程显存上限（GB，0 为不限）。V5 turbo 在显存充裕时会申请十几 GB 的卷积临时工作区；设成 8–12 通常改用更小的算法、反而更快，也不会把 24G 卡顶满。改完重启推理服务生效 |
+| `maxVramGb` | 12 | 托管 PyTorch 运行时的进程显存上限（GB，0 为不限）。V5 turbo 在显存充裕时会申请十几 GB 的卷积临时工作区；12 GB 及以下的卡等于不限，大显存卡留出余量、不会把整卡顶满；设成 8–12 通常改用更小的算法、反而更快，长句 OOM 时再往上加。改完重启推理服务生效 |
 | `serverUrl` | 空 | 填了就连这个已有的 api_v2 服务，不在本机启动、不下载运行时 |
 | `runtimeDir` | 空 | 自备运行时目录（含 `runtime/` 与 `api_v2.py`；Windows 的 Python 在 `runtime/python.exe`，macOS 在 `runtime/bin/python3`），填了不下载运行时 |
 
