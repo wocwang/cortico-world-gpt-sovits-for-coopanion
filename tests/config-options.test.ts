@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AUDIO_BACKEND_OPTIONS, configGroups, GPT_SOVITS_DEFAULTS, LOCAL_BACKEND_OPTIONS, MODEL_VERSION_OPTIONS, PLAYBACK_LEAD_MAX, TEXT_LANGUAGE_OPTIONS, TIER_OPTIONS, VOICE_OPTIONS } from '../src/config.ts';
+import { AUDIO_BACKEND_OPTIONS, configGroups, GPT_SOVITS_DEFAULTS, GSV_LEAD_MAX_MS, LOCAL_BACKEND_OPTIONS, MODEL_VERSION_OPTIONS, PLAYBACK_LEAD_MAX, TEXT_LANGUAGE_OPTIONS, TIER_OPTIONS, VOICE_OPTIONS } from '../src/config.ts';
 import { panelOptionsFor } from '../src/world.ts';
 
 describe('配置页的 x-options（下拉选项）', () => {
@@ -41,6 +41,16 @@ describe('配置页的 x-options（下拉选项）', () => {
     expect(field?.type).toBe('number');
     expect(field?.minimum).toBe(0);
     expect(field?.maximum).toBe(PLAYBACK_LEAD_MAX);
+  });
+
+  it('gsv 播放预缓冲默认 800ms，范围 0–2000', () => {
+    expect(GPT_SOVITS_DEFAULTS.gsvLeadMs).toBe(800);
+    const field = configGroups('zh')
+      .find((group) => group.id.endsWith(':output'))
+      ?.schema.properties['worlds.gpt-sovits.gsvLeadMs'] as { type?: string; minimum?: number; maximum?: number } | undefined;
+    expect(field?.type).toBe('number');
+    expect(field?.minimum).toBe(0);
+    expect(field?.maximum).toBe(GSV_LEAD_MAX_MS);
   });
 
   it('本地后端默认 PyTorch，选项与 schema enum 一致', () => {

@@ -29,7 +29,7 @@ import { defaultCloudVoices, effectiveCloudVoiceId, effectiveCloudVoices, fetchC
 import { CloudKeyStore } from './secret-store.ts';
 import { dirBytes, topLevelBytes } from './disk.ts';
 import { detectGpus, fallbackToCpu, pickTier, type AmdProbe, type GpuVendor } from './gpu.ts';
-import { AUDIO_BACKEND_OPTIONS, configGroups, DEVICE_OPTIONS, GPT_SOVITS_ID, LOCAL_BACKEND_OPTIONS, MODEL_VERSION_OPTIONS, PROMPT_LANGUAGE_OPTIONS, REF_MAX_SECONDS, REF_MIN_SECONDS, RVC_INDEX_MAX, RVC_INDEX_MIN, RVC_PROTECT_MAX, RVC_PROTECT_MIN, RVC_TIMEOUT_MAX, RVC_TIMEOUT_MIN, TEXT_LANGUAGE_OPTIONS, TIER_OPTIONS, VOICE_OPTIONS, audioBackendOptions, localBackendOptions, modelVersionOptions, normalizeLocalBackend, promptLanguageOptions, systemDeviceLabel, textLanguageOptions, tierOptions, type GptSovitsConfigSection, type Tier } from './config.ts';
+import { AUDIO_BACKEND_OPTIONS, configGroups, DEVICE_OPTIONS, GPT_SOVITS_ID, GSV_LEAD_DEFAULT_MS, GSV_LEAD_MAX_MS, LOCAL_BACKEND_OPTIONS, MODEL_VERSION_OPTIONS, PROMPT_LANGUAGE_OPTIONS, REF_MAX_SECONDS, REF_MIN_SECONDS, RVC_INDEX_MAX, RVC_INDEX_MIN, RVC_PROTECT_MAX, RVC_PROTECT_MIN, RVC_TIMEOUT_MAX, RVC_TIMEOUT_MIN, TEXT_LANGUAGE_OPTIONS, TIER_OPTIONS, VOICE_OPTIONS, audioBackendOptions, localBackendOptions, modelVersionOptions, normalizeLocalBackend, promptLanguageOptions, systemDeviceLabel, textLanguageOptions, tierOptions, type GptSovitsConfigSection, type Tier } from './config.ts';
 import { effectiveWeights, emptyWeights, NEW_VOICE_PRESET, newCustomVoiceId, selectedCustomVoice, UNNAMED_VOICE, validateCustomVoice, type CustomVoice } from './custom-voice.ts';
 import { startHttpTts, SING_MARK, type HttpTtsHandle, type SynthResult, type TtsJob } from './http-tts.ts';
 import { channelWords, languageWords, panelText, qqbotWords, shareWords, stateWords } from './i18n.ts';
@@ -1088,28 +1088,26 @@ export class GptSovitsWorld implements World {
     let first = 0;
     let audioMs = 0;
     const began = Date.now();
-    // 预缓冲只在「实测生成慢于播放」时生效；门槛 0（默认）时与旧行为完全一致：第一块就写声卡。
+    // 预缓冲：gsv 固定攒一点；PyTorch 只在「实测生成慢于播放」时按比例攒。
     const leadMs = this.leadTargetMs(spoken, silent);
     let held: Array<{ rate: number; pcm: Buffer }> = [];
     let heldMs = 0;
-    let released = leadMs <= 0;
+    // 气泡等待和攒音频并行：有气泡要对齐时先别写声卡，谁后满足等谁。
+    const bubble = bubbleFrom ? this.waitForBubble(bubbleFrom, signal) : null;
+    let released = leadMs <= 0 && !bubble;
     const release = async (): Promise<void> => {
+      if (released) return;
+      if (bubble) await bubble;
+      if (signal.aborted) { held = []; released = true; return; }
       const hadAudio = held.length > 0;
       for (const part of held) await this.player.write(part.rate, part.pcm, gain);
       held = [];
       released = true;
       if (hadAudio && !first) { first = Date.now(); this.lastSoundAt = first; onFirst(); }
     };
-    let bubbleWaited = false;
     for await (const c of this.synthStream(url, this.request(spoken, voice), signal)) {
       const ms = (c.pcm.length / 2 / c.sampleRate) * 1000;
       audioMs += ms;
-      // gsv.cpp 的首块音频来得快，先等气泡显示再往声卡写；等待期间合成照常进行。
-      if (!silent && !bubbleWaited && bubbleFrom) {
-        bubbleWaited = true;
-        await this.waitForBubble(bubbleFrom, signal);
-        if (signal.aborted) break;
-      }
       if (archive) { archive.rate = c.sampleRate; archive.chunks.push(applyGain(c.pcm, gain)); }
       if (!silent) {
         if (released) {
@@ -1138,14 +1136,18 @@ export class GptSovitsWorld implements World {
   /** 本句的预缓冲门槛；没有样本、生成快于播放、系统播放器或本句不落声卡时都给 0。 */
   private leadTargetMs(spoken: string, silent: boolean): number {
     if (silent || this.player.usesSystemPlayer) return 0;
+    // gsv 的流按片段成块到达，和 RTF 无关：固定再攒一点，抹平段间空档。老配置没这个键时用默认值。
+    const gsvLead = this.gsvActive()
+      ? Math.max(0, Math.min(GSV_LEAD_MAX_MS, this.cfg.gsvLeadMs ?? GSV_LEAD_DEFAULT_MS))
+      : 0;
     const s = this.leadStats;
-    if (!s.lines) return 0;
-    return playbackLeadMs({
+    if (!s.lines) return gsvLead;
+    return Math.max(gsvLead, playbackLeadMs({
       ratio: this.cfg.playbackLead ?? 0,
       chars: spoken.length,
       secondsPerChar: s.secondsPerChar,
       rtf: s.rtf,
-    });
+    }));
   }
 
   /** 记一句本机外放的实测：音频秒/字与实时系数（合成墙钟 / 音频时长），EMA 衰减旧样本。 */
