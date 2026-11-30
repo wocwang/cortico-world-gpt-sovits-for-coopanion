@@ -43,9 +43,9 @@ describe('配置页的 x-options（下拉选项）', () => {
     expect(field?.maximum).toBe(PLAYBACK_LEAD_MAX);
   });
 
-  it('显存上限默认 12GB（0 为不限），范围 0–64 GB', () => {
+  it('显存上限默认 10GB（0 为不限），范围 0–64 GB', () => {
     expect(GPT_SOVITS_DEFAULTS.maxVramGb).toBe(VRAM_CAP_DEFAULT_GB);
-    expect(VRAM_CAP_DEFAULT_GB).toBe(12);
+    expect(VRAM_CAP_DEFAULT_GB).toBe(10);
     const field = configGroups('zh')
       .find((group) => group.id.endsWith(':service'))
       ?.schema.properties['worlds.gpt-sovits.maxVramGb'] as { type?: string; minimum?: number; maximum?: number } | undefined;
