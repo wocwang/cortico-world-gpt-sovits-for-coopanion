@@ -2,7 +2,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { PATCH_MARKER, TRAINER_PATCH_MARKER, TRAINER_VERSION_MARKER, patchRuntime, patchTrainer, patchedSource, trainerPatchedSource, trainerVersionPatchedSource } from '../src/runtime-patch.ts';
+import { PATCH_MARKER, TRAINER_PATCH_MARKER, TRAINER_VERSION_MARKER, VRAM_PATCH_MARKER, patchRuntime, patchTrainer, patchVramCap, patchedSource, trainerPatchedSource, trainerVersionPatchedSource, vramCapPatchedSource } from '../src/runtime-patch.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'sovits-patch-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -81,6 +81,50 @@ describe('运行时按需加载补丁', () => {
     const patched = patchedSource(FIXTURE.replace(/\n/g, '\r\n'))!;
     expect(patched).toContain('_coopanion_ensure_bert');
     expect((patched.match(/\r\n/g) ?? []).length).toBe((patched.match(/\n/g) ?? []).length);
+  });
+});
+
+/** 按 `api_v2.py` 顶部缩出来的样例：`import os` 在中间。 */
+const API_FIXTURE = `from tools.portable_runtime import activate
+import os
+import sys
+`;
+
+describe('显存上限钩子', () => {
+  it('插在 import os 后面，读 COOPANION_MAX_VRAM_GB，不改原有 import', () => {
+    const patched = vramCapPatchedSource(API_FIXTURE)!;
+    expect(patched).toContain(VRAM_PATCH_MARKER);
+    expect(patched).toContain('COOPANION_MAX_VRAM_GB');
+    expect(patched).toContain('set_per_process_memory_fraction');
+    expect(patched).toContain('import sys');
+    // 只在设了上限时才 import torch，没设是空操作。
+    expect(patched).toContain('if _coopanion_max_vram_gb > 0:');
+  });
+
+  it('已经打过就返回 null，不重复插入', () => {
+    const patched = vramCapPatchedSource(API_FIXTURE)!;
+    expect(vramCapPatchedSource(patched)).toBeNull();
+  });
+
+  it('找不到 import os 就不动', () => {
+    expect(vramCapPatchedSource('import sys\n')).toBeNull();
+  });
+
+  it('CRLF 的文件保持 CRLF', () => {
+    const patched = vramCapPatchedSource(API_FIXTURE.replace(/\n/g, '\r\n'))!;
+    expect(patched).toContain(VRAM_PATCH_MARKER);
+    expect((patched.match(/\r\n/g) ?? []).length).toBe((patched.match(/\n/g) ?? []).length);
+  });
+
+  it('patchVramCap：打一次 patched，再打 already；缺文件 missing', () => {
+    const root = join(dir, 'api-runtime');
+    mkdirSync(root, { recursive: true });
+    const file = join(root, 'api_v2.py');
+    writeFileSync(file, API_FIXTURE);
+    expect(patchVramCap(root)).toBe('patched');
+    expect(readFileSync(file, 'utf8')).toContain(VRAM_PATCH_MARKER);
+    expect(patchVramCap(root)).toBe('already');
+    expect(patchVramCap(join(dir, 'api-nope'))).toBe('missing');
   });
 });
 

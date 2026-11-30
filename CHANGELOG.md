@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.10.3
+
+- **新增 `maxVramGb` 显存上限（默认 0 = 不限）**：托管 PyTorch 运行时启动时，在
+  `api_v2.py` 顶部按 GB 调用 `torch.cuda.set_per_process_memory_fraction()`。V5 turbo 的
+  s2 卷积在显存充裕时会向 cuDNN 申请十几 GB 的临时工作区；设成 8–12 GB 后通常改用更小的
+  算法，实测反而更快，也不会把 24G 卡顶满。只对托管运行时生效，改完重启推理服务。
+- **修正显存说明**：面板/README 里的「显卡档 2–3 GB」是稳态常驻，不是 V5 turbo 的瞬时峰值；
+  文档已补上这一点。
+- 验证：442 个单测（含显存钩子的插入/幂等/CRLF 用例）、`tsc --noEmit`、`npm run build`、
+  用托管运行时的 Python 校验过补丁可编译且 `set_per_process_memory_fraction` 可用。
+
 ## 0.10.2
 
 - **gsv.cpp 新增播放预缓冲 `gsvLeadMs`（默认 800 ms，0–2000）**：gsv 的流式音频按片段成块

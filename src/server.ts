@@ -15,7 +15,7 @@ import type { Tier } from './config.ts';
 import { parseHipProbe, pickHipDevice, type AmdGfx } from './gpu.ts';
 import { ensureNltkData, isLinkEntry, removeLink } from './install.ts';
 import { envWithRuntime, missingRuntimePart, pythonInRuntime } from './platform.ts';
-import { patchRuntime } from './runtime-patch.ts';
+import { patchRuntime, patchVramCap } from './runtime-patch.ts';
 import type { TrainedWeights } from './weights.ts';
 
 export interface ServerState {
@@ -40,6 +40,8 @@ export interface LaunchSpec {
   dataDir: string;
   /** 托管运行时才打「BERT 按需加载、CNHuBERT 用完即卸」的补丁；自备目录是用户的，不动。 */
   patchRuntime?: boolean;
+  /** 进程显存上限（GB，0 = 不限）；只对托管运行时生效，通过 api_v2.py 顶部钩子设置。 */
+  maxVramGb?: number;
   /** ROCm 档要用的架构；用来把核显排除在 HIP 可见列表外。 */
   gfx?: AmdGfx | null;
 }
@@ -280,6 +282,9 @@ export class SovitsServer {
       const result = patchRuntime(spec.runtimeDir);
       if (result === 'patched') this.log.info('已给托管运行时打上按需加载补丁', { dir: spec.runtimeDir });
       else if (result !== 'already') this.log.warn('托管运行时没能打上按需加载补丁，按原样启动', { result, dir: spec.runtimeDir });
+      const vram = patchVramCap(spec.runtimeDir);
+      if (vram === 'patched') this.log.info('已给托管运行时插上显存上限钩子', { dir: spec.runtimeDir });
+      else if (vram !== 'already' && vram !== 'missing') this.log.warn('托管运行时没能插上显存上限钩子，按原样启动', { result: vram });
     }
     ensureRuntimeAr(spec.runtimeDir, this.log);
     if (spec.weightsDir) {
@@ -322,6 +327,7 @@ export class SovitsServer {
         // 放进 sys.path，自备运行时会 ModuleNotFoundError: No module named 'tools'。显式给 PYTHONPATH，
         // 用户不必去改运行时里的 api_v2.py。
         PYTHONPATH: [spec.runtimeDir, process.env.PYTHONPATH].filter(Boolean).join(process.platform === 'win32' ? ';' : ':'),
+        ...(spec.maxVramGb && spec.maxVramGb > 0 ? { COOPANION_MAX_VRAM_GB: String(spec.maxVramGb) } : {}),
         ...runtimeEnv(spec.tier, { miopenDir, deviceIndex, nltkDir }),
       },
     });

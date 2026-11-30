@@ -1781,6 +1781,7 @@ export class GptSovitsWorld implements World {
       trained,
       dataDir: this.opts.dataDir,
       patchRuntime: b.kind === 'managed',
+      maxVramGb: this.cfg.maxVramGb ?? 0,
       gfx: this.amd.kind === 'supported' ? this.amd.gpu.gfx : null,
     });
     // yaml 里已经是这组权重，启动即加载，不必再调一遍换权重的接口。

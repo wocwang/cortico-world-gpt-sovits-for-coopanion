@@ -43,6 +43,16 @@ describe('配置页的 x-options（下拉选项）', () => {
     expect(field?.maximum).toBe(PLAYBACK_LEAD_MAX);
   });
 
+  it('显存上限默认 0（不限），范围 0–64 GB', () => {
+    expect(GPT_SOVITS_DEFAULTS.maxVramGb).toBe(0);
+    const field = configGroups('zh')
+      .find((group) => group.id.endsWith(':service'))
+      ?.schema.properties['worlds.gpt-sovits.maxVramGb'] as { type?: string; minimum?: number; maximum?: number } | undefined;
+    expect(field?.type).toBe('number');
+    expect(field?.minimum).toBe(0);
+    expect(field?.maximum).toBe(64);
+  });
+
   it('gsv 播放预缓冲默认 800ms，范围 0–2000', () => {
     expect(GPT_SOVITS_DEFAULTS.gsvLeadMs).toBe(800);
     const field = configGroups('zh')
