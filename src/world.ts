@@ -12,6 +12,7 @@
  * 环境提示词里的状态是前缀重建时的快照;之后变为可用或不可用时推一条 `gpt-sovits.state` 内部事件，
  * 随下一批事件送达(piggyback),不单独唤醒 bot。
  */
+import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -128,6 +129,18 @@ interface QueuedLine {
   started: () => void;
   /** 整句 PCM 就绪（或失败、被清空）时调用一次；`null` 表示这次没有音频。 */
   finish?: (wav: Buffer | null) => void;
+}
+
+/**
+ * 合成日志里的短指纹：字数、前 40 字与 8 位哈希。同一句被念两遍时，靠它区分
+ * 「一次调用里文本重复」和「模型调了两次」——两条日志字数正常、哈希相同才是后者。
+ */
+export function speechFingerprint(text: string): { chars: number; head: string; hash: string } {
+  return {
+    chars: [...text].length,
+    head: [...text].slice(0, 40).join(''),
+    hash: createHash('sha1').update(text).digest('hex').slice(0, 8),
+  };
 }
 
 /** 交付这一句的音频；重复调用只生效一次。 */
@@ -965,7 +978,11 @@ export class GptSovitsWorld implements World {
       }
     }
     const text = ttsSafe(speechText(script));
-    if (!text) return { text: 'Nothing to say: the text has only markup.' };
+    if (!text) {
+      // 只剩标记/符号时念不出东西；记下原文开头，下次能看出是哪类残渣。
+      if (script.trim()) this.log.warn('台词只有标记，没有可念的文字', { head: [...script].slice(0, 80).join('') });
+      return { text: 'Nothing to say: the text has only markup.' };
+    }
     const cloud = this.engine() === 'cloud';
     if (cloud) {
       if (!this.cloudReady()) {
@@ -1261,7 +1278,7 @@ export class GptSovitsWorld implements World {
             ? await this.playCloudLine(spoken, abort.signal, onFirst, silent, !!item.finish, item.text)
             : await (async () => { await this.applyWeights(url!); return this.playLine(url!, voice!, spoken, abort.signal, onFirst, silent, !!item.finish, item.text, item.bubbleFrom); })();
           wav = played.wav;
-          this.log.info(cloud ? '云端一句合成完' : 'GPT-SoVITS 一句合成完', { chars: [...spoken].length, silent, waitMs: played.first - at, totalMs: Date.now() - at });
+          this.log.info(cloud ? '云端一句合成完' : 'GPT-SoVITS 一句合成完', { ...speechFingerprint(spoken), silent, waitMs: played.first - at, totalMs: Date.now() - at });
           this.lastError = null;
         } catch (err) {
           if (abort.signal.aborted) {

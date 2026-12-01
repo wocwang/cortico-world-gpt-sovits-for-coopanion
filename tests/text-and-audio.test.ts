@@ -61,6 +61,33 @@ describe('speechText', () => {
     expect(speechText(`a ${long} b`)).toBe(`a ${long} b`);
     expect(speechText('1 < 2 and 3 > 2\n<x\ny>')).toContain('<x');
   });
+
+  it('剥掉超长的工具调用标记，不留下参数名', () => {
+    const dsml = '<｜DSML｜ parameter name="script" string="true">';
+    expect(speechText(`今天也辛苦啦。${dsml}今天也辛苦啦。</text></invoke>`))
+      .toBe('今天也辛苦啦。 今天也辛苦啦。');
+    expect(speechText('晚安＜｜DSML｜ parameter name="x"＞')).toBe('晚安');
+  });
+
+  it('工具标记可以跨行，属性最多 200 字', () => {
+    const invoke = '<invoke\n name="sovits_speak"\n parameter name="text" string="true">';
+    expect(speechText(`晚安。${invoke}晚安。</text></invoke>`)).toBe('晚安。 晚安。');
+  });
+
+  it('连续闭合链整段去掉', () => {
+    expect(speechText('晚安</text></invoke>')).toBe('晚安');
+    expect(speechText('晚安</text></invoke></tool_calls>')).toBe('晚安');
+  });
+
+  it('正常文本里的小于号、表情不误删', () => {
+    expect(speechText('a < b')).toBe('a < b');
+    expect(speechText('比个心 <3')).toBe('比个心 <3');
+  });
+
+  it('只有标记时返回空串，交给合成前的空文本分支', () => {
+    expect(speechText('<｜DSML｜invoke name="sovits_speak">')).toBe('');
+    expect(ttsSafe(speechText('</text></invoke>'))).toBe('');
+  });
 });
 
 // 服务端音素前端会把符号类字符丢掉；某段只剩符号时会用空音素段调 torch.cat 而崩。

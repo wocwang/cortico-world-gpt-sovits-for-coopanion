@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GPT_SOVITS_DEFAULTS, type GptSovitsConfigSection } from '../src/config.ts';
 import { wavBytes } from '../src/wav.ts';
-import { GptSovitsWorld } from '../src/world.ts';
+import { GptSovitsWorld, speechFingerprint } from '../src/world.ts';
 
 type SynthCloud = typeof import('../src/cloud.ts')['synthCloud'];
 
@@ -130,6 +130,38 @@ describe('sovits_speak 何时返回', () => {
     await vi.advanceTimersByTimeAsync(1);
     const out = await p as { text: string };
     expect(out.text).toContain('Said');
+  });
+});
+
+describe('合成日志指纹', () => {
+  it('给出字数、前 40 字与 8 位哈希，同一句哈希相同', () => {
+    const f = speechFingerprint('今天也辛苦啦。');
+    expect(f.chars).toBe(7);
+    expect(f.head).toBe('今天也辛苦啦。');
+    expect(f.hash).toMatch(/^[0-9a-f]{8}$/);
+    expect(speechFingerprint('今天也辛苦啦。').hash).toBe(f.hash);
+    expect(speechFingerprint('晚安。').hash).not.toBe(f.hash);
+  });
+
+  it('head 最多 40 字，chars 按字符数算', () => {
+    const f = speechFingerprint('字'.repeat(50));
+    expect(f.chars).toBe(50);
+    expect([...f.head].length).toBe(40);
+  });
+});
+
+describe('只有标记的台词', () => {
+  it('不合成、返回空文本说明，并记下原文开头', async () => {
+    const { world: w } = world('local');
+    const warns: Array<{ msg: string; meta?: unknown }> = [];
+    (w as unknown as { log: unknown }).log = { warn: (msg: string, meta?: unknown) => warns.push({ msg, meta }), info: () => {} };
+    const out = await w.tools().find((tool) => tool.name === 'sovits_speak')!.handler(
+      { text: '<｜DSML｜ parameter name="text" string="true">' },
+      {} as unknown as ToolCallContext,
+    ) as { text: string };
+    expect(out.text).toContain('only markup');
+    expect(warns[0]?.msg).toContain('只有标记');
+    expect((warns[0]?.meta as { head?: string }).head).toContain('DSML');
   });
 });
 

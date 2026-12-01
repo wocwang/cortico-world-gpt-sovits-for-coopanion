@@ -1,27 +1,47 @@
 /**
  * 从 `pet_say` 写法的台词里取出要念的文字：去掉 `【动作】` 与 `<动作>` 标记、Markdown 强调符号。
- * 标记的认法与桌宠 World 的 `parseScript` 一致：尖括号里超过 INLINE_TAG_MAX 字或换行的不算标记，原样念。
+ * 普通短标记的认法与桌宠 World 的 `parseScript` 一致：尖括号里超过 INLINE_TAG_MAX 字或换行的不算标记，原样念；
+ * 工具调用语法（`<｜DSML｜ …>`、`<invoke …>`、`</text></invoke>` 等）不设这个上限，整段剥掉，避免被念出来。
  */
 import type { SpeechLang } from './synth.ts';
 
 /** 与桌宠 World `script.ts` 的同名常量一致。 */
 export const INLINE_TAG_MAX = 32;
 
+/**
+ * 模型把工具调用语法当正文塞进 `text` 时整段剥掉；这些标记不受 `INLINE_TAG_MAX` 限制。
+ * 只认「明显是标记」的形状，`a < b`、`<3`、跨行的 `<x\ny>` 这类正文不动。
+ */
+const TOOL_MARKUP: readonly RegExp[] = [
+  // <｜DSML｜ …> / ＜｜DSML｜ …＞：全角竖线标记，可跨行，内部最多 200 字。
+  /[<＜]｜[^<>＜＞]{0,200}[>＞]/g,
+  // <invoke …> / <parameter …> / <text> / <tool_calls …> 等工具语法及其闭合标签，可跨行。
+  /[<＜]\/?(?:invoke|parameter|text|tool_calls?|tool_use|function_calls?|dsml|antml)(?:\s[^<>＜＞]{0,200})?[>＞]/gi,
+  // 其他字母开头的标签（HTML/XML 风格）：属性只认同一行，避免吞掉「<x\ny>」这种正文。
+  /[<＜]\/?[A-Za-z][\w:.-]*(?:[ \t][^<>＜＞]{0,200})?[>＞]/g,
+];
+
+/** 先剥工具语法，再交给下面的短标记规则；替换成空格，免得两个词粘在一起。 */
+function stripToolMarkup(script: string): string {
+  return TOOL_MARKUP.reduce((text, re) => text.replace(re, ' '), script);
+}
+
 export function speechText(script: string): string {
+  const text = stripToolMarkup(script);
   let out = '';
   let i = 0;
-  while (i < script.length) {
-    const ch = script[i]!;
+  while (i < text.length) {
+    const ch = text[i]!;
     if (ch === '【') {
-      const end = script.indexOf('】', i + 1);
+      const end = text.indexOf('】', i + 1);
       if (end < 0) break;
       out += ' ';
       i = end + 1;
       continue;
     }
     if (ch === '<' || ch === '＜') {
-      const end = script.indexOf(ch === '<' ? '>' : '＞', i + 1);
-      const inner = end < 0 ? '' : script.slice(i + 1, end);
+      const end = text.indexOf(ch === '<' ? '>' : '＞', i + 1);
+      const inner = end < 0 ? '' : text.slice(i + 1, end);
       if (end >= 0 && inner.length <= INLINE_TAG_MAX && !inner.includes('\n')) { i = end + 1; continue; }
     }
     out += ch;
