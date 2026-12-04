@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.7
+
+- **本机纯外放回执提前，并去掉 2.2 秒气泡空等**：`sovits_speak` 在本机纯外放（非 silent、
+  未开 shareAudio）下入队即返回，不再等首块音频；同时删除 gsv.cpp 开播前最多 2.2 秒的
+  `pet_say` 气泡轮询，已有气泡只检查、不阻塞。`shareAudio` / `silent` 仍等整句 PCM，
+  附件句柄语义不变。
+- **云端回执提前到开始播放前**：云端仍是整句 WAV，但 `onFirst` 改到音频就绪、写声卡之前，
+  `sovits_speak` 不再被整段 `player.write()` 拖到播放尾才回执，气泡随开口出现。
+- 验证：453 个单测、`tsc --noEmit`、`npm run build`。
+
 ## 0.10.6
 
 - **修复工具调用标记被念出来**（市场评论区 @yutera264 报告）：模型偶尔会把工具语法

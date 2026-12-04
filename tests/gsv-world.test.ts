@@ -107,7 +107,7 @@ describe('gsv.cpp 作为本地后端', () => {
     await w.invoke('voice', 'stop', []);
   });
 
-  it('开播前等 pet_say 的气泡事件，气泡出现后立刻出声', async () => {
+  it('本机外放不再等 pet_say：入队即回执，首块音频直接写声卡', async () => {
     await listen();
     const { world: w, cfg } = world();
     cfg.gsvCppUrl = `http://127.0.0.1:${port}`;
@@ -121,12 +121,12 @@ describe('gsv.cpp 作为本地后端', () => {
       await sleep(100);
     }
 
-    // 假的宿主事件库：先放一条十分钟前的旧气泡，说明桌宠在用；新气泡在调用后 300 ms 才出现。
+    // 假的宿主事件库：只有一条十分钟前的旧气泡，说明桌宠在用；本轮没有新的 pet_say。
     const events: Array<Record<string, unknown>> = [{
       cursor: 50, type: 'desktop-pet.self', ts: new Date(Date.now() - 600_000).toISOString(),
       source: 'desktop-pet', origin: 'internal', text: '旧气泡', meta: { kind: 'say' },
     }];
-    let cursor = 100;
+    const cursor = 100;
     const store = {
       latestCursor: () => cursor,
       range: (q: { fromCursor?: number; toCursor?: number; limit?: number }) => {
@@ -151,18 +151,14 @@ describe('gsv.cpp 作为本地后端', () => {
     };
     const say = w.tools().find((tool) => tool.name === 'sovits_speak')!;
     const t0 = Date.now();
-    const call = say.handler({ text: '你好' }, {} as never) as Promise<{ text: string }>;
-    await sleep(300);
-    cursor = 101;
-    events.push({
-      cursor, type: 'desktop-pet.self', ts: new Date().toISOString(),
-      source: 'desktop-pet', origin: 'internal', text: '你好', meta: { kind: 'say' },
-    });
-    await call;
-    const first = writes[0] - t0;
-    // 气泡 300 ms 才出现：声音必须等它，而不是第一块音频（约几十毫秒）就响。
-    expect(first).toBeGreaterThanOrEqual(250);
-    expect(first).toBeLessThan(1600);
+    const out = await say.handler({ text: '你好' }, {} as never) as { text: string };
+    const returned = Date.now() - t0;
+    expect(out.text).toContain('Said');
+    expect(returned).toBeLessThan(1000);
+    // 旧实现会等满 2.2 秒才写声卡；现在没有 pet_say 也直接开播。
+    for (let i = 0; i < 50 && writes.length === 0; i++) await sleep(20);
+    expect(writes.length).toBeGreaterThan(0);
+    expect(writes[0]! - t0).toBeLessThan(1500);
 
     await w.invoke('voice', 'stop', []);
   });

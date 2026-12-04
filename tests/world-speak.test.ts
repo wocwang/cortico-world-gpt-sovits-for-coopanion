@@ -72,20 +72,55 @@ afterEach(() => {
 });
 
 describe('sovits_speak 何时返回', () => {
-  it('云端：整句音频没回来前不返回，回来后回执并写声卡', async () => {
-    vi.useFakeTimers();
+  it('云端：音频回来后先回执，再写声卡；不让整段写入拖住气泡', async () => {
     const { world: w } = await cloudWorld();
-    let release!: (v: typeof AUDIO) => void;
-    mock.synth = () => new Promise((resolve) => { release = resolve; });
+    let releaseSynth!: (v: typeof AUDIO) => void;
+    mock.synth = () => new Promise((resolve) => { releaseSynth = resolve; });
+    let releaseWrite!: () => void;
+    let writeStarted = false;
+    (w as unknown as { player: unknown }).player = {
+      write: () => {
+        writeStarted = true;
+        return new Promise<void>((resolve) => { releaseWrite = resolve; });
+      },
+      flush: () => {},
+      cut: () => {},
+    };
     let settled = false;
     const p = w.invoke('voice', 'test', ['你好']).then((r) => { settled = true; return r; });
-    await vi.advanceTimersByTimeAsync(0);
+    await new Promise((r) => setTimeout(r, 20));
     expect(settled).toBe(false);
-    // 不推进 3 秒计时器：云端没有首块上限，音频一回来就应结束等待。
-    release(AUDIO);
-    const out = await p as { text: string };
-    expect(settled).toBe(true);
+    releaseSynth(AUDIO);
+    const out = await within(p, 1000) as { text: string };
     expect(out.text).toContain('Said');
+    // 回执已经返回，但 player.write 还没完成，证明 onFirst 在整段写入之前。
+    expect(writeStarted).toBe(true);
+    releaseWrite();
+    await new Promise((r) => setTimeout(r, 20));
+  });
+
+  it('云端 shareAudio：仍等整段写完才回执，附件句柄不变', async () => {
+    const { world: w, cfg } = await cloudWorld();
+    cfg.shareAudio = true;
+    mock.synth = async () => AUDIO;
+    let releaseWrite!: () => void;
+    (w as unknown as { player: unknown }).player = {
+      write: () => new Promise<void>((resolve) => { releaseWrite = resolve; }),
+      flush: () => {},
+      cut: () => {},
+    };
+    let settled = false;
+    const p = (w.tools().find((tool) => tool.name === 'sovits_speak')!.handler(
+      { text: '你好' },
+      {} as unknown as ToolCallContext,
+    ) as Promise<{ text: string; blobs?: Array<{ bytes: Buffer; mime: string }> }>).then((r) => { settled = true; return r; });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(settled).toBe(false);
+    releaseWrite();
+    const out = await within(p, 1000) as { text: string; blobs?: Array<{ bytes: Buffer; mime: string }> };
+    expect(out.text).toContain('Said');
+    expect(out.blobs?.[0]?.mime).toBe('audio/wav');
+    expect(out.blobs?.[0]?.bytes.length).toBe(AUDIO.wav.length);
   });
 
   it('云端：合成失败立刻返回，错误仍留在状态里', async () => {
@@ -117,19 +152,55 @@ describe('sovits_speak 何时返回', () => {
     await expect(within(p, 1000)).resolves.toBeTruthy();
   });
 
-  it('本地：仍按首块音频的 3 秒上限回执，行为不变', async () => {
-    vi.useFakeTimers();
+  it('本地纯外放：入队后立即回执，不等首块音频', async () => {
     const { world: w } = world('local');
-    (w as unknown as { pump: () => void }).pump = () => {}; // 本地合成不启动：模拟一直等不到首块音频
+    (w as unknown as { pump: () => void }).pump = () => {}; // 本地合成不启动：证明回执不依赖首块
+    (w as unknown as { url: () => string }).url = () => 'http://127.0.0.1:9';
+    (w as unknown as { voice: () => { audio: string; text: string } }).voice = () => ({ audio: 'ref.wav', text: '参考' });
+    const t0 = Date.now();
+    const out = await within(w.invoke('voice', 'test', ['你好']), 500) as { text: string };
+    expect(out.text).toContain('Said');
+    expect(Date.now() - t0).toBeLessThan(500);
+  });
+
+  it('shareAudio：仍等整句 PCM 才回执，并带上音频句柄', async () => {
+    const { world: w, cfg } = world('local');
+    cfg.shareAudio = true;
+    (w as unknown as { pump: () => void }).pump = () => {};
     (w as unknown as { url: () => string }).url = () => 'http://127.0.0.1:9';
     (w as unknown as { voice: () => { audio: string; text: string } }).voice = () => ({ audio: 'ref.wav', text: '参考' });
     let settled = false;
-    const p = w.invoke('voice', 'test', ['你好']).then((r) => { settled = true; return r; });
-    await vi.advanceTimersByTimeAsync(2999);
+    const p = (w.tools().find((tool) => tool.name === 'sovits_speak')!.handler(
+      { text: '你好' },
+      {} as unknown as ToolCallContext,
+    ) as Promise<{ text: string; blobs?: Array<{ bytes: Buffer; mime: string }> }>).then((r) => { settled = true; return r; });
+    await new Promise((r) => setTimeout(r, 50));
     expect(settled).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-    const out = await p as { text: string };
+    const item = (w as unknown as { queue: Array<{ finish?: (wav: Buffer) => void }> }).queue[0];
+    item?.finish?.(AUDIO.wav);
+    const out = await within(p, 1000) as { text: string; blobs?: Array<{ bytes: Buffer; mime: string }> };
     expect(out.text).toContain('Said');
+    expect(out.blobs?.[0]?.mime).toBe('audio/wav');
+    expect(out.blobs?.[0]?.bytes.length).toBe(AUDIO.wav.length);
+  });
+
+  it('silent：仍等整句 PCM 才回执，并带上音频句柄', async () => {
+    const { world: w } = world('local');
+    (w as unknown as { pump: () => void }).pump = () => {};
+    (w as unknown as { url: () => string }).url = () => 'http://127.0.0.1:9';
+    (w as unknown as { voice: () => { audio: string; text: string } }).voice = () => ({ audio: 'ref.wav', text: '参考' });
+    let settled = false;
+    const p = (w.tools().find((tool) => tool.name === 'sovits_speak')!.handler(
+      { text: '你好', silent: true },
+      {} as unknown as ToolCallContext,
+    ) as Promise<{ text: string; blobs?: Array<{ bytes: Buffer; mime: string }> }>).then((r) => { settled = true; return r; });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(settled).toBe(false);
+    const item = (w as unknown as { queue: Array<{ finish?: (wav: Buffer) => void }> }).queue[0];
+    item?.finish?.(AUDIO.wav);
+    const out = await within(p, 1000) as { text: string; blobs?: Array<{ bytes: Buffer; mime: string }> };
+    expect(out.blobs?.[0]?.mime).toBe('audio/wav');
+    expect(out.blobs?.[0]?.bytes.length).toBe(AUDIO.wav.length);
   });
 });
 

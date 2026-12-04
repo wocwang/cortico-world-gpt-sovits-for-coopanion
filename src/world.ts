@@ -2,9 +2,9 @@
  * GPTSovits 语音 World:`sovits_speak` 把台词排进队列，逐句经 GPT-SoVITS 流式合成，边收边从本机声卡播放;
  * `sovits_hush` 停下当前一句并清空队列。
  *
- * `sovits_speak` 在声音响起前后返回：本地等第一块音频写进声卡（至多 SPEAK_WAIT_MAX_MS）；
- * 云端没有流式，等整句音频回来、写进声卡才返回（超时/失败/打断都会立刻收尾）。主循环按顺序执行同一次回复里的
- * 工具调用，所以提示词要求先 `sovits_speak`、紧跟 `pet_say`：气泡在声音响起时出现，不用任何时序接口。
+ * `sovits_speak` 的返回时机：本机纯外放（非 silent、未开 shareAudio）入队即返回，声音由 pump 异步写入；
+ * 云端没有流式，等整句音频回来、开始写声卡前返回；silent / shareAudio 要交付整句 PCM，等合成完再回执。
+ * 主循环按顺序执行同一次回复里的工具调用，所以提示词要求先 `sovits_speak`、紧跟 `pet_say`。
  *
  * 推理后端三选一，优先级从高到低：配置的已有服务地址、配置的自备运行时目录、托管安装的运行时与权重。
  * 后两种由本 World 起子进程(见 server.ts),就绪后用中英日各一句预热，预热完才算可用。
@@ -85,15 +85,7 @@ const WARMUP_TEXT: Record<SpeechLang, string> = {
   zh: '你好。', yue: '你好，唔該晒。', en: 'Hello.', ja: 'こんにちは。', ko: '안녕하세요.', auto: '你好，Hello。',
 };
 
-/** `sovits_speak` 等第一块音频的上限;超时照常返回，声音晚到。 */
-const SPEAK_WAIT_MAX_MS = 3000;
-
-/**
- * gsv.cpp 的首块音频来得比 PyTorch 早得多：模型还在下一轮生成 `pet_say`，声音就已经响了。
- * 这一句开播前最多等气泡这么久（`pet_say` 的桌面宠记录事件），等不到就照常出声。
- */
-const BUBBLE_WAIT_MAX_MS = 2200;
-/** 气泡比上一声还新时说明模型把顺序倒过来了，气泡已经在台上，不再等；再老就不算这句的气泡。 */
+/** 气泡比上一声还新时说明模型把顺序倒过来了，气泡已经在台上；再老就不算这句的气泡。 */
 const BUBBLE_FRESH_MS = 60_000;
 
 /** gsv.cpp 的采样参数：V5 turbo 是 4 步 / cfg 0；v5dev 需要 32 步 / 1.3，留给以后按 voice 细化。 */
@@ -121,11 +113,12 @@ interface QueuedLine {
   /** true = 只合成不本机外放（这一句是发给别的渠道的）。 */
   silent: boolean;
   /**
-   * 非 0 时先等这一光标之后出现的 `pet_say` 气泡再开播；值是 `sovits_speak` 调用时的事件游标 + 1。
-   * 只有 gsv.cpp 后端、本机外放、面板试听之外的句子才会带上它。
+   * 非 0 时在开播前检查这一光标之后有没有已经出现的 `pet_say` 气泡；值是 `sovits_speak`
+   * 调用时的事件游标 + 1。只有 gsv.cpp 后端、本机外放、面板试听之外的句子才会带上它。
+   * 现在只保留「已有气泡就直接放行」的判断，不再等未来的气泡。
    */
   bubbleFrom: number;
-  /** 这一句开始出声（或失败、被清空、超时）时调用一次。 */
+  /** 这一句开始出声（或失败、被清空、云端回执）时调用一次。 */
   started: () => void;
   /** 整句 PCM 就绪（或失败、被清空）时调用一次；`null` 表示这次没有音频。 */
   finish?: (wav: Buffer | null) => void;
@@ -936,7 +929,7 @@ export class GptSovitsWorld implements World {
     ];
   }
 
-  /** 排进队列，等这一句开始出声(或失败、被清空、超时)再返回；不外放的句子没有声音要对齐，直接返回。 */
+  /** 排进队列：本机纯外放入队即返回；silent / shareAudio 等整句 PCM 后再回执。 */
   private async speak(script: string, silent = false, syncBubble = true): Promise<ToolOutcome> {
     this.syncLanguage();
     // 以 `【唱】` 开头：这句不当台词念，交给唱歌插件唱出来并直接写进本机播放器（桌宠/对话页）。
@@ -1007,22 +1000,17 @@ export class GptSovitsWorld implements World {
     const sharing = this.cfg.shareAudio || silent;
     let finish: ((wav: Buffer | null) => void) | undefined;
     const finished = sharing ? new Promise<Buffer | null>((resolve) => { finish = resolve; }) : null;
-    let timer: NodeJS.Timeout | undefined;
-    // gsv.cpp 合成太快，气泡还没显示声音就响了：记下当前事件游标，开播前等这之后出现的 pet_say。
+    // 记下当前事件游标：开播前只检查这之后是否已有 pet_say 气泡，不再等它出现。
     const bubbleFrom = syncBubble && !silent && this.cfg.playLocally && this.gsvActive() && this.bubbleInUse()
       ? (this.host?.store.latestCursor() ?? 0) + 1
       : 0;
     const started = new Promise<void>((done) => {
       this.queue.push({ text, spoken, at: Date.now(), silent, bubbleFrom, started: done, ...(finish ? { finish } : {}) });
-      // 云端没有流式：等整句音频回来（成功写声卡、或失败/打断收尾）再回执，由请求自身的超时兜底，
-      // 不套本地的 3 秒上限，免得气泡比声音早。本地仍是「第一块音频进声卡」的上限。
-      if (!cloud) timer = setTimeout(done, SPEAK_WAIT_MAX_MS);
     });
     if (ready) void this.pump();
-    // 提示词现在是先 `sovits_speak` 再 `pet_say`，回执早晚决定气泡出现的时间：本地等第一块音频写进声卡
-    // （至多 SPEAK_WAIT_MAX_MS）；云端等整句音频到手。不外放的句子没有声音要对齐，直接回执，免得气泡白等。
-    if (!silent && this.cfg.playLocally) await started;
-    clearTimeout(timer);
+    // 本机纯外放：入队后立即回执，声音由 pump 异步写入。云端没有流式，仍等整句音频回来再回执；
+    // silent / shareAudio 要交付整句 PCM，下面等 finished。都不再等首块音频或气泡。
+    if (cloud && !silent && this.cfg.playLocally) await started;
     const said = spokenReceipt(spoken, { ahead, lang: this.cfg.textLang, translated: spoken !== text });
     if (!finished) return { text: said };
     const wav = await Promise.race([finished, delayed(SHARE_WAIT_MAX_MS)]);
@@ -1064,27 +1052,22 @@ export class GptSovitsWorld implements World {
   }
 
   /**
-   * gsv.cpp 合成太快时，声音会早于炸泡出现：开播前等 `pet_say` 的桌面宠记录事件，最多
-   * `BUBBLE_WAIT_MAX_MS`。这句之前气泡就已经显示过（模型把两个调用顺序倒过来了）时直接开播，
-   * 不倒回去等——那只会让声音更晚。
+   * 气泡已经在台上（模型把 `pet_say` 排在 `sovits_speak` 前面）时返回 true。
+   * 不再轮询/等待未来的气泡：`pet_say` 与 `sovits_speak` 在宿主里串行执行，等不到同一轮的气泡。
    */
-  private async waitForBubble(fromCursor: number, signal: AbortSignal): Promise<void> {
+  private bubbleAlreadyShown(fromCursor: number): boolean {
     const store = this.host?.store;
-    if (!store) return;
+    if (!store) return false;
     try {
-      // 气泡比上一声还新（且不太老）：模型把顺序倒过来了，气泡已经在台上，不倒回去等。
+      // 气泡比上一声还新（且不太老）：模型把顺序倒过来了，气泡已经在台上。
       const latest = store.range({ toCursor: fromCursor - 1, limit: 80 }).filter((e) => this.isBubble(e)).at(-1);
       const newest = latest ? Date.parse(latest.ts) : 0;
-      if (newest > this.lastSoundAt && Date.now() - newest <= BUBBLE_FRESH_MS) return;
-      // 上一次尝试（连接断开 / 去标点重试）时气泡可能已经显示，别重复等。
-      if (store.range({ fromCursor, limit: 200 }).some((e) => this.isBubble(e))) return;
-      const until = Date.now() + BUBBLE_WAIT_MAX_MS;
-      while (Date.now() < until && !signal.aborted) {
-        if (store.range({ fromCursor, limit: 200 }).some((e) => this.isBubble(e))) return;
-        await new Promise((resolve) => { setTimeout(resolve, 80).unref(); });
-      }
+      if (newest > this.lastSoundAt && Date.now() - newest <= BUBBLE_FRESH_MS) return true;
+      // 上一次尝试（连接断开 / 去标点重试）时气泡可能已经显示。
+      return store.range({ fromCursor, limit: 200 }).some((e) => this.isBubble(e));
     } catch {
-      // 事件库读不了就不等，照常出声。
+      // 事件库读不了就当作没有气泡，照常出声。
+      return false;
     }
   }
 
@@ -1109,12 +1092,11 @@ export class GptSovitsWorld implements World {
     const leadMs = this.leadTargetMs(spoken, silent);
     let held: Array<{ rate: number; pcm: Buffer }> = [];
     let heldMs = 0;
-    // 气泡等待和攒音频并行：有气泡要对齐时先别写声卡，谁后满足等谁。
-    const bubble = bubbleFrom ? this.waitForBubble(bubbleFrom, signal) : null;
-    let released = leadMs <= 0 && !bubble;
+    // 气泡已经在台上就直接放行；没有也不再等（pet_say 只能在本工具返回后执行，等不到同一轮的气泡）。
+    if (!silent && bubbleFrom) this.bubbleAlreadyShown(bubbleFrom);
+    let released = leadMs <= 0;
     const release = async (): Promise<void> => {
       if (released) return;
-      if (bubble) await bubble;
       if (signal.aborted) { held = []; released = true; return; }
       const hadAudio = held.length > 0;
       for (const part of held) await this.player.write(part.rate, part.pcm, gain);
@@ -1191,13 +1173,15 @@ export class GptSovitsWorld implements World {
     spoken: string, signal: AbortSignal, onFirst: () => void, silent: boolean, deliver: boolean, text = spoken,
   ): Promise<{ first: number; wav: Buffer | null }> {
     const audio = await this.synthCloudLine(spoken, signal);
+    // 云端没有流式，整段 WAV 就绪就是要开播的时刻：先回执，再写声卡。
+    // 写声卡可能被输出反压拖到播放尾，不能让 onFirst 跟着 write 走。
+    const first = Date.now();
+    if (!silent) this.lastSoundAt = first;
+    onFirst();
     if (!silent) {
       await this.player.write(audio.sampleRate, audio.pcm, 1);
       this.player.flush();
     }
-    const first = Date.now();
-    if (!silent) this.lastSoundAt = first;
-    onFirst();
     if (this.cfg.saveAudio) this.saveLine(audio.pcm, audio.sampleRate);
     return { first, wav: deliver ? audio.wav : null };
   }
@@ -2263,7 +2247,7 @@ export class GptSovitsWorld implements World {
         this.serviceHeld = false;
         void this.restartServer();
         return this.panelState();
-      // 面板试听没有气泡要对齐，别为了等 pet_say 白压 2 秒。
+      // 面板试听没有气泡要对齐，也不再等首块音频。
       case 'test': return this.speak(String(args[0] ?? ''), false, false);
       case 'hush': this.hush(); return this.panelState();
       case 'usage': return this.usage(args[0] === 'refresh');

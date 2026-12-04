@@ -99,7 +99,7 @@ describe('播放预缓冲门槛', () => {
     expect(playbackLeadMs({ ratio: .3, ...slow })).toBe(900);
   });
 
-  it('门槛封顶 2.4 秒，气泡不会比声音早太多（回执最多等 3 秒）', () => {
+  it('门槛封顶 2.4 秒，避免首块压太久', () => {
     expect(LEAD_CAP_MS).toBe(2400);
     expect(playbackLeadMs({ ratio: .62, chars: 30, secondsPerChar: .2, rtf: 1.6 })).toBe(2400);
     expect(playbackLeadMs({ ratio: .5, chars: 30, secondsPerChar: .2, rtf: 1.6, capMs: 1000 })).toBe(1000);
