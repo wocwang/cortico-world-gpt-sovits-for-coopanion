@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { INLINE_TAG_MAX, isCantonese, promptLanguageOf, spokenReceipt, speechText, synthLangFor, ttsPlain, ttsSafe } from '../src/speech-text.ts';
+import { INLINE_TAG_MAX, isCantonese, promptLanguageOf, spokenReceipt, speechText, synthLangFor, ttsNoKaomoji, ttsPlain, ttsSafe } from '../src/speech-text.ts';
 import { isConnectionDrop, parseWavHeader, pcmChunks, STREAMING_MODE, ttsBody } from '../src/synth.ts';
 
 describe('切句方法', () => {
@@ -106,6 +106,30 @@ describe('ttsSafe', () => {
     expect(ttsSafe('♡♡♡')).toBe('');
     // 实际链路是先 speechText 去标记，再 ttsSafe 去符号
     expect(ttsSafe(speechText('【挥手】♡'))).toBe('');
+  });
+
+  it('strips kaomoji and empty brackets without eating readable text', () => {
+    // 括号里只有符号：整段去掉，清洗后没有可念字符就返回空串
+    expect(ttsSafe('(´▽`)')).toBe('');
+    expect(ttsSafe('(｡•́︿•̀｡)')).toBe('');
+    expect(ttsSafe('「」')).toBe('');
+    expect(ttsSafe('……')).toBe('');
+    // 带正文：只去掉颜文字，正文照常保留
+    expect(ttsSafe('明天见 (｡•́︿•̀｡)')).toBe('明天见');
+    expect(ttsSafe('呜…(´▽`)')).toBe('呜…');
+    // 括号里有字母/数字/汉字：不是颜文字，不能被误删
+    expect(ttsSafe('(・ω・)')).toBe('(・ω・)');
+    expect(ttsSafe('（揉眼睛）')).toBe('（揉眼睛）');
+    expect(ttsSafe('A (B) C')).toBe('A (B) C');
+    expect(ttsSafe('(1)')).toBe('(1)');
+  });
+});
+
+describe('ttsNoKaomoji', () => {
+  it('只去颜文字/空括号，保留其余标点', () => {
+    expect(ttsNoKaomoji('明天见 (｡•́︿•̀｡)')).toBe('明天见');
+    expect(ttsNoKaomoji('呜…(´▽`)')).toBe('呜…');
+    expect(ttsNoKaomoji('(・ω・)')).toBe('(・ω・)');
   });
 });
 

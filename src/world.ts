@@ -39,7 +39,7 @@ import { Player, applyGain, listOutputDevices, playbackLeadMs } from './player.t
 import { RvcLink, type RvcProbe } from './rvc-link.ts';
 import { SovitsServer, type ServerState } from './server.ts';
 import { customVoiceOptions, registerCustomVoiceOptions } from './voice-options.ts';
-import { promptLanguageOf, spokenReceipt, speechText, synthLangFor, ttsPlain, ttsSafe } from './speech-text.ts';
+import { promptLanguageOf, spokenReceipt, speechText, synthLangFor, ttsNoKaomoji, ttsPlain, ttsSafe } from './speech-text.ts';
 import { isConnectionDrop, parseWavHeader, synthesize, switchWeights, type PcmChunk, type SpeechLang, type SynthRequest } from './synth.ts';
 import { SOVITS_TOOL_DECLS } from './tools.ts';
 import { TrainerManager } from './trainer.ts';
@@ -97,6 +97,9 @@ const SHARE_WAIT_MAX_MS = 45_000;
 
 /** 本机点歌（`sovits_speak` 带 `【唱】`）等唱歌插件的上限：它要跑五段扩散。 */
 const SING_PLAY_TIMEOUT_MS = 180_000;
+
+/** 一句合成失败后的总尝试上限：原句 + 连接重试 + 去颜文字 + 去标点。 */
+const MAX_TTS_ATTEMPTS = 4;
 
 /** 等 `ms` 毫秒后给出 `null`，给一段等待加个上限。 */
 const delayed = (ms: number): Promise<null> => new Promise((resolve) => {
@@ -1271,26 +1274,34 @@ export class GptSovitsWorld implements World {
             const message = err instanceof Error ? err.message : String(err);
             let ok = false;
             let recovered = '';
-            // 连接被服务端断开（undici 的 `terminated` 之类）时重发一次通常就好，这不是文本问题，
-            // 不该拿「去掉标点」去试（社区实测 0.6.1 在 ROCm 上就是这种错）。
-            if (!cloud && !heard && isConnectionDrop(message)) {
+            // 原句已经试过一次；连接重试、去颜文字、去标点各最多再一次，总共封顶 4 次。
+            let attempts = 1;
+            const retry = async (text: string, label: string): Promise<void> => {
+              if (attempts >= MAX_TTS_ATTEMPTS) return;
+              attempts += 1;
               try {
-                wav = (await this.playLine(url!, voice!, spoken, abort.signal, onFirst, silent, !!item.finish, item.text, item.bubbleFrom)).wav;
+                wav = (await this.playLine(url!, voice!, text, abort.signal, onFirst, silent, !!item.finish, item.text, item.bubbleFrom)).wav;
                 ok = true;
-                recovered = '连接断开后重试';
-              } catch { ok = false; }
-            }
-            // 服务端遇到「某一段只剩符号」的文本会在音素前端崩(空音素段 -> torch.cat 报错)。
-            // 已经出过声就不再重试(会把半句重复播一次)，没出声时去掉标点再试一次。
-            const plain = ttsPlain(spoken);
-            if (!cloud && !ok && !heard && plain && plain !== spoken) {
-              try {
-                wav = (await this.playLine(url!, voice!, plain, abort.signal, onFirst, silent, !!item.finish, item.text, item.bubbleFrom)).wav;
-                ok = true;
-                recovered = '去掉标点后';
+                recovered = label;
               } catch {
                 ok = false;
               }
+            };
+            // 连接被服务端断开（undici 的 `terminated` 之类）时重发一次通常就好，这不是文本问题，
+            // 不该拿「去掉标点」去试（社区实测 0.6.1 在 ROCm 上就是这种错）。
+            if (!cloud && !heard && isConnectionDrop(message)) await retry(spoken, '连接断开后重试');
+            // 服务端遇到「某一段只剩符号」的文本会在音素前端崩(空音素段 -> torch.cat 报错)。
+            // 已经出过声就不再重试(会把半句重复播一次)，没出声时先去掉颜文字，再去掉标点。
+            const stripped = ttsNoKaomoji(spoken);
+            if (!cloud && !ok && !heard && stripped && stripped !== spoken) await retry(stripped, '去掉颜文字后');
+            const plain = ttsPlain(spoken);
+            if (!cloud && !ok && !heard && plain && plain !== spoken && plain !== stripped) await retry(plain, '去掉标点后');
+            // 清洗后为空时 plain 也为空，上面的重试条件不成立；补一条日志，免得只剩「合成失败」看不出原因。
+            if (!cloud && !ok && !heard && !plain) {
+              this.log.warn('清洗后没有可念的文字，跳过去标点重试', {
+                head: [...item.text].slice(0, 80).join(''),
+                spoken,
+              });
             }
             if (ok) {
               this.lastError = null;

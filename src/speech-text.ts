@@ -51,15 +51,45 @@ export function speechText(script: string): string {
 }
 
 /**
+ * 括号里没有字母/数字的整段颜文字或空括号，如 `(´▽`)`、`(｡•́︿•̀｡)`、`()`、`「」`。
+ * 这些段送进音素前端会变成空音素段，服务端拿空段调 `torch.cat()` 会整句失败。
+ */
+const SYMBOL_BRACKETS = /[（(\[［｛{<＜「『][^（）()\[\]［］｛｝{}<>＜＞「」『』\p{L}\p{N}\n]*[）)\]］｝}＞>」』]/gu;
+
+/** 有音素可念的字符：字母、数字（含汉字）。 */
+const HAS_SOUND = /[\p{L}\p{N}]/u;
+
+/** 反复去掉，处理嵌套括号；层数有限，不会死循环。 */
+function stripSymbolBrackets(text: string): string {
+  let out = text;
+  for (let i = 0; i < 4; i++) {
+    const next = out.replace(SYMBOL_BRACKETS, ' ');
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+/** 只去颜文字/空括号，保留其余标点；合成失败后的中间重试档。 */
+export function ttsNoKaomoji(text: string): string {
+  return stripSymbolBrackets(text).replace(/\s+/g, ' ').trim();
+}
+
+/**
  * 再去掉「符号」类字符(♡ ★ ♪、emoji、装饰符等)与不可见字符。
  *
  * GPT-SoVITS 的音素前端会把这些字符丢掉;当一句话里有一段只剩符号时，
  * 服务端会拿空音素段去调 `torch.cat()` 并抛
  * `torch.cat(): expected a non-empty list of Tensors`，整句合成直接失败。
- * 在送进服务端之前先清掉，就不会踩到这个坑(保留字母、数字、标点与空格)。
+ * 先把整段颜文字/空括号去掉，再清符号；清完连一个字母/数字都不剩时返回空串，
+ * 交给调用方走「Nothing to say」分支，避免把空音素段送进服务端。
  */
 export function ttsSafe(text: string): string {
-  return text.replace(/[^\p{L}\p{N}\p{P}\p{Zs}]/gu, '').replace(/\s+/g, ' ').trim();
+  const cleaned = ttsNoKaomoji(text)
+    .replace(/[^\p{L}\p{N}\p{P}\p{Zs}]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return HAS_SOUND.test(cleaned) ? cleaned : '';
 }
 
 /** 兜底用：连标点一起去掉，只留字母、数字与空白。合成仍失败时拿它重试一次。 */
