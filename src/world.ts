@@ -20,7 +20,7 @@ import type { Language } from 'cortico/core/language.ts';
 import type { EventEnvelope, Logger, ToolDef, ToolOutcome, World, WorldHost, WorldLamp, WorldWebUiDecl } from 'cortico/core/types.ts';
 import type { DeepPartial } from 'cortico/world.ts';
 import { nowIso } from 'cortico/core/util.ts';
-import { normalizeVoiceModel, officialVoice, OUTPUT_GAIN, resolveModelVersion, RUNTIME_ASSETS, RUNTIME_EXTRACT_BYTES, RUNTIME_VERSION, voiceModelNeedsNormalizing, weightPaths, type ModelVersion } from './catalog.ts';
+import { GSV_EXTRACT_BYTES, GSV_VERSION, normalizeVoiceModel, officialVoice, OUTPUT_GAIN, resolveModelVersion, RUNTIME_ASSETS, RUNTIME_EXTRACT_BYTES, RUNTIME_VERSION, voiceModelNeedsNormalizing, weightPaths, type ModelVersion } from './catalog.ts';
 import { synthCloud } from './cloud.ts';
 import { cloudProvider, hiddenCloudProviderId, providerIdForStore, resolveCloudProvider } from './cloud-providers.ts';
 import { findFolders, inspectFolder, isLocalService, probeService } from './gptsovits-folder.ts';
@@ -2302,6 +2302,19 @@ export class GptSovitsWorld implements World {
         });
         return this.panelState();
       }
+      case 'gsvReinstall': {
+        this.opts.persist({ ttsEngine: 'local', localBackend: 'gsv-cpp' });
+        this.hush();
+        // 重新下载并替换：下载前先停掉 gsv 服务，规避替换/解压时文件被占用。
+        await this.gsv.stop();
+        this.gsvReportCache = null;
+        void this.gsvJob.install().then(() => {
+          if (this.gsvJob.status().phase !== 'ready') return;
+          this.gsvReportCache = null;
+          this.opts.persist({ gsvCppDir: this.gsvJob.dir() });
+        });
+        return this.panelState();
+      }
       case 'gsvCancelInstall':
         this.gsvJob.cancel();
         return this.panelState();
@@ -2488,6 +2501,20 @@ export class GptSovitsWorld implements World {
       const bytes = kind === 'partial' ? topLevelBytes(path) : tier ? RUNTIME_EXTRACT_BYTES[tier] : 0;
       items.push({ id: entry.name, kind, dir: path, bytes, estimated: true });
     }
+    // gsv.cpp 一键包与 PyTorch 运行时并列，目录结构是 `gsv-cpp/<版本>`，单独扫一层。
+    const gsvRoot = join(this.opts.runtimesRoot(), 'gsv-cpp');
+    try { entries = readdirSync(gsvRoot, { withFileTypes: true }); } catch { entries = []; }
+    for (const entry of entries) {
+      const path = join(gsvRoot, entry.name);
+      if (!entry.isDirectory() || isLinkEntry(path)) continue;
+      if (entry.name === GSV_VERSION) {
+        items.push({ id: entry.name, kind: 'gsv', dir: path, bytes: GSV_EXTRACT_BYTES, estimated: true });
+      } else if (entry.name === `${GSV_VERSION}.partial`) {
+        items.push({ id: entry.name, kind: 'gsv-partial', dir: path, bytes: topLevelBytes(path), estimated: true });
+      } else if (entry.name.startsWith(`${GSV_VERSION}.old-`)) {
+        items.push({ id: entry.name, kind: 'stale', dir: path, bytes: GSV_EXTRACT_BYTES, estimated: true });
+      }
+    }
     const weightsDir = this.weights.dir();
     // 权重只有几十个文件，递归量很快，给准确值。
     if (existsSync(weightsDir)) items.push({ id: 'weights', kind: 'weights', dir: weightsDir, bytes: dirBytes(weightsDir) });
@@ -2520,8 +2547,8 @@ export class GptSovitsWorld implements World {
 /** 没检测到 NVIDIA 时的显卡厂商；定义在 `gpu.ts`，这里转出给现有引用。 */
 export type { GpuVendor } from './gpu.ts';
 
-/** 「已安装模型」里的一项：运行时档、没下完的运行时、旧运行时残留，或 GPT-SoVITS 权重。 */
-export type UsageKind = 'runtime' | 'partial' | 'stale' | 'weights';
+/** 「已安装模型」里的一项：运行时档、没下完的运行时、旧运行时残留、GPT-SoVITS 权重，或 gsv.cpp 一键包。 */
+export type UsageKind = 'runtime' | 'partial' | 'stale' | 'weights' | 'gsv' | 'gsv-partial';
 
 export interface UsageItem {
   /** 目录名：`cuda` / `rocm` / `cpu` / `cuda.partial` / `cuda.old-…` / `weights`。 */

@@ -143,10 +143,12 @@ const voicePanel: WebUiPanel = {
     models.append(modelList, modelFoot);
 
     const labelOf = (item: UsageItem) => (item.kind === 'weights' ? t.weightsBase
-      : item.kind === 'partial' ? t.runtimePartial
-        : item.kind === 'stale' ? t.runtimeStale
-          : item.id === 'cuda' ? t.runtimeCuda
-            : item.id === 'rocm' ? t.runtimeRocm : t.runtimeCpu);
+      : item.kind === 'gsv' ? t.usageGsv
+        : item.kind === 'gsv-partial' ? t.usageGsvPartial
+          : item.kind === 'partial' ? t.runtimePartial
+            : item.kind === 'stale' ? t.runtimeStale
+              : item.id === 'cuda' ? t.runtimeCuda
+                : item.id === 'rocm' ? t.runtimeRocm : t.runtimeCpu);
 
     const itemSize = (item: UsageItem) => `${item.estimated ? '≈' : ''}${sizeText(item.bytes)}`;
 
@@ -449,10 +451,20 @@ const voicePanel: WebUiPanel = {
     const gsvDirBox = ui.h('div', 'gsv-cfg');
     const gsvDirInput = ui.input({ placeholder: t.gsvDirPh });
     const gsvInstallBtn = ui.button(t.gsvInstall, { variant: 'primary', size: 'sm', onClick: () => void call('gsvInstall') });
+    const gsvReinstallBtn = ui.button(t.gsvReinstall, {
+      size: 'sm',
+      onClick: () => {
+        void (async () => {
+          if (!(await ui.confirm({ title: t.gsvReinstall, body: t.gsvReinstallConfirm }))) return;
+          await call('gsvReinstall');
+        })();
+      },
+    });
     const gsvCancelBtn = ui.button(t.cancel, { size: 'sm', onClick: () => void call('gsvCancelInstall') });
     const gsvDirActs = ui.actions();
     gsvDirActs.append(
       gsvInstallBtn,
+      gsvReinstallBtn,
       gsvCancelBtn,
       ui.button(t.gsvChooseDir, { size: 'sm', onClick: () => void pickGsvDir() }),
       ui.button(t.gsvSave, { size: 'sm', onClick: () => void call('setGsvDir', [gsvDirInput.value]) }),
@@ -528,10 +540,12 @@ const voicePanel: WebUiPanel = {
           ? (report.ok ? t.gsvReportReady(report.root) : report.problem ?? '')
           : (g.dir.trim() ? '' : t.gsvDirMissing);
         gsvDirNote.classList.toggle('gsv-bad', !!report && !report.ok);
-        // 一键包安装：没装好才显示「安装」；工作中有进度，失败留错误原因。
+        // 一键包安装：托管目录没装好就显示「安装」；已有可用目录时保留「重新下载并替换」。
         const job = g.job;
         const installed = !!report?.ok;
-        gsvInstallBtn.hidden = installed || job.phase === 'working';
+        const managedReady = job.phase === 'ready';
+        gsvInstallBtn.hidden = managedReady || job.phase === 'working';
+        gsvReinstallBtn.hidden = !installed || job.phase === 'working';
         gsvCancelBtn.hidden = job.phase !== 'working';
         if (job.phase === 'working') {
           gsvJobNote.hidden = false;
