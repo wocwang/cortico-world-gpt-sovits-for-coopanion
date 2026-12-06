@@ -86,6 +86,22 @@ export interface CloudProviderSpec {
 }
 
 /**
+ * 火山引擎的 cluster 候选：前两个走 V1（Bearer; Access Token），后两个是已核实的 V3 资源 ID，
+ * 走 HTTP 单向流式端点（X-Api-Key）。`seed-tts-3.0` 官方文档还没确认，先不暴露。
+ */
+export const VOLCENGINE_CLUSTERS = [
+  { id: 'volcano_tts', labelKey: 'cloudClusterSystem' as const },
+  { id: 'volcano_icl', labelKey: 'cloudClusterClone' as const },
+  { id: 'seed-tts-2.0', labelKey: 'cloudClusterTts2' as const },
+  { id: 'seed-icl-2.0', labelKey: 'cloudClusterIcl2' as const },
+] as const;
+
+/** cluster 以 `seed-` 开头 = V3（资源 ID 原样作 X-Api-Resource-Id）；其余仍走 V1。 */
+export function isVolcengineV3Cluster(cluster: string | undefined): boolean {
+  return /^seed-/i.test(String(cluster ?? '').trim());
+}
+
+/**
  * 内置厂商。第 1 批只放能直接拿到 WAV 的几家；其余在后续批次补，未核实的标 unsupported。
  */
 export const CLOUD_PROVIDERS: readonly CloudProviderSpec[] = [
@@ -166,9 +182,11 @@ export const CLOUD_PROVIDERS: readonly CloudProviderSpec[] = [
   {
     id: 'volcengine',
     name: '火山引擎（豆包语音）',
+    // 默认仍指向 V1；cluster 以 seed- 开头时 cloud.ts 会改写成 V3 端点。
     baseUrl: 'https://openspeech.bytedance.com/api/v1/tts',
     model: '',
     voice: '',
+    // appId 只有 V1 集群必填；seed-* 走 V3（X-Api-Key）时可不填。
     extras: ['appId', 'cluster'],
     voiceList: false,
     showBaseUrl: true,

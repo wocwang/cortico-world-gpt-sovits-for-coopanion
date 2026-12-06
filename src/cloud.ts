@@ -13,8 +13,9 @@
  * Node 没有解码器，也不引 ffmpeg：回 mp3 / ogg 就明确报错，不静默降级。
  */
 import { randomUUID } from 'node:crypto';
-import { resolveCloudProvider, type CloudProviderSpec } from './cloud-providers.ts';
+import { isVolcengineV3Cluster, resolveCloudProvider, type CloudProviderSpec } from './cloud-providers.ts';
 import { parseWavHeader } from './synth.ts';
+import { wavBytes } from './wav.ts';
 
 export type CloudErrorKind = 'config' | 'auth' | 'quota' | 'rate' | 'network' | 'timeout' | 'bad-audio' | 'failed';
 
@@ -115,6 +116,38 @@ export function elevenLabsSpeechUrl(baseUrl: string, voice: string): string {
   return `${base}/text-to-speech/${encodeURIComponent(voice.trim())}`;
 }
 
+/**
+ * 火山引擎 V3（HTTP Chunked 单向流式）依据官方文档 2025-11-27 版：
+ * - 端点 `https://openspeech.bytedance.com/api/v3/tts/unidirectional`；
+ *   新版控制台只要求 `X-Api-Key` + `X-Api-Resource-Id`，旧版是 `X-Api-App-Id` + `X-Api-Access-Key`。
+ * - `seed-tts-2.0` = 豆包语音合成大模型 2.0 音色；`seed-icl-2.0` = 声音复刻大模型 2.0 音色。
+ * - `audio_params.format` 取 `pcm`（流式传 wav 会重复带 header），`speech_rate` 范围 [-50,100]，
+ *   100 = 2.0 倍速，-50 = 0.5 倍速。
+ * - 响应是逐行 NDJSON：音频行 `code=0`、`data` 为 base64，结束行 `code=20000000`。
+ * 文档里旧版控制台是 X-Api-App-Id + X-Api-Access-Key，新版控制台只要 X-Api-Key；
+ * issue 只列 X-Api-Key / X-Api-App-Id，按新版控制台实现：X-Api-Key 必填，appId 可选。
+ * seed 集群不强制 appId；`seed-tts-3.0` 文档未确认，先不对外暴露。
+ */
+export const VOLCENGINE_V3_URL = 'https://openspeech.bytedance.com/api/v3/tts/unidirectional';
+
+/** V3 固定要 24 kHz 单声道 PCM，回来自己补 WAV 头。 */
+const VOLCENGINE_V3_SAMPLE_RATE = 24_000;
+
+/** `speech_rate`：1.0 倍速为 0，100 为 2 倍速，-50 为 0.5 倍速；超出直接夹住。 */
+export function volcengineSpeechRate(speed: number): number {
+  if (!Number.isFinite(speed) || speed <= 0) return 0;
+  return Math.max(-50, Math.min(100, Math.round((speed - 1) * 100)));
+}
+
+/** V3 端点：默认的 V1 地址改写成 V3；已经写到 V3 的原样用，其余落到官方 V3。 */
+export function volcengineV3Url(baseUrl: string): string {
+  const base = baseUrl.trim().replace(/\/+$/, '');
+  if (!base) return VOLCENGINE_V3_URL;
+  if (/\/api\/v3\/tts\/unidirectional$/i.test(base)) return base;
+  const mapped = base.replace(/\/api\/v1\/tts$/i, '/api/v3/tts/unidirectional');
+  return mapped !== base ? mapped : VOLCENGINE_V3_URL;
+}
+
 /** `https://api.xiaomimimo.com/v1` → `.../v1/chat/completions`；已经写到端点的原样用。 */
 export function chatCompletionsUrl(baseUrl: string): string {
   const base = baseUrl.trim().replace(/\/+$/, '');
@@ -200,8 +233,38 @@ const UNSUPPORTED_REASON: Record<string, string> = {
   url: '只返回下载地址，无法保证是 WAV',
 };
 
+/** 火山引擎 V3：新版控制台用 X-Api-Key；appId 有就带上，没有也能发。音频要 pcm。 */
+function buildVolcengineV3Request(text: string, opts: CloudOptions, resourceId: string): { url: string; headers: Record<string, string>; body: string; v3: true } {
+  const headers: Record<string, string> = {
+    accept: 'application/x-ndjson',
+    'content-type': 'application/json',
+    'X-Api-Key': opts.key,
+    'X-Api-Resource-Id': resourceId,
+    'X-Api-Request-Id': randomUUID(),
+  };
+  const appId = (opts.appId ?? '').trim();
+  if (appId) headers['X-Api-App-Id'] = appId;
+  return {
+    url: volcengineV3Url(opts.baseUrl),
+    headers,
+    v3: true,
+    body: JSON.stringify({
+      user: { uid: 'gp-sovits' },
+      req_params: {
+        text,
+        speaker: opts.voice.trim(),
+        audio_params: {
+          format: 'pcm',
+          sample_rate: VOLCENGINE_V3_SAMPLE_RATE,
+          speech_rate: volcengineSpeechRate(opts.speed),
+        },
+      },
+    }),
+  };
+}
+
 /** 按厂商拼一次请求；文本字段、鉴权头、请求体形状全在这里分流。 */
-function buildRequest(spec: CloudProviderSpec, text: string, opts: CloudOptions): { url: string; headers: Record<string, string>; body: string | Buffer } {
+function buildRequest(spec: CloudProviderSpec, text: string, opts: CloudOptions): { url: string; headers: Record<string, string>; body: string | Buffer; v3?: boolean } {
   const headers: Record<string, string> = { accept: 'audio/wav', 'x-request-id': randomUUID() };
   const body: Record<string, unknown> = {};
   switch (spec.id) {
@@ -251,17 +314,20 @@ function buildRequest(spec: CloudProviderSpec, text: string, opts: CloudOptions)
       return { url: `${elevenLabsSpeechUrl(opts.baseUrl, opts.voice)}?output_format=wav_24000`, headers, body: JSON.stringify(body) };
     }
     case 'volcengine': {
+      const cluster = (opts.cluster ?? '').trim() || 'volcano_tts';
+      // cluster 前缀分流：seed-* 走 V3（资源 ID 就是 cluster），其余保持 V1。
+      if (isVolcengineV3Cluster(cluster)) return buildVolcengineV3Request(text, opts, cluster);
       const appId = (opts.appId ?? '').trim();
-      if (!appId) throw new CloudError('火山引擎的应用 ID（appId）没填', 'config');
+      if (!appId) throw new CloudError('火山引擎 V1 的应用 ID（appId）没填；用 seed-* 集群走 V3 时可以不填', 'config');
       headers['content-type'] = 'application/json';
       // 豆包语音的鉴权头格式是 `Bearer; <token>`（分号和空格都保留）。
       headers.authorization = `Bearer; ${opts.key}`;
-      body.app = { appid: appId, token: opts.key, cluster: (opts.cluster ?? '').trim() || 'volcano_tts' };
+      body.app = { appid: appId, token: opts.key, cluster };
       body.user = { uid: 'gp-sovits' };
       const speed = Number.isFinite(opts.speed) && opts.speed > 0 ? Math.min(3, Math.max(0.2, opts.speed)) : 1;
       body.audio = { voice_type: opts.voice.trim(), encoding: 'wav', speed_ratio: speed };
       body.request = { reqid: randomUUID(), text, text_type: 'plain', operation: 'query' };
-      return { url: opts.baseUrl.trim() || 'https://openspeech.bytedance.com/api/v1/tts', headers, body: JSON.stringify(body) };
+      return { url: opts.baseUrl.trim() || 'https://openspeech.bytedance.com/api/v1/tts', headers, body: JSON.stringify(body), v3: false };
     }
     case 'mimo': {
       headers['content-type'] = 'application/json';
@@ -357,6 +423,58 @@ function volcengineAudio(raw: Buffer, key: string): Buffer {
   return base64Audio(payload, '火山引擎');
 }
 
+/**
+ * 火山引擎 V3 的响应是逐行 NDJSON：音频行 `code=0`、`data` 是 base64；结束行 `code=20000000`。
+ * 半行会跨网络分片到达，这里自己按换行缓冲；任何错误行都直接抛，避免把半截音频当成功。
+ */
+async function volcengineV3Pcm(res: Response, key: string): Promise<Buffer> {
+  if (!res.body) throw new CloudError('火山引擎 V3 没返回响应体', 'failed');
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  const chunks: Buffer[] = [];
+  let pending = '';
+  const consume = (raw: string): void => {
+    const line = raw.trim();
+    if (!line) return;
+    let parsed: { code?: unknown; message?: unknown; data?: unknown };
+    try {
+      parsed = JSON.parse(line) as typeof parsed;
+    } catch {
+      throw new CloudError('火山引擎 V3 返回了无法解析的行（不是 NDJSON）', 'failed');
+    }
+    const code = typeof parsed?.code === 'number' ? parsed.code : Number(parsed?.code);
+    if (code === 0) {
+      if (parsed.data !== null && parsed.data !== undefined && parsed.data !== '') {
+        chunks.push(base64Audio(parsed.data, '火山引擎 V3'));
+      }
+      return;
+    }
+    if (code === 20000000) return;
+    const msg = redact(String(parsed?.message ?? ''), key).trim();
+    const kind: CloudErrorKind = code === 45000000 ? 'auth' : /quota|concurrency/i.test(msg) ? 'rate' : 'failed';
+    throw new CloudError(`火山引擎 V3 合成失败（${String(parsed?.code ?? '未知')}）：${msg || '没有返回音频'}`, kind);
+  };
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      pending += decoder.decode(value, { stream: true });
+      let at = pending.indexOf('\n');
+      while (at >= 0) {
+        consume(pending.slice(0, at));
+        pending = pending.slice(at + 1);
+        at = pending.indexOf('\n');
+      }
+    }
+    pending += decoder.decode();
+    if (pending.trim()) consume(pending);
+  } finally {
+    reader.releaseLock();
+  }
+  if (!chunks.length) throw new CloudError('火山引擎 V3 没返回音频数据', 'bad-audio');
+  return Buffer.concat(chunks);
+}
+
 /** 合成一句；失败抛 `CloudError`，消息已脱敏。 */
 export async function synthCloud(text: string, opts: CloudOptions, signal?: AbortSignal): Promise<CloudAudio> {
   if (!opts.key) throw new CloudError('云端密钥还没设置（面板里填一次即可）', 'config');
@@ -429,12 +547,16 @@ export async function synthCloud(text: string, opts: CloudOptions, signal?: Abor
     } catch { /* 非 JSON 用原文 */ }
     detail = redact(String(detail), opts.key).trim();
     if (res.status === 401 || res.status === 403) {
-      // 火山引擎的 401/403 绝大多数不是「密钥错了」，而是用错了凭证或用了 V1 不支持的 2.0 音色；
-      // 把这两条直接写进错误里，省得用户继续试 AK/SK。
+      // 火山引擎 V1 / V3 的凭证不是同一种：V1 是 Access Token，V3 是 X-Api-Key；
+      // 403 还常是资源 ID / 音色代际不匹配。把两套排查分别写清楚，省得用户继续试 AK/SK。
       const hint = spec.id === 'volcengine'
-        ? (res.status === 401
-          ? '；火山引擎：密钥要填控制台的 Access Token（不是 AccessKey / Secret Key / API Key），请求头必须是 Bearer; <token>'
-          : '；火山引擎：Token 有效但无权限。系统音色 cluster 用 volcano_tts，自己复刻的音色用 volcano_icl；再检查 voice_type 是否属于该集群、语音合成服务是否开通；豆包语音合成 2.0 的 *_bigtts 音色不支持 V1 接口')
+        ? (req.v3
+          ? (res.status === 401
+            ? '；火山引擎 V3：密钥要填新版控制台的 API Key（X-Api-Key），不是 Access Token / AccessKey / Secret Key / 方舟 API Key'
+            : '；火山引擎 V3：API Key 有效但无权限。检查 X-Api-Resource-Id 是否与音色代际匹配（seed-tts-2.0 用于豆包语音合成 2.0 音色，seed-icl-2.0 用于声音复刻 2.0 音色），以及语音合成服务是否开通')
+          : (res.status === 401
+            ? '；火山引擎 V1：密钥要填控制台的 Access Token（不是 AccessKey / Secret Key / API Key），请求头必须是 Bearer; <token>'
+            : '；火山引擎 V1：Token 有效但无权限。系统音色 cluster 用 volcano_tts，自己复刻的音色用 volcano_icl；豆包语音合成 2.0 音色请把 cluster 改成 seed-tts-2.0 走 V3；再检查 voice_type 是否属于该集群、语音合成服务是否开通'))
         : spec.id === 'breeze'
           ? (res.status === 401
             ? '；Breeze Blue：401 表示密钥缺失、格式不对、被删除或被禁用（浏览器登录会话也会 401）。到 https://breezeblue.ai/app/developer/api-keys 重新启用或新建，确认是 brz_ 开头的开发者 API Key；可用 GET https://api.breeze.blue/v1/api-keys/current 自查状态，禁用/过期就换一个 key'
@@ -449,12 +571,17 @@ export async function synthCloud(text: string, opts: CloudOptions, signal?: Abor
       throw new CloudError(`云端额度不足（HTTP 402）：${detail}${hint}`, 'quota');
     }
     if (res.status === 429) throw new CloudError(`云端限流（HTTP 429）：${detail || '稍后再试'}`, 'rate');
-    // 火山引擎把 voice_type / cluster 不匹配报成 500 + Init Engine Instance failed，
-    // 不是服务端故障；直接把正确的集群写出来。
-    const clusterHint = spec.id === 'volcengine' && /Init Engine Instance failed|Fail to feed text/i.test(detail)
+    // 火山引擎 V1 把 voice_type / cluster 不匹配报成 500 + Init Engine Instance failed，
+    // 不是服务端故障；直接把正确的集群写出来。V3 的同类错误在 NDJSON 里，不走这里。
+    const clusterHint = spec.id === 'volcengine' && !req.v3 && /Init Engine Instance failed|Fail to feed text/i.test(detail)
       ? '；火山引擎：voice_type 与 cluster 不匹配。自己复刻的音色用 volcano_icl，系统音色用 volcano_tts'
       : '';
     throw new CloudError(`云端合成失败（HTTP ${res.status}）：${detail}${clusterHint}`, 'failed');
+  }
+
+  if (req.v3) {
+    const pcm = await volcengineV3Pcm(res, opts.key);
+    return { wav: wavBytes(pcm, VOLCENGINE_V3_SAMPLE_RATE), pcm, sampleRate: VOLCENGINE_V3_SAMPLE_RATE, ms: Date.now() - started };
   }
 
   let bytes: Buffer = Buffer.from(await res.arrayBuffer());

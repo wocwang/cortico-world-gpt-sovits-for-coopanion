@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.11.0
+
+- **火山引擎新增 V3 语音合成（issue #26）**：cluster 以 `seed-` 开头时自动走 V3 HTTP 单向流式端点
+  `https://openspeech.bytedance.com/api/v3/tts/unidirectional`，其余 cluster 继续走 V1。
+  - 新版控制台用 `X-Api-Key` + `X-Api-Resource-Id`，`appId` 只在 V1 必填；V3 的 seed 集群不强制 appId。
+  - `seed-tts-2.0` 对应豆包语音合成 2.0 音色，`seed-icl-2.0` 对应声音复刻 2.0 音色；`seed-tts-3.0`
+    官方文档尚未确认，本版不对外暴露。
+  - 请求音频格式用 `pcm`，逐行解析 NDJSON（音频行 `code=0`、结束行 `code=20000000`）并拼接分片，
+    收齐后补 WAV 头；错误行直接报错，不把半截音频当成功。
+  - 语速换算为 `audio_params.speech_rate`（1.0 倍速 = 0，范围 [-50,100]）并夹到合法区间。
+  - 401/403 提示按 V1 / V3 分开：V1 认 Access Token，V3 认新版控制台 API Key 和资源 ID 代际。
+  - 面板 cluster 候选、字段说明与中英文案同步更新。
+- 验证：467 个单测、`tsc --noEmit`、`npm run build`。
+
 ## 0.10.9
 
 - **gsv.cpp 已安装后保留「重新下载并替换」**：识别到可用目录时不再把安装入口整个藏掉；

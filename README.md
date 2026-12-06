@@ -198,13 +198,13 @@ runtime/bin/python3 -m pip install -r requirements.txt
 
 ---
 
-## 云端语音（可选，0.9.0 起支持多厂商）
+## 云端语音（可选，0.9.0 起支持多厂商，0.11.0 起支持火山引擎 V3）
 
 不想装运行时、或这台机器跑不动本地模型时，可以把引擎切到云端：合成完照常在本机播放，
 9880 本地语音接口与 QQ 语音条也照样能用这份音频。云端模式不下载运行时与权重，也不会拉起本地推理服务。
 
 **支持的厂商**（面板「服务商」下拉）：自定义（OpenAI 兼容）、OpenAI、Breeze Blue、Azure、MiniMax、
-ElevenLabs、火山引擎、小米 MiMo、Fish Audio（实验）、Kitta Audio（实验）。每家的地址、默认模型 / 音色、
+ElevenLabs、火山引擎（V1 / V3）、小米 MiMo、Fish Audio（实验）、Kitta Audio（实验）。每家的地址、默认模型 / 音色、
 鉴权头和返回格式都由插件适配，切厂商会带出该家的默认值，面板里也有对应小字说明。
 
 **Kitta Audio** 走它的 OpenAI 兼容端点 `https://kittaaudio.com/v1/audio/speech`（`kittaai.com` 同样可用），
@@ -218,20 +218,24 @@ ElevenLabs、火山引擎、小米 MiMo、Fish Audio（实验）、Kitta Audio�
 2. 选「服务商」。地址与模型有默认值（自定义 / OpenAI 是 `https://api.openai.com/v1` / `tts-1`）。
    **服务商是 OpenAI、且音色留空时，会自动列出 6 个官方音色并默认选中 `alloy`**；
    其余厂商按面板里的默认值或厂商文档填；
-3. 在「云端密钥」粘贴密钥（OpenAI 等填 API Key；火山引擎填 Access Token），点「保存密钥」。
+3. 在「云端密钥」粘贴密钥（OpenAI 等填 API Key；火山引擎 V1 填 Access Token，V3 的 `seed-*` 集群填新版控制台 API Key），点「保存密钥」。
    面板只回显掩码（如 `sk-1…cdef`）；**留空或把掩码原样提交都表示不修改**，想换就粘贴新密钥。
    **密钥目前是单份保存的：切换服务商不会自动换密钥**，从 Breeze 切到火山时请重新保存 Access Token，
    否则会把上一家的 key 发过去（401）；面板检测到 `brz_` / `sk-` 前缀与当前厂商不符时会给出警告；
 4. 「超时」默认 60 秒，慢厂商可以调大。
 
-**火山引擎特别注意**（401/403 最常见的原因）：
+**火山引擎特别注意**（V1 / V3 的凭证和集群不是同一套）：
 
-- 密钥填控制台的 **Access Token**，不是 AccessKey ID / Secret Access Key，也不是方舟 API Key；
+- **V1**（cluster `volcano_tts` / `volcano_icl`）：密钥填控制台的 **Access Token**，请求头是 `Bearer; <token>`；
+  「应用 ID」必须填控制台的 **APP ID**；系统音色用 `volcano_tts`，自己复刻/克隆的音色用 `volcano_icl`；
+  传错会报 `Init Engine Instance failed`。
+- **V3**（cluster `seed-tts-2.0` / `seed-icl-2.0`）：走 `https://openspeech.bytedance.com/api/v3/tts/unidirectional`，
+  密钥填**新版控制台 API Key**（`X-Api-Key`，不是 Access Token / AK/SK / 方舟 API Key）；
+  `seed-tts-2.0` 用于豆包语音合成 2.0 音色，`seed-icl-2.0` 用于声音复刻 2.0 音色；appId 可不填，
+  资源 ID 要和音色代际匹配，否则会 403。`seed-tts-3.0` 文档未确认，本版未开放。
 - 如果之前配过 Breeze / OpenAI，切到火山后必须重新保存密钥（密钥是单份的，不会自动切换）；
-- 「应用 ID」填语音控制台的 **APP ID**，不是 AccessKey ID；
-- 「集群」系统音色填 `volcano_tts`，**自己复刻/克隆的音色填 `volcano_icl`**；传错会报 `Init Engine Instance failed`；
-- 「音色 id」填文档里的 **voice_type**（如 `zh_female_qingxin`），不是音色显示名；
-- `/api/v1/tts` 不支持豆包语音合成 2.0 的音色（例如 `zh_female_vv_uranus_bigtts`）。如果控制台标的是 2.0，请换标准音色；遇到 403 先查这一条。
+- 「音色 id」填文档里的 **voice_type / speaker**（如 `zh_female_qingxin`），不是音色显示名；
+- 遇到 403 先查：V1 的 cluster 与 voice_type 是否匹配、V3 的 `X-Api-Resource-Id` 是否与音色代际匹配。
 
 **音色清单**：有清单端点的服务商（自定义 OpenAI 兼容、Breeze Blue、Azure、ElevenLabs、Kitta Audio）可以点
 「从服务商拉取清单」，清单按当前语种过滤（台词语种是「自动识别」时按当前台词推断），还可以加关键词

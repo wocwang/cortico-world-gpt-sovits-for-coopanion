@@ -6,9 +6,11 @@ import {
   detectCloudProvider,
   hiddenCloudProviderId,
   isForeignCloudKey,
+  isVolcengineV3Cluster,
   listedCloudProviders,
   providerIdForStore,
   resolveCloudProvider,
+  VOLCENGINE_CLUSTERS,
 } from '../src/cloud-providers.ts';
 
 describe('厂商目录', () => {
@@ -53,6 +55,16 @@ describe('厂商目录', () => {
       expect(p.status).toBe('unsupported');
       expect(p.note).toBeTruthy();
     }
+  });
+
+  it('火山引擎 V3 只暴露已核实的 2.0 资源 ID，seed-tts-3.0 不出现', () => {
+    expect(VOLCENGINE_CLUSTERS.map((c) => c.id)).toEqual([
+      'volcano_tts', 'volcano_icl', 'seed-tts-2.0', 'seed-icl-2.0',
+    ]);
+    expect(isVolcengineV3Cluster('seed-tts-2.0')).toBe(true);
+    expect(isVolcengineV3Cluster(' seed-icl-2.0 ')).toBe(true);
+    expect(isVolcengineV3Cluster('volcano_tts')).toBe(false);
+    expect(isVolcengineV3Cluster('')).toBe(false);
   });
 
   it('未开放的厂商不出现在下拉里，但目录与实现保留', () => {

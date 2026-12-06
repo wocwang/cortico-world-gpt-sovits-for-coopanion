@@ -5,7 +5,7 @@
  */
 import type { WebUiClientBundle, WebUiPanel, WebUiPanelContext, WebUiSheet } from 'cortico/web/shared/client-panel.ts';
 import { panelText } from '../i18n.ts';
-import { cloudProvider, isForeignCloudKey, listedCloudProviders, resolveCloudProvider } from '../cloud-providers.ts';
+import { cloudProvider, isForeignCloudKey, isVolcengineV3Cluster, listedCloudProviders, resolveCloudProvider, VOLCENGINE_CLUSTERS } from '../cloud-providers.ts';
 import { cloudListChrome, cloudManualSaveDisabled, cloudVoiceLabel, cloudVoicePage, showManualVoiceEntry } from '../cloud-voice-view.ts';
 import type { RvcProbe } from '../rvc-link.ts';
 import type { FolderReport } from '../gptsovits-folder.ts';
@@ -936,13 +936,13 @@ const voicesPanel: WebUiPanel = {
     const fRegion = ui.input({ placeholder: 'eastus', onChange: (v) => void call('setCloudField', ['cloudRegion', v]) });
     const fGroup = ui.input({ onChange: (v) => void call('setCloudField', ['cloudGroupId', v]) });
     const fAppId = ui.input({ onChange: (v) => void call('setCloudField', ['cloudAppId', v]) });
-    const fCluster = ui.input({ placeholder: 'volcano_tts / volcano_icl', onChange: (v) => void call('setCloudField', ['cloudCluster', v]) });
+    const fCluster = ui.input({
+      placeholder: VOLCENGINE_CLUSTERS.map((c) => c.id).join(' / '),
+      onChange: (v) => void call('setCloudField', ['cloudCluster', v]),
+    });
     const clusterList = document.createElement('datalist');
     clusterList.id = 'gsv-volc-clusters';
-    clusterList.append(
-      new Option(t.cloudClusterSystem, 'volcano_tts'),
-      new Option(t.cloudClusterClone, 'volcano_icl'),
-    );
+    for (const c of VOLCENGINE_CLUSTERS) clusterList.append(new Option(t[c.labelKey], c.id));
     fCluster.setAttribute('list', clusterList.id);
     const fVoice = ui.select({ onChange: (v) => void call('setCloudField', ['cloudVoiceId', v]) });
     const fTimeout = ui.input({ type: 'number', onChange: (v) => void call('setCloudField', ['cloudTimeoutMs', Number(v)]) });
@@ -1166,7 +1166,8 @@ const voicesPanel: WebUiPanel = {
       cloudVolcNote.hidden = spec.id !== 'volcengine';
       if (spec.id === 'volcengine') {
         const missing: string[] = [];
-        if (!(c.appId ?? '').trim()) missing.push('APP ID');
+        // seed-* 走 V3 时只认 X-Api-Key，appId 可以不填；V1 仍需要。
+        if (!isVolcengineV3Cluster(c.cluster) && !(c.appId ?? '').trim()) missing.push('APP ID');
         if (!c.voiceId.trim()) missing.push('voice_type');
         cloudVolcNote.textContent = t.cloudVolcNote
           + (/_bigtts/i.test(c.voiceId) ? ` ${t.cloudVolc2Note}` : '')

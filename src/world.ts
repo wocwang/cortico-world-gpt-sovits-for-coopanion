@@ -22,7 +22,7 @@ import type { DeepPartial } from 'cortico/world.ts';
 import { nowIso } from 'cortico/core/util.ts';
 import { GSV_EXTRACT_BYTES, GSV_VERSION, normalizeVoiceModel, officialVoice, OUTPUT_GAIN, resolveModelVersion, RUNTIME_ASSETS, RUNTIME_EXTRACT_BYTES, RUNTIME_VERSION, voiceModelNeedsNormalizing, weightPaths, type ModelVersion } from './catalog.ts';
 import { synthCloud } from './cloud.ts';
-import { cloudProvider, hiddenCloudProviderId, providerIdForStore, resolveCloudProvider } from './cloud-providers.ts';
+import { cloudProvider, hiddenCloudProviderId, isVolcengineV3Cluster, providerIdForStore, resolveCloudProvider } from './cloud-providers.ts';
 import { findFolders, inspectFolder, isLocalService, probeService } from './gptsovits-folder.ts';
 import { GsvCppServer, gsvSynthesize, inspectGsvDir, type GsvReport, type GsvServerState } from './gsv-cpp.ts';
 import { GsvJob } from './gsv-install.ts';
@@ -435,7 +435,8 @@ export class GptSovitsWorld implements World {
     if (spec.id === 'azure') {
       if (!this.cfg.cloudRegion.trim()) return false;
     } else if (!this.cfg.cloudBaseUrl.trim()) return false;
-    if (spec.id === 'volcengine' && !this.cfg.cloudAppId.trim()) return false;
+    // V3（cluster 以 seed- 开头）用 X-Api-Key，不强制 appId；V1 仍需要。
+    if (spec.id === 'volcengine' && !isVolcengineV3Cluster(this.cfg.cloudCluster) && !this.cfg.cloudAppId.trim()) return false;
     if (!this.cloudVoiceId()) return false;
     try {
       return !!this.cloudKeys.read();
@@ -450,7 +451,9 @@ export class GptSovitsWorld implements World {
     if (spec.status === 'unsupported') return `the provider (${spec.name}) cannot return a verifiable WAV`;
     if (spec.id === 'azure' && !this.cfg.cloudRegion.trim()) return 'the Azure region is empty';
     if (spec.id !== 'azure' && !this.cfg.cloudBaseUrl.trim()) return 'the cloud base URL is empty';
-    if (spec.id === 'volcengine' && !this.cfg.cloudAppId.trim()) return 'the Volcengine app ID is empty';
+    if (spec.id === 'volcengine' && !isVolcengineV3Cluster(this.cfg.cloudCluster) && !this.cfg.cloudAppId.trim()) {
+      return 'the Volcengine app ID is empty (only required for V1 clusters)';
+    }
     if (!this.cloudVoiceId()) return 'no cloud voice is selected';
     try {
       this.cloudKeys.read();

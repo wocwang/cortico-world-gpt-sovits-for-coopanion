@@ -9,6 +9,9 @@ import {
   redact,
   speechUrl,
   synthCloud,
+  volcengineSpeechRate,
+  volcengineV3Url,
+  VOLCENGINE_V3_URL,
   type CloudOptions,
 } from '../src/cloud.ts';
 import { wavBytes } from '../src/wav.ts';
@@ -56,6 +59,17 @@ function stubFetch(handler: (url: string, init: RequestInit) => Promise<Response
   const spy = vi.fn(handler);
   vi.stubGlobal('fetch', spy);
   return spy;
+}
+
+/** 把若干段文本按顺序塞进流式 Response，用来模拟 NDJSON 跨分片到达。 */
+function streamResponse(parts: string[], status = 200): Response {
+  const encoder = new TextEncoder();
+  return new Response(new ReadableStream({
+    start(controller) {
+      for (const part of parts) controller.enqueue(encoder.encode(part));
+      controller.close();
+    },
+  }), { status, headers: { 'content-type': 'application/x-ndjson' } });
 }
 
 afterEach(() => {
@@ -448,7 +462,7 @@ describe('火山引擎合成', () => {
     expect((err as CloudError).message).toContain('火山引擎合成失败');
   });
 
-  it('401 提示 Access Token，403 提示 V1 不支持 2.0 音色', async () => {
+  it('V1 的 401 提示 Access Token，403 提示改用 seed-* 走 V3', async () => {
     stubFetch(async () => new Response(
       JSON.stringify({ code: 4001, message: 'invalid token' }),
       { status: 401, headers: { 'content-type': 'application/json' } },
@@ -484,6 +498,135 @@ describe('火山引擎合成', () => {
     const err = await synthCloud('你好', opts({ provider: 'volcengine', voice: 'S_clone', appId: 'a' })).catch((e: unknown) => e);
     expect((err as CloudError).kind).toBe('failed');
     expect((err as CloudError).message).toContain('volcano_icl');
+  });
+});
+
+describe('火山引擎 V3 合成', () => {
+  const v3opts = (patch: Partial<CloudOptions> = {}): CloudOptions => opts({
+    provider: 'volcengine',
+    baseUrl: 'https://openspeech.bytedance.com/api/v1/tts',
+    model: '',
+    voice: 'zh_female_x',
+    cluster: 'seed-tts-2.0',
+    ...patch,
+  });
+
+  it('seed 集群走 V3：X-Api-Key / Resource-Id / Request-Id，请求 pcm 24k', async () => {
+    const pcm = Buffer.from([1, 2, 3, 4]);
+    const spy = stubFetch(async () => streamResponse([
+      JSON.stringify({ code: 0, message: '', data: pcm.toString('base64') }) + '\n',
+      JSON.stringify({ code: 20000000, message: 'ok', data: null }) + '\n',
+    ]));
+    const audio = await synthCloud('你好', v3opts({ appId: 'app-1', speed: 1.5 }));
+    expect(audio.pcm.equals(pcm)).toBe(true);
+    expect(audio.sampleRate).toBe(24_000);
+    expect(audio.wav.subarray(0, 4).toString()).toBe('RIFF');
+    const [url, init] = spy.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(VOLCENGINE_V3_URL);
+    const headers = init.headers as Record<string, string>;
+    expect(headers['X-Api-Key']).toBe(KEY);
+    expect(headers['X-Api-Resource-Id']).toBe('seed-tts-2.0');
+    expect(headers['X-Api-Request-Id']).toBeTruthy();
+    expect(headers['X-Api-App-Id']).toBe('app-1');
+    expect(headers.authorization).toBeUndefined();
+    expect(JSON.parse(String(init.body))).toEqual({
+      user: { uid: 'gp-sovits' },
+      req_params: {
+        text: '你好',
+        speaker: 'zh_female_x',
+        audio_params: { format: 'pcm', sample_rate: 24_000, speech_rate: 50 },
+      },
+    });
+  });
+
+  it('seed 集群不强制 appId：没有 appId 也发请求，且不带 X-Api-App-Id', async () => {
+    const pcm = Buffer.from([9, 9]);
+    const spy = stubFetch(async () => streamResponse([
+      JSON.stringify({ code: 0, data: pcm.toString('base64') }) + '\n',
+      JSON.stringify({ code: 20000000, message: 'ok' }) + '\n',
+    ]));
+    await synthCloud('你好', v3opts());
+    const headers = (spy.mock.calls[0] as [string, RequestInit])[1].headers as Record<string, string>;
+    expect(headers['X-Api-App-Id']).toBeUndefined();
+  });
+
+  it('多分片 NDJSON 逐行拼接；半行跨网络分片也能解析', async () => {
+    const first = Buffer.from([1, 2, 3, 4]);
+    const second = Buffer.from([5, 6]);
+    const lines = [
+      JSON.stringify({ code: 0, message: '', data: first.toString('base64') }),
+      JSON.stringify({ code: 0, message: '', data: second.toString('base64') }),
+      JSON.stringify({ code: 20000000, message: 'ok', data: null }),
+      '',
+    ].join('\n');
+    // 故意把第一条 JSON 从中间切开，验证按换行缓冲。
+    stubFetch(async () => streamResponse([lines.slice(0, 12), lines.slice(12)]));
+    const audio = await synthCloud('你好', v3opts());
+    expect(audio.pcm.equals(Buffer.concat([first, second]))).toBe(true);
+  });
+
+  it('V3 的 401/403 提示与 V1 分开：认 API Key 和资源 ID 代际', async () => {
+    stubFetch(async () => new Response(
+      JSON.stringify({ code: 4001, message: 'invalid api key' }),
+      { status: 401, headers: { 'content-type': 'application/json' } },
+    ));
+    const authErr = await synthCloud('你好', v3opts()).catch((e: unknown) => e);
+    expect((authErr as CloudError).kind).toBe('auth');
+    expect((authErr as CloudError).message).toContain('火山引擎 V3');
+    expect((authErr as CloudError).message).toContain('X-Api-Key');
+
+    stubFetch(async () => new Response(
+      JSON.stringify({ code: 4003, message: 'permission denied' }),
+      { status: 403, headers: { 'content-type': 'application/json' } },
+    ));
+    const denied = await synthCloud('你好', v3opts()).catch((e: unknown) => e);
+    expect((denied as CloudError).kind).toBe('auth');
+    expect((denied as CloudError).message).toContain('seed-tts-2.0');
+    expect((denied as CloudError).message).toContain('seed-icl-2.0');
+  });
+
+  it('NDJSON 里的错误行直接抛出，不把半截音频当成功', async () => {
+    stubFetch(async () => streamResponse([
+      JSON.stringify({ code: 0, data: Buffer.from([1, 2]).toString('base64') }) + '\n',
+      JSON.stringify({ code: 45000000, message: 'speaker permission denied' }) + '\n',
+    ]));
+    const err = await synthCloud('你好', v3opts()).catch((e: unknown) => e);
+    expect((err as CloudError).kind).toBe('auth');
+    expect((err as CloudError).message).toContain('45000000');
+    expect((err as CloudError).message).toContain('speaker permission denied');
+  });
+
+  it('无法解析的行是可见失败', async () => {
+    stubFetch(async () => streamResponse(['not json\n']));
+    const err = await synthCloud('你好', v3opts()).catch((e: unknown) => e);
+    expect((err as CloudError).kind).toBe('failed');
+    expect((err as CloudError).message).toContain('NDJSON');
+  });
+
+  it('语速换算成 speech_rate，并夹到 [-50,100]', async () => {
+    expect(volcengineSpeechRate(1)).toBe(0);
+    expect(volcengineSpeechRate(1.5)).toBe(50);
+    expect(volcengineSpeechRate(0.6)).toBe(-40);
+    expect(volcengineSpeechRate(0.4)).toBe(-50);
+    expect(volcengineSpeechRate(2.5)).toBe(100);
+    let seen = 0;
+    stubFetch(async (_url, init) => {
+      seen = (JSON.parse(String(init.body)) as { req_params: { audio_params: { speech_rate: number } } })
+        .req_params.audio_params.speech_rate;
+      return streamResponse([
+        JSON.stringify({ code: 0, data: Buffer.from([0, 0]).toString('base64') }) + '\n',
+        JSON.stringify({ code: 20000000, message: 'ok' }) + '\n',
+      ]);
+    });
+    await synthCloud('你好', v3opts({ speed: 1.5 }));
+    expect(seen).toBe(50);
+  });
+
+  it('V3 端点：默认 V1 地址被改写，已经写到 V3 的原样用', () => {
+    expect(volcengineV3Url('https://openspeech.bytedance.com/api/v1/tts')).toBe(VOLCENGINE_V3_URL);
+    expect(volcengineV3Url('https://openspeech.bytedance.com/api/v3/tts/unidirectional'))
+      .toBe('https://openspeech.bytedance.com/api/v3/tts/unidirectional');
+    expect(volcengineV3Url('')).toBe(VOLCENGINE_V3_URL);
   });
 });
 
