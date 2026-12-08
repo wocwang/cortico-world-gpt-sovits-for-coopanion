@@ -6,6 +6,11 @@
 .gsv-pill[data-tone="warn"] { color: var(--warn, #b8860b); }
 .gsv-pill[data-tone="bad"] { color: var(--bad, #c0392b); }
 .gsv-detail { font-size: .85em; opacity: .7; overflow-wrap: anywhere; }
+/* 引擎推荐行：文案与「不再提醒」并排，整行可由配置项隐藏。 */
+.gsv-recommend { display: flex; align-items: center; gap: .6em; font-size: .85em; opacity: .8; }
+.gsv-recommend[hidden] { display: none; }
+.gsv-recommend-text { flex: 1 1 auto; min-width: 0; }
+.gsv-recommend .btn { flex: none; }
 .gsv-warn { opacity: .9; color: var(--warn, #b8860b); }
 .gsv-bad { opacity: .9; color: var(--bad, #c0392b); }
 /* gsv.cpp（实验）的局限说明：左侧一条警告色，正文仍用普通字号。 */

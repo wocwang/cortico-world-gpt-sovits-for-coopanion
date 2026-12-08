@@ -90,7 +90,13 @@ const voicePanel: WebUiPanel = {
       option.value = value;
       engineSel.append(option);
     }
-    const engineRecommend = ui.h('div', 'gsv-detail');
+    const engineRecommend = ui.h('div', 'gsv-recommend');
+    const engineRecommendText = ui.h('span', 'gsv-recommend-text');
+    const engineRecommendNever = ui.button(t.recommendNever, {
+      size: 'sm',
+      onClick: () => void call('setRecommendHints', [false]),
+    });
+    engineRecommend.append(engineRecommendText, engineRecommendNever);
     const engineUnset = ui.h('div', 'gsv-detail', t.engineUnset);
     const engineCloudNote = ui.h('div', 'gsv-detail');
     const engineMismatch = ui.h('div', 'gsv-detail');
@@ -557,7 +563,9 @@ const voicePanel: WebUiPanel = {
       // 引擎：未选择时只留顶部提示；选好后只显示所选引擎的设置。
       const gsv = s.engine === 'local' && s.localBackend === 'gsv-cpp';
       engineSel.value = gsv ? 'local:gsv' : (s.engine ?? '');
-      engineRecommend.textContent = recommendText(s.recommend);
+      // 关闭后整行（含「不再提醒」入口）一起隐藏；恢复走配置页的「显示引擎推荐」。
+      engineRecommend.hidden = !s.recommendHints;
+      engineRecommendText.textContent = recommendText(s.recommend);
       engineUnset.hidden = s.engine !== null;
       localBox.hidden = s.engine !== 'local' || gsv;
       gsvSec.hidden = !gsv;

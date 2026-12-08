@@ -2483,6 +2483,9 @@ export class GptSovitsWorld implements World {
       case 'setStreamingOff':
         this.opts.persist({ streamingOff: args[0] === true });
         return this.panelState();
+      case 'setRecommendHints':
+        this.opts.persist({ recommendHints: args[0] !== false });
+        return this.panelState();
       case 'setVoice': this.saveVoice(String(args[0] ?? ''), String(args[1] ?? ''), String(args[2] ?? '')); this.syncWeightsAfterVoiceChange(); return this.panelState();
       case 'resetVoice': this.opts.persist({ voice: { preset: DEFAULT_PRESET, audio: '', text: '' } }); this.syncWeightsAfterVoiceChange(); return this.panelState();
       case 'addVoice': { const s = this.addCustomVoice(args); this.syncWeightsAfterVoiceChange(); return s; }
@@ -2523,6 +2526,8 @@ export class GptSovitsWorld implements World {
       localBackend: this.localBackend(),
       /** 只在 PyTorch 档有意义的「关闭流式输出」开关。 */
       streamingOff: this.cfg.streamingOff === true,
+      /** 是否显示引擎推荐行；点「不再提醒」后为 false。 */
+      recommendHints: this.cfg.recommendHints !== false,
       stats: this.statsState(),
       recommend: this.recommendationState(),
       setup: {
@@ -2695,6 +2700,8 @@ export interface PanelState {
   localBackend: 'torch' | 'gsv-cpp';
   /** 关闭流式输出（只在 PyTorch 档暴露）；默认 false。 */
   streamingOff: boolean;
+  /** 是否显示引擎推荐行；默认 true，可在推荐行点「不再提醒」或到配置页恢复。 */
+  recommendHints: boolean;
   /** 当前本地后端的实测性能窗口；只存内存，不写进 config.json。 */
   stats: {
     backend: 'torch' | 'gsv-cpp';

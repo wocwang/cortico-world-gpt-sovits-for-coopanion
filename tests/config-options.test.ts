@@ -53,6 +53,14 @@ describe('配置页的 x-options（下拉选项）', () => {
     expect(streamingModeFor(false, true)).toBe(0);
   });
 
+  it('引擎推荐默认显示，配置页留了恢复开关', () => {
+    expect(GPT_SOVITS_DEFAULTS.recommendHints).toBe(true);
+    const field = configGroups('zh')
+      .find((group) => group.id.endsWith(':output'))
+      ?.schema.properties['worlds.gpt-sovits.recommendHints'] as { type?: string } | undefined;
+    expect(field?.type).toBe('boolean');
+  });
+
   it('显存上限默认 10GB（0 为不限），范围 0–64 GB', () => {
     expect(GPT_SOVITS_DEFAULTS.maxVramGb).toBe(VRAM_CAP_DEFAULT_GB);
     expect(VRAM_CAP_DEFAULT_GB).toBe(10);

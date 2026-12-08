@@ -148,6 +148,7 @@ const PANEL = {
       return `实测 RTF ${value}：本机偏慢且没有可用的 gsv.cpp，建议云端。`;
     },
     recommendManual: '手动选择优先，不会自动切换引擎。',
+    recommendNever: '不再提醒',
     statsLabel: '实测性能',
     statsRtf: (rtf: number): string => `RTF ${rtf.toFixed(2)}`,
     statsDetail: (firstMs: number, samples: number): string => `首包 ${Math.round(firstMs)} ms · 近 ${samples} 句`,
@@ -564,6 +565,7 @@ const PANEL = {
       return `Measured RTF ${value}: local synthesis is slow and gsv.cpp is not available; cloud is recommended.`;
     },
     recommendManual: 'Your manual choice wins; the engine is never switched automatically.',
+    recommendNever: "Don't remind me again",
     statsLabel: 'Measured performance',
     statsRtf: (rtf: number): string => `RTF ${rtf.toFixed(2)}`,
     statsDetail: (firstMs: number, samples: number): string => `first audio ${Math.round(firstMs)} ms · last ${samples} lines`,
