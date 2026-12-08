@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AUDIO_BACKEND_OPTIONS, configGroups, GPT_SOVITS_DEFAULTS, GSV_LEAD_MAX_MS, LOCAL_BACKEND_OPTIONS, VRAM_CAP_DEFAULT_GB, VRAM_CAP_MAX_GB, MODEL_VERSION_OPTIONS, PLAYBACK_LEAD_MAX, TEXT_LANGUAGE_OPTIONS, TIER_OPTIONS, VOICE_OPTIONS } from '../src/config.ts';
 import { panelOptionsFor } from '../src/world.ts';
+import { STREAMING_MODE, streamingModeFor } from '../src/synth.ts';
 
 describe('配置页的 x-options（下拉选项）', () => {
   it('模型版本给三项，与 schema 的 enum 一致', () => {
@@ -41,6 +42,15 @@ describe('配置页的 x-options（下拉选项）', () => {
     expect(field?.type).toBe('number');
     expect(field?.minimum).toBe(0);
     expect(field?.maximum).toBe(PLAYBACK_LEAD_MAX);
+  });
+
+  it('关闭流式输出默认关闭，默认仍是 streaming_mode=3；打开后整句返回', () => {
+    expect(GPT_SOVITS_DEFAULTS.streamingOff).toBe(false);
+    expect(streamingModeFor(undefined, false)).toBe(STREAMING_MODE);
+    expect(streamingModeFor(false, false)).toBe(3);
+    expect(streamingModeFor(true, false)).toBe(0);
+    // ROCm 档本来就用 0，与开关无关。
+    expect(streamingModeFor(false, true)).toBe(0);
   });
 
   it('显存上限默认 10GB（0 为不限），范围 0–64 GB', () => {

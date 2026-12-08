@@ -80,6 +80,14 @@ export async function* pcmChunks(body: AsyncIterable<Uint8Array>): AsyncGenerato
 export const STREAMING_MODE = 3;
 
 /**
+ * 实际发出去的 `streaming_mode`：ROCm 档本来就要整句返回；用户关掉流式输出时同样用 0，
+ * 首音会推迟到整句合成完。默认仍是 3。
+ */
+export function streamingModeFor(streamingOff: boolean | undefined, nonStreamingTier: boolean): number {
+  return streamingOff === true || nonStreamingTier ? 0 : STREAMING_MODE;
+}
+
+/**
  * 连接被服务端断开时 undici 抛的错：`terminated`、socket hang up、ECONNRESET。
  * 这类错重发一次通常就好——上一句的 keep-alive 连接被服务端关掉了，或者服务端在切段时重启了 worker。
  * 它和「服务端返回 400 tts failed」是两回事，后者重发也不会好。

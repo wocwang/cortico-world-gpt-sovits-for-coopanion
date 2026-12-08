@@ -1,8 +1,8 @@
 {
   "name": "@wocwang/cortico-world-gpt-sovits-for-coopanion",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "type": "module",
-  "description": "大肥鱼语音全能包（原 GPTSovits 语音，cortico-world-gpt-sovits-for-coopanion）：给 Coopanion 桌宠用的语音插件，现已全面支持本地 / 云端双引擎与 NVIDIA / AMD（ROCm，实验性）/ CPU 三种方案，本地另可选 gsv.cpp 加速（实验，仅 V5）。本地默认全程本机合成；云端支持自定义 OpenAI 兼容与多家厂商接口（填自己的 Key）。内置大肥鱼、星落落音色，支持自备权重与自定义音色、QQ 语音与唱歌联动；CPU / 核显档可开播放预缓冲（默认关闭）。",
+  "description": "大肥鱼语音全能包（原 GPTSovits 语音，cortico-world-gpt-sovits-for-coopanion）：给 Coopanion 桌宠用的语音插件，现已全面支持本地 / 云端双引擎与 NVIDIA / AMD（ROCm，实验性）/ CPU 三种方案，本地另可选 gsv.cpp 加速（实验，仅 V5）。本地默认全程本机合成；云端支持自定义 OpenAI 兼容与多家厂商接口（填自己的 Key）。内置大肥鱼、星落落音色，支持自备权重与自定义音色、QQ 语音与唱歌联动；CPU / 核显档默认自动开播放预缓冲（可手调或关闭），并显示实测 RTF 与引擎推荐。",
   "author": "wocwang",
   "contributors": [
     "Phantivia",
@@ -55,11 +55,11 @@
     "locales": {
       "zh": {
         "displayName": "大肥鱼语音全能包",
-        "description": "大肥鱼语音全能包（原 GPTSovits 语音，`cortico-world-gpt-sovits-for-coopanion`）：Coopanion 桌宠的语音插件，现已全面支持本地 / 云端双引擎与 NVIDIA / AMD（ROCm，实验性）/ CPU 三种方案，本地另可选 gsv.cpp 加速（实验，仅 V5）。本地默认全程本机合成；云端支持自定义 OpenAI 兼容与多家厂商接口（需填 Key）。内置大肥鱼 / 星落落音色，支持自备权重与自定义音色，能把语音交给 QQ、把歌词转给唱歌插件；CPU / 核显档可开「播放预缓冲」（默认关闭）。"
+        "description": "大肥鱼语音全能包（原 GPTSovits 语音，`cortico-world-gpt-sovits-for-coopanion`）：Coopanion 桌宠的语音插件，现已全面支持本地 / 云端双引擎与 NVIDIA / AMD（ROCm，实验性）/ CPU 三种方案，本地另可选 gsv.cpp 加速（实验，仅 V5）。本地默认全程本机合成；云端支持自定义 OpenAI 兼容与多家厂商接口（需填 Key）。内置大肥鱼 / 星落落音色，支持自备权重与自定义音色，能把语音交给 QQ、把歌词转给唱歌插件；CPU / 核显档默认自动开「播放预缓冲」（可手调或关闭），并显示实测 RTF 与引擎推荐。"
       },
       "en": {
         "displayName": "Better GPTSovits Voice — Fatfish",
-        "description": "GPT-SoVITS voice for Coopanion pets — formerly GPTSovits Voice (cortico-world-gpt-sovits-for-coopanion). Now supports both local and cloud engines, with NVIDIA / AMD (ROCm, experimental) / CPU tiers, plus an optional gsv.cpp accelerator (experimental, V5 only): local synthesis by default, or a cloud endpoint (OpenAI-compatible and several vendor APIs) with your own API key. Ships the Fatfish / Xll voices, supports your own weights and custom voices, hands audio to QQ plugins and lyrics to the singing plugin. A playback pre-buffer (off by default) smooths CPU / iGPU stutter."
+        "description": "GPT-SoVITS voice for Coopanion pets — formerly GPTSovits Voice (cortico-world-gpt-sovits-for-coopanion). Now supports both local and cloud engines, with NVIDIA / AMD (ROCm, experimental) / CPU tiers, plus an optional gsv.cpp accelerator (experimental, V5 only): local synthesis by default, or a cloud endpoint (OpenAI-compatible and several vendor APIs) with your own API key. Ships the Fatfish / Xll voices, supports your own weights and custom voices, hands audio to QQ plugins and lyrics to the singing plugin. A playback pre-buffer defaults on for CPU / iGPU PyTorch tiers (adjustable or off), and measured RTF plus an engine recommendation are shown in the panel."
       }
     },
     "tags": [

@@ -90,10 +90,23 @@ const voicePanel: WebUiPanel = {
       option.value = value;
       engineSel.append(option);
     }
+    const engineRecommend = ui.h('div', 'gsv-detail');
     const engineUnset = ui.h('div', 'gsv-detail', t.engineUnset);
     const engineCloudNote = ui.h('div', 'gsv-detail');
     const engineMismatch = ui.h('div', 'gsv-detail');
-    engineSec.append(engineSel, engineUnset, engineCloudNote, engineMismatch);
+    engineSec.append(engineSel, engineRecommend, engineUnset, engineCloudNote, engineMismatch);
+
+    /** 引擎推荐文案：先验阶段带上「正在收集实测 n/N…」，实测结果只改一次。 */
+    const recommendText = (r: PanelState['recommend']): string => {
+      const choice = r.choice === 'local' ? t.recommendLocal
+        : r.choice === 'local-prebuffer' ? t.recommendLocalPrebuffer
+          : r.choice === 'gsv' ? t.recommendGsv : t.recommendCloud;
+      const reason = r.source === 'measured' && r.rtf !== null
+        ? t.recommendMeasured(r.choice, r.rtf)
+        : t.recommendPrior(r.prior, r.samples, r.needed);
+      const sep = ctx.language === 'zh' || ctx.language === 'zh-Hant' ? '：' : ': ';
+      return `${t.recommendLabel}${sep}${choice} · ${reason} ${t.recommendManual}`;
+    };
 
     // ---- 状态四行
     const status = ui.section(t.panel, t.panelHint);
@@ -108,6 +121,12 @@ const voicePanel: WebUiPanel = {
       return { pill, detail, acts };
     };
     const tierRow = row(t.tier), runtimeRow = row(t.runtime), weightsRow = row(t.weights), trainedRow = row(t.trained), serverRow = row(t.server);
+    const statsRow = row(t.statsLabel);
+    // 关闭流式输出：只在 PyTorch 本地后端暴露（localBox 只在非 gsv 时显示）。
+    const streamRow = row(t.streamOffTitle);
+    const streamCheck = ui.checkbox('', { onChange: (checked) => void call('setStreamingOff', [checked]) });
+    streamRow.acts.append(streamCheck.el);
+    streamRow.detail.textContent = t.streamOffHint;
     const installBtn = ui.button(t.install, { variant: 'primary', size: 'sm', onClick: () => void call('install') });
     const cancelBtn = ui.button(t.cancel, { size: 'sm', onClick: () => void call('cancel') });
     runtimeRow.acts.append(installBtn, cancelBtn);
@@ -481,6 +500,7 @@ const voicePanel: WebUiPanel = {
     gsvUrlBox.append(ui.h('div', 'gsv-detail', t.gsvUrl), gsvUrlInput, gsvUrlActs);
 
     const gsvRows = ui.h('div');
+    const gsvStatsRow = row(t.statsLabel, gsvRows);
     const gsvDeviceRow = row(t.gsvDevice, gsvRows);
     const gsvDeviceSel = ui.select({ onChange: (v) => { if (v) void call('setGsvDevice', [v]); } });
     for (const [value, label] of [['vulkan', t.gsvDeviceVulkan], ['cpu', t.gsvDeviceCpu]] as const) {
@@ -521,17 +541,32 @@ const voicePanel: WebUiPanel = {
       el.dataset.tone = tone;
     };
 
+    /** 状态卡里的实测行：样本够了显示 RTF 与首包，不够显示收集进度。 */
+    const renderStats = (el: ReturnType<typeof row>, st: PanelState['stats']) => {
+      if (st.rtf !== null && st.firstMs !== null) {
+        setPill(el.pill, t.statsRtf(st.rtf), 'on');
+        el.detail.textContent = t.statsDetail(st.firstMs, st.samples);
+      } else {
+        setPill(el.pill, '', 'off');
+        el.detail.textContent = t.statsCollecting(st.samples, st.needed);
+      }
+    };
+
     function render(s: PanelState) {
       state = s;
       // 引擎：未选择时只留顶部提示；选好后只显示所选引擎的设置。
       const gsv = s.engine === 'local' && s.localBackend === 'gsv-cpp';
       engineSel.value = gsv ? 'local:gsv' : (s.engine ?? '');
+      engineRecommend.textContent = recommendText(s.recommend);
       engineUnset.hidden = s.engine !== null;
       localBox.hidden = s.engine !== 'local' || gsv;
       gsvSec.hidden = !gsv;
       // 试听对两个本地后端都可用；云端与未选择时不显示。
       test.hidden = s.engine !== 'local';
+      renderStats(statsRow, s.stats);
+      streamCheck.setChecked(s.streamingOff);
       if (gsv) {
+        renderStats(gsvStatsRow, s.stats);
         const g = s.gsv;
         if (document.activeElement !== gsvDirInput) gsvDirInput.value = g.dir;
         if (document.activeElement !== gsvUrlInput) gsvUrlInput.value = g.url;

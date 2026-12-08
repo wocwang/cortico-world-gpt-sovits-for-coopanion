@@ -77,6 +77,28 @@ export const LEAD_CAP_MS = 2400;
 /** 实测生成至少要慢于播放这么多（实时系数 RTF）才值得预缓冲；贴得太近时缓冲只会白等。 */
 export const LEAD_MIN_RTF = 1.05;
 
+/** CPU / 核显档 PyTorch 的默认预缓冲比例：在 0.35–0.5 之间取中，GPU 档维持 0。 */
+export const PLAYBACK_LEAD_CPU_DEFAULT = 0.4;
+
+/**
+ * 生效的预缓冲比例。用户显式设置过就照用；否则 PyTorch 档在 CPU / 核显、
+ * 或实测 RTF 持续大于 1 时给默认值，GPU 档维持原有默认（0）。
+ */
+export function effectivePlaybackLead(opts: {
+  setting: number;
+  explicit: boolean;
+  pyTorch: boolean;
+  cpuLike: boolean;
+  measuredRtf: number | null;
+  measuredReady: boolean;
+}): number {
+  if (opts.explicit) return Math.max(0, opts.setting);
+  if (!opts.pyTorch) return 0;
+  if (opts.cpuLike) return PLAYBACK_LEAD_CPU_DEFAULT;
+  if (opts.measuredReady && opts.measuredRtf !== null && opts.measuredRtf > 1) return PLAYBACK_LEAD_CPU_DEFAULT;
+  return Math.max(0, opts.setting);
+}
+
 /**
  * 预缓冲门槛（毫秒），0 表示不缓冲、第一块就播。
  * `ratio` 是「先攒够本句预计时长的比例」；`secondsPerChar` / `rtf` 来自最近几句的实测。

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { backendCandidates, findDeviceByName, LEAD_CAP_MS, listOutputDevices, normalizeAudioBackend, normalizeDeviceName, oneFrameBytes, playbackLeadMs, probeVerdict, resolveDefaultDevice } from '../src/player.ts';
+import { backendCandidates, effectivePlaybackLead, findDeviceByName, LEAD_CAP_MS, listOutputDevices, normalizeAudioBackend, normalizeDeviceName, oneFrameBytes, PLAYBACK_LEAD_CPU_DEFAULT, playbackLeadMs, probeVerdict, resolveDefaultDevice } from '../src/player.ts';
 
 describe('音频后端回退', () => {
   it('自动档先 WASAPI，再 DirectSound', () => {
@@ -73,6 +73,37 @@ describe('后端探针', () => {
   it('探针自己写失败没有证据力，放行后端（0.6.4 就是这里把所有人静音的）', () => {
     expect(probeVerdict(false, false)).toBe('unknown');
     expect(probeVerdict(false, true)).toBe('unknown');
+  });
+});
+
+describe('播放预缓冲的档位默认值', () => {
+  const base = { setting: 0, explicit: false, pyTorch: true, cpuLike: false, measuredRtf: null, measuredReady: false };
+
+  it('用户显式设置过就照用，不按档位覆盖（包括显式 0）', () => {
+    expect(effectivePlaybackLead({ ...base, setting: 0, explicit: true, cpuLike: true })).toBe(0);
+    expect(effectivePlaybackLead({ ...base, setting: .2, explicit: true, cpuLike: true })).toBe(.2);
+    expect(effectivePlaybackLead({ ...base, setting: .2, explicit: true, measuredReady: true, measuredRtf: 2 })).toBe(.2);
+  });
+
+  it('PyTorch CPU / 核显档默认给 0.35–0.5', () => {
+    const value = effectivePlaybackLead({ ...base, cpuLike: true });
+    expect(value).toBe(PLAYBACK_LEAD_CPU_DEFAULT);
+    expect(value).toBeGreaterThanOrEqual(.35);
+    expect(value).toBeLessThanOrEqual(.5);
+  });
+
+  it('PyTorch GPU 档保持现有默认 0', () => {
+    expect(effectivePlaybackLead({ ...base, cpuLike: false })).toBe(0);
+  });
+
+  it('实测 RTF 持续大于 1 时也给默认值（样本不足不给）', () => {
+    expect(effectivePlaybackLead({ ...base, measuredReady: true, measuredRtf: 1.2 })).toBe(PLAYBACK_LEAD_CPU_DEFAULT);
+    expect(effectivePlaybackLead({ ...base, measuredReady: false, measuredRtf: 1.2 })).toBe(0);
+    expect(effectivePlaybackLead({ ...base, measuredReady: true, measuredRtf: .9 })).toBe(0);
+  });
+
+  it('gsv / 云端不算 PyTorch 档，不给默认值', () => {
+    expect(effectivePlaybackLead({ ...base, pyTorch: false, cpuLike: true })).toBe(0);
   });
 });
 

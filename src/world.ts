@@ -35,12 +35,14 @@ import { effectiveWeights, emptyWeights, NEW_VOICE_PRESET, newCustomVoiceId, sel
 import { startHttpTts, SING_MARK, type HttpTtsHandle, type SynthResult, type TtsJob } from './http-tts.ts';
 import { channelWords, languageWords, panelText, qqbotWords, shareWords, stateWords } from './i18n.ts';
 import { isLinkEntry, isRuntimeDir, removeTreeSafely, RuntimeJob, WeightsJob, type JobState } from './install.ts';
-import { Player, applyGain, listOutputDevices, playbackLeadMs } from './player.ts';
+import { Player, applyGain, effectivePlaybackLead, listOutputDevices, playbackLeadMs } from './player.ts';
+import { RecommendationState, priorRecommendation, type RecommendChoice } from './recommend.ts';
+import { RtfWindow, RTF_MIN_LINES, shouldRecordRtf } from './rtf-stats.ts';
 import { RvcLink, type RvcProbe } from './rvc-link.ts';
 import { SovitsServer, type ServerState } from './server.ts';
 import { customVoiceOptions, registerCustomVoiceOptions } from './voice-options.ts';
 import { promptLanguageOf, spokenReceipt, speechText, synthLangFor, ttsNoKaomoji, ttsPlain, ttsSafe } from './speech-text.ts';
-import { isConnectionDrop, parseWavHeader, synthesize, switchWeights, type PcmChunk, type SpeechLang, type SynthRequest } from './synth.ts';
+import { isConnectionDrop, parseWavHeader, streamingModeFor, synthesize, switchWeights, type PcmChunk, type SpeechLang, type SynthRequest } from './synth.ts';
 import { SOVITS_TOOL_DECLS } from './tools.ts';
 import { TrainerManager } from './trainer.ts';
 import { translateTo } from './translate.ts';
@@ -190,6 +192,22 @@ type Backend =
   | { kind: 'managed'; dir: string };
 
 /**
+ * 用户有没有手动调过播放预缓冲：非 0 一律算；写成 0（明确关闭）也能从部署 config.json
+ * 里看出这个键存在。没写过就按档位给默认值，不覆盖用户的选择。
+ */
+function playbackLeadWasSet(cfg: GptSovitsConfigSection, botDir: string): boolean {
+  if (typeof cfg.playbackLead === 'number' && cfg.playbackLead > 0) return true;
+  try {
+    const raw = JSON.parse(readFileSync(join(botDir, 'config.json'), 'utf8')) as {
+      worlds?: Record<string, { playbackLead?: unknown }>;
+    };
+    return raw.worlds?.[GPT_SOVITS_ID]?.playbackLead !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 配置字段的 `x-options` 解析。definition.ts 的 `configOptions` 与自定义配置页共用这一份，
  * 少一个 case 就会退化成手填输入框（模型版本与音频后端就踩过这个坑）。
  */
@@ -304,8 +322,12 @@ export class GptSovitsWorld implements World {
   private readonly rvc: RvcLink;
   /** 云端密钥（AES-GCM 密文 + `.env` 主密钥）。 */
   private readonly cloudKeys: CloudKeyStore;
-  /** 最近几句的实测样本（音频秒/字、实时系数 RTF），用来估预缓冲门槛；`lines = 0` 表示还没样本。 */
-  private leadStats = { lines: 0, secondsPerChar: 0, rtf: 0 };
+  /** 两个本地后端各自的实测窗口（只存内存）：估预缓冲、状态卡与引擎推荐都用它。 */
+  private readonly rtfWindows: Record<'torch' | 'gsv-cpp', RtfWindow> = { torch: new RtfWindow(), 'gsv-cpp': new RtfWindow() };
+  /** 服务刚起 / 闲置停服后第一句是冷启动，不进实测窗口。 */
+  private statsColdStart = true;
+  /** 本次会话的引擎推荐：先验 → 实测最多改一次，之后锁定。 */
+  private readonly recommendation = new RecommendationState();
 
   constructor(private readonly opts: GptSovitsWorldOptions) {
     this.runtime = new RuntimeJob(opts.runtimesRoot, () => this.tier(), async () => {
@@ -1086,13 +1108,14 @@ export class GptSovitsWorld implements World {
   private async playLine(
     url: string, voice: { audio: string; text: string }, spoken: string,
     signal: AbortSignal, onFirst: () => void, silent: boolean, deliver: boolean, text = spoken,
-    bubbleFrom = 0,
+    bubbleFrom = 0, retried = false,
   ): Promise<{ first: number; wav: Buffer | null }> {
     const gain = this.backend().kind === 'remote' || this.gsvActive() ? 1 : OUTPUT_GAIN[this.version()];
     // 落盘或这一句要交出去时收整句；都没有时不占内存。
     const archive = this.cfg.saveAudio || deliver ? { rate: 0, chunks: [] as Buffer[] } : null;
     let first = 0;
     let audioMs = 0;
+    let firstChunkAt = 0;
     const began = Date.now();
     // 预缓冲：gsv 固定攒一点；PyTorch 只在「实测生成慢于播放」时按比例攒。
     const leadMs = this.leadTargetMs(spoken, silent);
@@ -1111,6 +1134,7 @@ export class GptSovitsWorld implements World {
       if (hadAudio && !first) { first = Date.now(); this.lastSoundAt = first; onFirst(); }
     };
     for await (const c of this.synthStream(url, this.request(spoken, voice), signal)) {
+      if (!firstChunkAt) firstChunkAt = Date.now();
       const ms = (c.pcm.length / 2 / c.sampleRate) * 1000;
       audioMs += ms;
       if (archive) { archive.rate = c.sampleRate; archive.chunks.push(applyGain(c.pcm, gain)); }
@@ -1128,14 +1152,38 @@ export class GptSovitsWorld implements World {
     // 句子比门槛短时，别把最后几块压在手里白等：直接全部写出去。
     if (!silent && !released) await release();
     if (!silent) this.player.flush();
-    // 只拿本机外放的整句做样本：silent / 交付句的墙钟含 QQ 等下游开销，算进来会把 RTF 带偏。
-    if (!silent && !signal.aborted) this.recordLeadSample(spoken.length, audioMs, Date.now() - began);
+    // 只拿本机外放的整句做样本：silent / 交付句的墙钟含 QQ 等下游开销，算进来会把 RTF 带偏；
+    // 冷启动首句和走过重试的句子也排除（由 recordRtfSample 统一判断）。
+    this.recordRtfSample({
+      chars: spoken.length,
+      audioMs,
+      synthMs: Date.now() - began,
+      firstMs: firstChunkAt ? firstChunkAt - began : 0,
+      silent,
+      deliver,
+      retried,
+      aborted: signal.aborted,
+    });
     if (!archive?.chunks.length) return { first, wav: null };
     const bytes = Buffer.concat(archive.chunks);
     if (this.cfg.saveAudio) this.saveLine(bytes, archive.rate);
     // 交出去的一律是带 RIFF 头的完整 WAV：别的插件拿这段字节去转码，裸 PCM 会被 ffmpeg 判成
     // 「Invalid data found when processing input」（QQ 语音就是这么失败的）。
     return { first, wav: deliver ? wavBytes(bytes, archive.rate) : null };
+  }
+
+  /** 生效的预缓冲比例：用户手动调过就照用；CPU / 核显或实测持续偏慢时用默认值。 */
+  private effectivePlaybackLeadRatio(): number {
+    const stats = this.rtfWindows.torch.summary();
+    return effectivePlaybackLead({
+      setting: this.cfg.playbackLead ?? 0,
+      // 配置页热改不经过 World，每次按现值 / config.json 里有没有这个键重新判断。
+      explicit: playbackLeadWasSet(this.cfg, this.opts.botDir),
+      pyTorch: this.localBackend() === 'torch',
+      cpuLike: this.tier() === 'cpu',
+      measuredRtf: stats?.ready ? stats.rtf : null,
+      measuredReady: !!stats?.ready,
+    });
   }
 
   /** 本句的预缓冲门槛；没有样本、生成快于播放、系统播放器或本句不落声卡时都给 0。 */
@@ -1145,30 +1193,77 @@ export class GptSovitsWorld implements World {
     const gsvLead = this.gsvActive()
       ? Math.max(0, Math.min(GSV_LEAD_MAX_MS, this.cfg.gsvLeadMs ?? GSV_LEAD_DEFAULT_MS))
       : 0;
-    const s = this.leadStats;
-    if (!s.lines) return gsvLead;
+    const s = this.rtfWindows[this.localBackend()].summary();
+    if (!s) return gsvLead;
     return Math.max(gsvLead, playbackLeadMs({
-      ratio: this.cfg.playbackLead ?? 0,
+      ratio: this.effectivePlaybackLeadRatio(),
       chars: spoken.length,
       secondsPerChar: s.secondsPerChar,
       rtf: s.rtf,
     }));
   }
 
-  /** 记一句本机外放的实测：音频秒/字与实时系数（合成墙钟 / 音频时长），EMA 衰减旧样本。 */
-  private recordLeadSample(chars: number, audioMs: number, synthMs: number): void {
-    if (!(chars > 0) || !(audioMs > 0) || !(synthMs > 0)) return;
-    const secondsPerChar = audioMs / 1000 / chars;
-    const rtf = synthMs / audioMs;
-    const s = this.leadStats;
-    if (!s.lines) {
-      s.secondsPerChar = secondsPerChar;
-      s.rtf = rtf;
-    } else {
-      s.secondsPerChar = s.secondsPerChar * .75 + secondsPerChar * .25;
-      s.rtf = s.rtf * .75 + rtf * .25;
+  /**
+   * 记一句本地合成的实测。冷启动首句（服务刚起 / 闲置停服后第一句）只用来「消掉冷启动」，
+   * 不进窗口；silent / 交付句、走过重试的句子和被打断的句子也排除。
+   */
+  private recordRtfSample(sample: {
+    chars: number; audioMs: number; synthMs: number; firstMs: number;
+    silent: boolean; deliver: boolean; retried: boolean; aborted: boolean;
+  }): void {
+    const cold = this.statsColdStart;
+    if (!sample.aborted) this.statsColdStart = false;
+    if (!shouldRecordRtf({ ...sample, coldStart: cold })) return;
+    this.rtfWindows[this.localBackend()].add(sample);
+  }
+
+  /** 状态卡用的实测摘要：样本不足 `RTF_MIN_LINES` 时 `rtf` / `firstMs` 为 null。 */
+  private statsState(): PanelState['stats'] {
+    const backend = this.localBackend();
+    const s = this.rtfWindows[backend].summary();
+    return {
+      backend,
+      samples: s?.samples ?? 0,
+      needed: RTF_MIN_LINES,
+      rtf: s?.ready ? s.rtf : null,
+      firstMs: s?.ready ? s.firstMs : null,
+      windowAudioMs: s?.audioMs ?? 0,
+    };
+  }
+
+  /** gsv.cpp 是否可用：已有服务、一键包装好或填了目录都算。 */
+  private gsvAvailable(): boolean {
+    if ((this.cfg.gsvCppUrl ?? '').trim()) return true;
+    if (this.gsvJob.status().phase === 'ready') return true;
+    return this.gsvReport()?.ok === true;
+  }
+
+  /**
+   * 引擎推荐：先按硬件给先验，攒够 `RTF_MIN_LINES` 句后按实测改一次并锁定。
+   * 只是建议，绝不自动切引擎；手动选择永远优先。
+   */
+  private recommendationState(): PanelState['recommend'] {
+    const stats = this.rtfWindows[this.localBackend()].summary();
+    const gsvAvailable = this.gsvAvailable();
+    const prior = priorRecommendation({
+      discreteGpu: this.cuda === true || this.amd.kind === 'supported',
+      gsvAvailable,
+    });
+    this.recommendation.seed(prior);
+    if (stats?.ready) {
+      const alt: RecommendChoice = this.localBackend() === 'gsv-cpp' || !gsvAvailable ? 'cloud' : 'gsv';
+      this.recommendation.observe(stats.rtf, alt);
     }
-    s.lines += 1;
+    return {
+      choice: this.recommendation.choice ?? prior.choice,
+      source: this.recommendation.isMeasured ? 'measured' : 'prior',
+      prior: prior.prior,
+      cloudHint: prior.cloudHint,
+      samples: stats?.samples ?? 0,
+      needed: RTF_MIN_LINES,
+      rtf: stats?.ready ? stats.rtf : null,
+      collecting: !stats?.ready,
+    };
   }
 
   /**
@@ -1283,7 +1378,8 @@ export class GptSovitsWorld implements World {
               if (attempts >= MAX_TTS_ATTEMPTS) return;
               attempts += 1;
               try {
-                wav = (await this.playLine(url!, voice!, text, abort.signal, onFirst, silent, !!item.finish, item.text, item.bubbleFrom)).wav;
+                // 走过重试的句子不进实测窗口：重试的墙钟包含失败那次的等待，会把 RTF 带偏。
+                wav = (await this.playLine(url!, voice!, text, abort.signal, onFirst, silent, !!item.finish, item.text, item.bubbleFrom, true)).wav;
                 ok = true;
                 recovered = label;
               } catch {
@@ -1374,7 +1470,9 @@ export class GptSovitsWorld implements World {
       textLang: synthLangFor(text, textLang), promptLang: promptLanguageOf(voice.text),
       // ROCm 上「多段 + 流式」会在第二段起被服务端断开（社区 0.6.1 实测 `terminated`，同一句试听却正常）。
       // 这一档改成整句一次算、非流式返回：短句本来就能过，长句也不再分段，代价是首音晚一点。
-      ...(rocm ? { splitMethod: 'cut0', streamingMode: 0 } : {}),
+      ...(rocm ? { splitMethod: 'cut0' } : {}),
+      // 用户关掉流式输出时同样整句返回；默认（关掉这个开关）仍是 3，首块就播。
+      ...(rocm || this.cfg.streamingOff === true ? { streamingMode: streamingModeFor(this.cfg.streamingOff, rocm) } : {}),
     };
   }
 
@@ -1761,6 +1859,8 @@ export class GptSovitsWorld implements World {
 
   private async launchServer(): Promise<void> {
     if (this.stopped) return;
+    // 服务刚起（含闲置停服后重新拉起）的第一句是冷启动，不进实测窗口。
+    this.statsColdStart = true;
     if (this.gsvActive()) {
       this.sleeping = false;
       this.warmed = false;
@@ -2380,6 +2480,9 @@ export class GptSovitsWorld implements World {
         this.opts.persist({ cloudVoices: voices.slice(0, 50), cloudVoiceId: id });
         return { ...this.panelState(), notice: { code: 'cloudVoiceSelected', name } };
       }
+      case 'setStreamingOff':
+        this.opts.persist({ streamingOff: args[0] === true });
+        return this.panelState();
       case 'setVoice': this.saveVoice(String(args[0] ?? ''), String(args[1] ?? ''), String(args[2] ?? '')); this.syncWeightsAfterVoiceChange(); return this.panelState();
       case 'resetVoice': this.opts.persist({ voice: { preset: DEFAULT_PRESET, audio: '', text: '' } }); this.syncWeightsAfterVoiceChange(); return this.panelState();
       case 'addVoice': { const s = this.addCustomVoice(args); this.syncWeightsAfterVoiceChange(); return s; }
@@ -2418,6 +2521,10 @@ export class GptSovitsWorld implements World {
       backend: b.kind,
       engine: this.engineSelected(),
       localBackend: this.localBackend(),
+      /** 只在 PyTorch 档有意义的「关闭流式输出」开关。 */
+      streamingOff: this.cfg.streamingOff === true,
+      stats: this.statsState(),
+      recommend: this.recommendationState(),
       setup: {
         mode: b.kind,
         runtimeDir: this.cfg.runtimeDir,
@@ -2586,6 +2693,34 @@ export interface PanelState {
   setup: { mode: Backend['kind']; runtimeDir: string; serverUrl: string; localService: boolean; ready: boolean };
   /** 本地后端：PyTorch 原版，或 gsv.cpp 加速（实验，仅 V5）。 */
   localBackend: 'torch' | 'gsv-cpp';
+  /** 关闭流式输出（只在 PyTorch 档暴露）；默认 false。 */
+  streamingOff: boolean;
+  /** 当前本地后端的实测性能窗口；只存内存，不写进 config.json。 */
+  stats: {
+    backend: 'torch' | 'gsv-cpp';
+    samples: number;
+    /** 至少多少句才下结论。 */
+    needed: number;
+    /** 按音频加权的 RTF；样本不足时为 null。 */
+    rtf: number | null;
+    /** 平均首包延迟（毫秒）；样本不足时为 null。 */
+    firstMs: number | null;
+    /** 窗口覆盖的音频总时长。 */
+    windowAudioMs: number;
+  };
+  /** 引擎推荐（只是建议，不会自动切引擎）。 */
+  recommend: {
+    choice: RecommendChoice;
+    source: 'prior' | 'measured';
+    prior: 'gpu' | 'gsv' | 'cpu';
+    /** CPU 且没有 gsv 时，界面额外提示云端可选。 */
+    cloudHint: boolean;
+    samples: number;
+    needed: number;
+    rtf: number | null;
+    /** 样本还不够，界面显示「正在收集实测 n/N…」。 */
+    collecting: boolean;
+  };
   /** gsv.cpp 的目录、已有服务、设备与进程状态；不在该后端时也返回配置，便于面板切回。 */
   gsv: {
     dir: string;

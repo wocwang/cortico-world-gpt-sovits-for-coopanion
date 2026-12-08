@@ -129,6 +129,11 @@ export interface GptSovitsConfigSection {
    */
   playbackLead: number;
   /**
+   * 关闭 PyTorch 的流式输出：开启后 `streaming_mode` 用 0，整句合成完才开播，
+   * 首音会推迟。只在本地 PyTorch 后端生效（面板也只在该档暴露）；默认关闭，保持首块就播。
+   */
+  streamingOff: boolean;
+  /**
    * gsv.cpp 的播放预缓冲（毫秒，0–2000）：流式响应按片段成块到达，先攒够这么多音频
    * 再开播，抹平段间空档；0 为第一块就播。只对 gsv.cpp 生效。
    */
@@ -244,6 +249,7 @@ export const GPT_SOVITS_DEFAULTS: GptSovitsConfigSection = {
   outputDevice: '',
   audioBackend: 'auto',
   playbackLead: 0,
+  streamingOff: false,
   gsvLeadMs: GSV_LEAD_DEFAULT_MS,
   promptLanguage: 'zh',
   ttsEngine: '',
@@ -354,7 +360,7 @@ const TEXT = {
     volume: { title: '音量' },
     outputDevice: { title: '输出设备', description: '留空跟随 Windows 当前默认输出设备，插拔耳机或蓝牙重连后自动切换；填设备名则固定使用它。', system: '系统默认' },
     audioBackend: { title: '音频后端', auto: '自动（WASAPI 优先）', wasapi: 'WASAPI', directsound: 'DirectSound', system: '系统播放器（安全模式）', description: '本机播放用哪套音频接口。自动先用 WASAPI，枚举不到设备或开流后没在跑时自动退 DirectSound；有的机器 WASAPI 能开流却没声音，就手动选 DirectSound。**声卡驱动会让整个程序闪退时（RtAudio 原生崩溃），选「系统播放器」**：它完全不加载 audify，把整句写成 WAV 交给系统播放（Windows 用 SoundPlayer、macOS 用 afplay），代价是每句多几十毫秒启动、切句靠终止进程。改完下一句生效。' },
-    playbackLead: { title: '播放预缓冲比例', description: '只在本机生成慢于播放时生效：先攒够这一句预计时长的这个比例再开播，减少 CPU / 核显档一顿一顿；0 为关闭（保持原来的「第一块就播」）。实测生成快于播放时自动跳过，不会白等；门槛上限 2.4 秒，避免气泡比声音早太多。' },
+    playbackLead: { title: '播放预缓冲比例', description: '只在本机生成慢于播放时生效：先攒够这一句预计时长的这个比例再开播，减少 CPU / 核显档一顿一顿；0 为关闭（保持原来的「第一块就播」）。留空 / 0 且没手动调过时，CPU / 核显档默认用 0.4；GPU 档保持 0。实测生成快于播放时自动跳过，不会白等；门槛上限 2.4 秒，避免气泡比声音早太多。' },
     gsvLeadMs: { title: 'gsv 播放预缓冲（毫秒）', description: '只对 gsv.cpp 生效：它的流式音频按片段成块到达，先攒够这么多毫秒再开播，减少一段一段的卡顿；0 为第一块就播。默认 800。会和「等气泡」并行执行，桌宠说话不会因此更晚；代价是首声最多晚约这么久。' },
     autoStart: { title: '随 Cortico 启动推理服务', description: '开着时随 Coopanion 预热本机推理服务；关掉后启动时不预热，省显存，但面板试听、桌宠说话和本地语音接口仍会按需拉起。手动点「停止」后不会被自动拉起。' },
     idle: { title: '闲置停服', description: '多久不说话就停掉本机推理服务，把显存和内存让出来；下一句会自动重新加载（显卡档通常十几秒）。0 为不停。只对本机服务生效。手动点「停止」后不会自动重启，也不会被桌宠拉起。' },
@@ -428,7 +434,7 @@ const TEXT = {
     volume: { title: 'Volume' },
     outputDevice: { title: 'Output device', description: 'Empty follows the current Windows default output and reopens after headset / Bluetooth changes; a device name pins it.', system: 'System default' },
     audioBackend: { title: 'Audio backend', auto: 'Auto (WASAPI first)', wasapi: 'WASAPI', directsound: 'DirectSound', system: 'System player (safe mode)', description: 'Which audio interface plays the voice here. Auto tries WASAPI first and falls back to DirectSound when it finds no device, cannot open one, or the stream stops right after opening; on some machines WASAPI opens a stream but stays silent, so pick DirectSound by hand. **When the sound driver crashes the whole app (a native fault inside RtAudio), pick "System player"**: it never loads audify and writes each line to a WAV for the system to play (SoundPlayer on Windows, afplay on macOS). The cost is a few dozen milliseconds per line and cutting by terminating the player process. Takes effect on the next line.' },
-    playbackLead: { title: 'Playback pre-buffer ratio', description: 'Only applies when local synthesis is slower than playback: wait until this fraction of the estimated line duration is buffered before starting, smoothing the stutter on CPU / iGPU tiers. 0 keeps the old "play the first chunk immediately" behaviour. Skipped automatically when synthesis is faster than playback, and capped at 2.4 s so the bubble never runs ahead of the voice.' },
+    playbackLead: { title: 'Playback pre-buffer ratio', description: 'Only applies when local synthesis is slower than playback: wait until this fraction of the estimated line duration is buffered before starting, smoothing the stutter on CPU / iGPU tiers. 0 keeps the old "play the first chunk immediately" behaviour. When left at 0 and never adjusted manually, CPU / iGPU PyTorch defaults to 0.4; the GPU tier stays at 0. Skipped automatically when synthesis is faster than playback, and capped at 2.4 s so the bubble never runs ahead of the voice.' },
     gsvLeadMs: { title: 'gsv playback pre-buffer (ms)', description: 'gsv.cpp only: its stream arrives in bursts, so buffer this many milliseconds before playback starts to smooth the gaps; 0 plays the first chunk immediately. Default 800. Runs in parallel with the bubble wait, so pet speech is not delayed further; the first sound may start up to this much later.' },
     autoStart: { title: 'Start the inference server with Cortico', description: 'On warms up the local inference server with Coopanion. Off skips the warm-up to save VRAM, but panel previews, pet speech and the local voice API still start it on demand. A manual Stop is never overridden.' },
     idle: { title: 'Stop when idle', description: 'Stops the local inference server after this many minutes without speech, freeing VRAM and RAM; the next line reloads it (usually ten-odd seconds on GPU). 0 keeps it running. Local server only. A manual Stop is never restarted, including by the pet.' },
