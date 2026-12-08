@@ -51,6 +51,7 @@
     "kind": "world",
     "api": 6,
     "displayName": "大肥鱼语音全能包",
+    "icon": "assets/icon.png",
     "locales": {
       "zh": {
         "displayName": "大肥鱼语音全能包",
