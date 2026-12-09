@@ -927,6 +927,9 @@ export class GptSovitsWorld implements World {
   }
 
   private stateFor(w: ReturnType<typeof stateWords>): string {
+    // 云端不依赖本地推理服务与参考音频：只看 cloudReady()，否则会把可用的云端误判成「未安装」，
+    // envPromptVars 的 sovits.state 和 HTTP API 的 stateText 也会跟着错。
+    if (this.engine() === 'cloud') return this.cloudReady() ? w.available : w.error(this.cloudIssue());
     if (!this.voice()) return this.voiceIssue ?? w.noVoice;
     if (this.url()) return w.available;
     if (this.sleeping) return w.asleep;

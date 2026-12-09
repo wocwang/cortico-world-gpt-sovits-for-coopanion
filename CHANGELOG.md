@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.12.1
+
+- **修复云端模式下语音状态被误判**：`stateFor()` 原先先看本地参考音频与推理服务，云端模式没有本地服务时
+  会被判成「未安装」，导致 `envPromptVars()` 的 `sovits.state` 和 HTTP API 的 `stateText` 一起变错，
+  模型因此不调用 `sovits_speak`。现在按引擎先分流：云端只看 `cloudReady()`，未就绪时用 `cloudIssue()`
+  的原因；本地与 gsv.cpp 路径保持原逻辑不变。
+- 补回归测试：云端已配置但本地服务未启动时判为可用；云端未配置时给出对应原因；本地路径行为不变。
+- 验证：495 个单测、`pnpm typecheck`、`pnpm build`。
+
 ## 0.12.0
 
 - **播放预缓冲按档位给默认值**：PyTorch 档在 CPU / 核显，或实测 RTF 持续大于 1 时，
