@@ -438,8 +438,13 @@ export abstract class Job {
     return state;
   }
 
-  install(): Promise<void> {
+  /**
+   * 开始安装。已经装好时默认直接返回：面板在 ready 状态下仍可能露出按钮，
+   * 用户再点一次不应该把几 GB 的运行时重下一遍。只有「重新下载并替换」才传 `force`。
+   */
+  install(force = false): Promise<void> {
     if (this.running) return this.running;
+    if (!force && this.present()) return Promise.resolve();
     this.abort = new AbortController();
     this.state = { phase: 'working', done: 0, total: 0, detail: null };
     this.running = this.work(this.abort.signal)

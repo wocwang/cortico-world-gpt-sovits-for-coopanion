@@ -583,11 +583,12 @@ const voicePanel: WebUiPanel = {
           ? (report.ok ? t.gsvReportReady(report.root) : report.problem ?? '')
           : (g.dir.trim() ? '' : t.gsvDirMissing);
         gsvDirNote.classList.toggle('gsv-bad', !!report && !report.ok);
-        // 一键包安装：托管目录没装好就显示「安装」；已有可用目录时保留「重新下载并替换」。
+        // 一键包安装：托管目录和当前可用目录都没有才显示「安装」；
+        // 已有可用目录（不管是托管装的还是手动选的）只留「重新下载并替换」。
         const job = g.job;
         const installed = !!report?.ok;
         const managedReady = job.phase === 'ready';
-        gsvInstallBtn.hidden = managedReady || job.phase === 'working';
+        gsvInstallBtn.hidden = installed || managedReady || job.phase === 'working';
         gsvReinstallBtn.hidden = !installed || job.phase === 'working';
         gsvCancelBtn.hidden = job.phase !== 'working';
         if (job.phase === 'working') {
@@ -675,6 +676,9 @@ const voicePanel: WebUiPanel = {
       }
       const toDownload = (s.runtime.phase === 'ready' ? 0 : s.runtime.bytes) + (s.weights.phase === 'ready' ? 0 : s.weights.bytes);
       installBtn.textContent = toDownload ? t.installSize(MB(toDownload)) : t.install;
+      // 运行时与权重都齐了就没有可下载的东西：别再摆一个「安装并启动」，
+      // 否则用户以为还要下载，点下去会走到安装流程。启动用下面「推理服务」那一行的按钮。
+      installBtn.hidden = toDownload === 0;
       const busy = s.runtime.phase === 'working' || s.weights.phase === 'working';
       installBtn.disabled = busy || !s.runtime.published || (s.runtime.phase === 'ready' && s.weights.phase === 'ready' && s.server.phase !== 'stopped' && s.server.phase !== 'error');
       cancelBtn.hidden = !busy;

@@ -936,6 +936,8 @@ export class GptSovitsWorld implements World {
     const st = this.gsvActive() ? this.gsv.state() : this.server.state();
     if (st.phase === 'error') return w.error(st.detail ?? '');
     if (st.phase === 'starting' || this.warming || this.launching) return w.starting;
+    // 资源装好、只是服务停着：说「已停止」，别让模型以为要重新安装。
+    if (this.localResourcesReady()) return w.stopped;
     return w.notInstalled;
   }
 
@@ -1810,13 +1812,18 @@ export class GptSovitsWorld implements World {
   }
 
   /** 本机服务要的东西都在。 */
-  private canStart(): boolean {
-    if (this.maintaining) return false;
+  /** 本地资源是否已装好（不看训练维护开关）；「已停止」和「未安装」的文案靠它区分。 */
+  private localResourcesReady(): boolean {
     if (this.gsvActive()) return !!this.cfg.gsvCppUrl.trim() || this.gsvReport()?.ok === true;
     const b = this.backend();
     if (b.kind === 'remote') return false;
     if (b.kind === 'own') return isRuntimeDir(b.dir);
     return this.runtime.status().phase === 'ready' && this.weights.baseReady();
+  }
+
+  private canStart(): boolean {
+    if (this.maintaining) return false;
+    return this.localResourcesReady();
   }
 
   /** 启动本机服务并预热；同一时间只跑一次（休眠唤醒、面板按钮、World 启动都可能触发）。 */
@@ -2414,7 +2421,8 @@ export class GptSovitsWorld implements World {
         // 重新下载并替换：下载前先停掉 gsv 服务，规避替换/解压时文件被占用。
         await this.gsv.stop();
         this.gsvReportCache = null;
-        void this.gsvJob.install().then(() => {
+        // 用户明确要求重新下载并替换：绕开 install() 的「已装好就跳过」。
+        void this.gsvJob.install(true).then(() => {
           if (this.gsvJob.status().phase !== 'ready') return;
           this.gsvReportCache = null;
           this.opts.persist({ gsvCppDir: this.gsvJob.dir() });

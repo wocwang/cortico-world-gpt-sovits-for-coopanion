@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { fetchVerified, isRuntimeDir, removeTreeSafely, rocmPathProblem, SourceRanker } from '../src/install.ts';
+import { fetchVerified, isRuntimeDir, Job, removeTreeSafely, rocmPathProblem, RuntimeJob, SourceRanker } from '../src/install.ts';
 
 describe('removeTreeSafely', () => {
   it('先拆掉目录联接再删运行时，不碰联接目标里的权重', () => {
@@ -38,6 +38,62 @@ describe('removeTreeSafely', () => {
     expect(() => removeTreeSafely(runtime)).not.toThrow();
     expect(existsSync(runtime)).toBe(false);
     rmSync(root, { recursive: true, force: true });
+  });
+});
+
+describe('安装任务不会重复下载', () => {
+  /** 用一个可控的 present() 观察 install() 有没有真的走到 work()。 */
+  class ProbeJob extends Job {
+    workCalls = 0;
+    constructor(private ready: boolean) { super(); }
+    protected present(): boolean { return this.ready; }
+    protected async work(): Promise<void> {
+      this.workCalls += 1;
+      this.ready = true;
+      this.state.total = 8;
+      this.state.done = 8;
+    }
+  }
+
+  it('已经装好时 install() 直接返回，不再调用下载', async () => {
+    const job = new ProbeJob(true);
+    expect(job.status().phase).toBe('ready');
+    await job.install();
+    expect(job.workCalls).toBe(0);
+    expect(job.status().phase).toBe('ready');
+  });
+
+  it('确实缺失时 install() 仍然执行下载', async () => {
+    const job = new ProbeJob(false);
+    expect(job.status().phase).toBe('absent');
+    await job.install();
+    expect(job.workCalls).toBe(1);
+    expect(job.status().phase).toBe('ready');
+  });
+
+  it('显式「重新下载并替换」即使已装好也会执行', async () => {
+    const job = new ProbeJob(true);
+    await job.install(true);
+    expect(job.workCalls).toBe(1);
+  });
+});
+
+describe('运行时是否已就绪按目录判断', () => {
+  const root = mkdtempSync(join(tmpdir(), 'gpt-sovits-ready-'));
+
+  it('已有 runtime/python.exe 与 api_v2.py 时是 ready', () => {
+    const job = new RuntimeJob(() => root, () => 'cpu');
+    mkdirSync(join(job.dir(), 'runtime'), { recursive: true });
+    writeFileSync(join(job.dir(), 'runtime', 'python.exe'), 'x');
+    writeFileSync(join(job.dir(), 'api_v2.py'), 'x');
+    expect(job.status().phase).toBe('ready');
+  });
+
+  it('缺 api_v2.py 时仍然是 absent', () => {
+    const job = new RuntimeJob(() => root, () => 'cuda');
+    mkdirSync(join(job.dir(), 'runtime'), { recursive: true });
+    writeFileSync(join(job.dir(), 'runtime', 'python.exe'), 'x');
+    expect(job.status().phase).toBe('absent');
   });
 });
 

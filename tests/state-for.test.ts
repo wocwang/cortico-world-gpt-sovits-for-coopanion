@@ -35,6 +35,34 @@ function harness(engine: 'local' | 'cloud'): {
   };
 }
 
+/** 把本地运行时和权重伪装成已装好；只影响 stateFor 要读的两个判断。 */
+function markInstalled(world: GptSovitsWorld): void {
+  (world as unknown as { runtime: unknown }).runtime = {
+    dir: () => join(tmpdir(), 'gsv-rt', 'gpt-sovits', 'test', 'cpu'),
+    status: () => ({ phase: 'ready', done: 0, total: 0, detail: null, startMs: null }),
+  };
+  (world as unknown as { weights: unknown }).weights = { baseReady: () => true };
+}
+
+describe('stateFor 区分「已停止」与「未安装」', () => {
+  it('运行时和权重都装好、服务停着时是「已停止」，不是「未安装」', () => {
+    const { world, stateZh, stateEn } = harness('local');
+    markInstalled(world);
+
+    expect(stateZh()).toBe('已停止（资源已就绪，下一句自动启动）');
+    expect(stateZh()).not.toContain('未安装');
+    expect(stateEn()).toBe('stopped (resources ready; starts on the next line)');
+    expect(stateEn()).not.toContain('not installed');
+  });
+
+  it('资源真的缺失时才说「未安装」', () => {
+    const { stateZh, stateEn } = harness('local');
+
+    expect(stateZh()).toBe('未安装');
+    expect(stateEn()).toBe('not installed');
+  });
+});
+
 describe('stateFor 按引擎分流', () => {
   it('云端已配置时，本地推理服务没起也算可用', async () => {
     const { world, cfg, stateZh, stateEn } = harness('cloud');
