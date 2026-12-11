@@ -857,8 +857,35 @@ const voicesPanel: WebUiPanel = {
     fAudio.accept = '.wav,audio/wav';
     const fText = ui.textarea({});
     fText.rows = 2;
-    const fGpt = ui.input({ placeholder: t.gptWeightOpt });
-    const fSov = ui.input({ placeholder: t.sovitsWeightOpt });
+    // 自备权重：整块可点的文件框（点一下走宿主原生文件对话框），也接拖拽。
+    const weightPicker = (placeholder: string, extension: string) => {
+      let chosen = '';
+      const box = ui.button(placeholder, { size: 'sm' });
+      box.style.width = '100%';
+      box.style.textAlign = 'left';
+      const render = (): void => {
+        box.textContent = chosen ? baseName(chosen) : placeholder;
+        box.title = chosen || t.weightDragHint;
+      };
+      render();
+      box.addEventListener('click', () => {
+        void ctx.pickPath({ kind: 'file', extensions: [extension], currentPath: chosen }).then((p) => {
+          if (!p) return;
+          chosen = p;
+          render();
+        });
+      });
+      box.addEventListener('dragover', (event) => { event.preventDefault(); });
+      box.addEventListener('drop', (event) => {
+        event.preventDefault();
+        const file = event.dataTransfer?.files?.[0] as (File & { path?: string }) | undefined;
+        if (file?.path) { chosen = file.path; render(); }
+        else ui.toast(t.weightDropUnsupported, 'bad');
+      });
+      return { el: box, get: () => chosen, set: (path: string) => { chosen = path; render(); } };
+    };
+    const gptField = weightPicker(`${t.chooseFile} · .ckpt`, '.ckpt');
+    const sovitsField = weightPicker(`${t.chooseFile} · .pth`, '.pth');
     // 报错贴着对应输入框：参考音频时长错误不要跑到页面最下面。
     const audioError = ui.h('div', 'gsv-detail gsv-bad');
     const textError = ui.h('div', 'gsv-detail gsv-bad');
@@ -892,8 +919,9 @@ const voicesPanel: WebUiPanel = {
       audioError,
       ui.field(t.voiceTextRequired, fText),
       textError,
-      ui.field(t.gptWeightOpt, fGpt),
-      ui.field(t.sovitsWeightOpt, fSov),
+      ui.field(t.gptWeightOpt, gptField.el),
+      ui.field(t.sovitsWeightOpt, sovitsField.el),
+      ui.h('div', 'gsv-detail', t.weightDragHint),
       weightsError,
       formError,
       formActs,
@@ -950,8 +978,8 @@ const voicesPanel: WebUiPanel = {
       fName.value = v?.name ?? '';
       fAudio.value = '';
       fText.value = v?.text ?? '';
-      fGpt.value = v?.weights.gpt ?? '';
-      fSov.value = v?.weights.sovits ?? '';
+      gptField.set(v?.weights.gpt ?? '');
+      sovitsField.set(v?.weights.sovits ?? '');
       saveBtn.textContent = v ? t.saveVoice : t.confirmAdd;
       form.hidden = false;
       addBtn.hidden = true;
@@ -971,7 +999,7 @@ const voicesPanel: WebUiPanel = {
 
     async function save(): Promise<void> {
       const f = fAudio.files?.[0];
-      const pairOk = !!fGpt.value.trim() === !!fSov.value.trim();
+      const pairOk = !!gptField.get().trim() === !!sovitsField.get().trim();
       clearFormErrors();
       // 缺什么就把红字放在对应输入框下面，不再只往页面底部丢一句。
       let bad = false;
@@ -987,8 +1015,8 @@ const voicesPanel: WebUiPanel = {
         b64 = btoa(bin);
       }
       const ok = editingId
-        ? await call('update', [editingId, fName.value, b64, fText.value, fGpt.value.trim(), fSov.value.trim()], showFormError)
-        : await call('add', [fName.value, f!.name, b64, fText.value, fGpt.value.trim(), fSov.value.trim()], showFormError);
+        ? await call('update', [editingId, fName.value, b64, fText.value, gptField.get().trim(), sovitsField.get().trim()], showFormError)
+        : await call('add', [fName.value, f!.name, b64, fText.value, gptField.get().trim(), sovitsField.get().trim()], showFormError);
       if (ok) closeForm();
     }
 
