@@ -857,12 +857,12 @@ const voicesPanel: WebUiPanel = {
     fAudio.accept = '.wav,audio/wav';
     const fText = ui.textarea({});
     fText.rows = 2;
-    // 自备权重：可编辑路径框 + 原生「选择文件」。保留输入框是故意的：
-    // 从资源管理器拖文件进文本框时，Chromium/Electron 会把路径按文本插进来（旧版就是这样），
-    // 换成纯按钮后拿不到路径，拖拽就失效了。
+    // 自备权重：路径框 + 原生「选择文件」；拖文件进来时按分片上传（浏览器拿不到本地路径）。
     const weightPicker = (placeholder: string, extension: string) => {
       const input = ui.input({ placeholder });
       input.title = t.weightDragHint;
+      const status = ui.h('div', 'gsv-detail');
+      let busy = false;
       const pick = ui.button(t.chooseFile, {
         size: 'sm',
         onClick: () => {
@@ -874,7 +874,54 @@ const voicesPanel: WebUiPanel = {
       const row = ui.h('div', 'gsv-acts');
       input.style.flex = '1';
       row.append(input, pick);
-      return { el: row, get: () => input.value, set: (path: string) => { input.value = path; } };
+      const wrap = ui.h('div');
+      wrap.append(row, status);
+      const upload = async (file: File): Promise<void> => {
+        if (busy) return;
+        if (!file.name.toLowerCase().endsWith(extension)) {
+          status.textContent = t.weightWrongType(extension);
+          status.classList.add('gsv-bad');
+          return;
+        }
+        busy = true;
+        input.disabled = true;
+        status.classList.remove('gsv-bad');
+        let id = '';
+        try {
+          const begun = await ctx.invoke<{ id: string }>('weightUploadBegin', [file.name]);
+          id = begun.id;
+          const chunk = 8 * 1024 * 1024;
+          for (let offset = 0; offset < file.size; offset += chunk) {
+            const bytes = new Uint8Array(await file.slice(offset, offset + chunk).arrayBuffer());
+            let bin = '';
+            for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+            await ctx.invoke('weightUploadChunk', [id, btoa(bin)]);
+            status.textContent = t.weightUploading(Math.min(99, Math.round(((offset + bytes.length) / Math.max(1, file.size)) * 100)));
+          }
+          const done = await ctx.invoke<{ path: string }>('weightUploadEnd', [id]);
+          input.value = done.path;
+          status.textContent = t.weightUploaded(baseName(done.path));
+        } catch (err) {
+          if (id) void ctx.invoke('weightUploadAbort', [id]).catch(() => {});
+          status.textContent = t.weightUploadFailed(errText(err));
+          status.classList.add('gsv-bad');
+        } finally {
+          busy = false;
+          input.disabled = false;
+        }
+      };
+      row.addEventListener('dragover', (event) => { event.preventDefault(); });
+      row.addEventListener('drop', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const file = event.dataTransfer?.files?.[0];
+        if (file) void upload(file);
+      });
+      return {
+        el: wrap,
+        get: () => input.value,
+        set: (path: string) => { input.value = path; status.textContent = ''; status.classList.remove('gsv-bad'); },
+      };
     };
     const gptField = weightPicker(`${t.chooseFile} · .ckpt`, '.ckpt');
     const sovitsField = weightPicker(`${t.chooseFile} · .pth`, '.pth');

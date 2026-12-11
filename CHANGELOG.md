@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.13.4
+
+- **权重拖拽改为分片上传**：这台 WebView 拖文件时拿不到本地路径（`File.path` / `text/uri-list` /
+  `text/plain` 都为空），现在把文件按 8 MB 分片传给插件，落到 `<数据目录>/weights/` 后自动把
+  路径填进权重框；框下显示上传进度，单文件上限 512 MB，扩展名不对直接提示。
+- 新增面板方法 `weightUploadBegin / weightUploadChunk / weightUploadEnd / weightUploadAbort`，
+  补 3 个单测（落盘、扩展名拒绝、abort 清理）。
+- 点「选择文件」与粘贴路径的方式不变；`pnpm typecheck`、`pnpm build`、512 个单测通过。
+
 ## 0.13.3
 
 - **权重拖拽恢复为旧版行为**：纯按钮框拿不到拖拽文件的本地路径，现在改回「可编辑路径框 +

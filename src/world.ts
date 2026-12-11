@@ -13,7 +13,7 @@
  * 随下一批事件送达(piggyback),不单独唤醒 bot。
  */
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Language } from 'cortico/core/language.ts';
@@ -312,6 +312,8 @@ export class GptSovitsWorld implements World {
   private readonly warnedEmotions = new Set<string>();
   /** 切音色后延迟预热情绪工作集，避免和正在播的句子抢推理。 */
   private emotionWarmTimer: NodeJS.Timeout | undefined;
+  /** 权重分片上传的临时文件（浏览器拖拽拿不到路径，只能传字节）。 */
+  private readonly weightUploads = new Map<string, { file: string; bytes: number }>();
   /** 已经让服务加载的权重签名;配置变了就地换，不必重启。 */
   private appliedWeights = '';
   /** 服务启动时用的底模版本：版本变了只能重启，热换权重换不了底座。 */
@@ -2314,6 +2316,48 @@ export class GptSovitsWorld implements World {
     if (target.audio) rmSync(target.audio, { force: true });
   }
 
+  /**
+   * 权重分片上传：浏览器拖拽只拿得到字节、拿不到路径，所以分片传到插件数据目录。
+   * begin → 多次 chunk → end，end 返回可直接填进权重框的绝对路径。
+   */
+  private weightUploadBegin(name: string): { id: string } {
+    const ext = extname(name).toLowerCase();
+    if (ext !== '.ckpt' && ext !== '.pth') throw new Error('只支持 .ckpt / .pth 权重文件。');
+    const dir = join(this.opts.dataDir, 'weights');
+    mkdirSync(dir, { recursive: true });
+    const id = `wu-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const file = join(dir, `${id}${ext}`);
+    writeFileSync(file, Buffer.alloc(0));
+    this.weightUploads.set(id, { file, bytes: 0 });
+    return { id };
+  }
+
+  private weightUploadChunk(id: string, base64: string): { bytes: number } {
+    const upload = this.weightUploads.get(id);
+    if (!upload) throw new Error('上传会话已失效，请重新拖入文件。');
+    const bytes = Buffer.from(base64, 'base64');
+    if (!bytes.length) return { bytes: upload.bytes };
+    if (bytes.length > 16 * 1024 * 1024) throw new Error('单个上传分片过大。');
+    if (upload.bytes + bytes.length > 512 * 1024 * 1024) throw new Error('权重文件超过 512 MB。');
+    appendFileSync(upload.file, bytes);
+    upload.bytes += bytes.length;
+    return { bytes: upload.bytes };
+  }
+
+  private weightUploadEnd(id: string): { path: string } {
+    const upload = this.weightUploads.get(id);
+    if (!upload) throw new Error('上传会话已失效，请重新拖入文件。');
+    this.weightUploads.delete(id);
+    return { path: upload.file };
+  }
+
+  private weightUploadAbort(id: string): void {
+    const upload = this.weightUploads.get(id);
+    if (!upload) return;
+    this.weightUploads.delete(id);
+    rmSync(upload.file, { force: true });
+  }
+
   /** 情绪：只允许自定义音色编辑；预设音色走随包静态表（本版为空）。 */
   private addEmotion(args: unknown[]): PanelState {
     const [voiceId, name, audioB64, text] = args.map((a) => String(a ?? ''));
@@ -2701,6 +2745,11 @@ export class GptSovitsWorld implements World {
         }
         // 情绪：预设只读、自定义可增删改；自动判断开关打开时手动选择被拒绝。
         case 'setEmotionAuto': return this.setEmotionAuto(args[0] === true);
+        // 权重拖拽上传：begin/chunk/end 走这里，避免依赖浏览器给出的本地路径。
+        case 'weightUploadBegin': return this.weightUploadBegin(String(args[0] ?? ''));
+        case 'weightUploadChunk': return this.weightUploadChunk(String(args[0] ?? ''), String(args[1] ?? ''));
+        case 'weightUploadEnd': return this.weightUploadEnd(String(args[0] ?? ''));
+        case 'weightUploadAbort': this.weightUploadAbort(String(args[0] ?? '')); return { ok: true };
         case 'emotionAdd': return this.addEmotion(args);
         case 'emotionUpdate': return this.updateEmotion(args);
         case 'emotionRemove': this.removeEmotion(String(args[0] ?? '')); return this.panelState();
