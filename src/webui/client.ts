@@ -858,6 +858,23 @@ const voicesPanel: WebUiPanel = {
     const fText = ui.textarea({});
     fText.rows = 2;
     // 自备权重：整块可点的文件框（点一下走宿主原生文件对话框），也接拖拽。
+    // 拖拽兼容三种来源：File.path（旧 Electron）、Explorer 的 text/uri-list、以及 text/plain 里的 Windows 路径。
+    const pathFromDrop = (data: DataTransfer | null): string => {
+      if (!data) return '';
+      const file = data.files?.[0] as (File & { path?: string }) | undefined;
+      if (file?.path) return file.path;
+      const text = (data.getData('text/uri-list') || data.getData('text/plain') || '').trim();
+      const first = text.split(/\r?\n/).find((line) => line && !line.startsWith('#')) ?? '';
+      if (!first) return '';
+      try {
+        if (first.startsWith('file://')) {
+          let path = decodeURIComponent(new URL(first).pathname);
+          if (/^\/[A-Za-z]:/.test(path)) path = path.slice(1);
+          return path.replace(/\//g, '\\');
+        }
+      } catch { /* 不是 URL，按下面的纯路径试 */ }
+      return /^[A-Za-z]:[\\/]/.test(first) ? first : '';
+    };
     const weightPicker = (placeholder: string, extension: string) => {
       let chosen = '';
       const box = ui.button(placeholder, { size: 'sm' });
@@ -878,9 +895,12 @@ const voicesPanel: WebUiPanel = {
       box.addEventListener('dragover', (event) => { event.preventDefault(); });
       box.addEventListener('drop', (event) => {
         event.preventDefault();
-        const file = event.dataTransfer?.files?.[0] as (File & { path?: string }) | undefined;
-        if (file?.path) { chosen = file.path; render(); }
-        else ui.toast(t.weightDropUnsupported, 'bad');
+        event.stopPropagation();
+        const path = pathFromDrop(event.dataTransfer);
+        if (!path) { ui.toast(t.weightDropUnsupported, 'bad'); return; }
+        if (!path.toLowerCase().endsWith(extension)) { ui.toast(t.weightWrongType(extension), 'bad'); return; }
+        chosen = path;
+        render();
       });
       return { el: box, get: () => chosen, set: (path: string) => { chosen = path; render(); } };
     };
@@ -888,6 +908,9 @@ const voicesPanel: WebUiPanel = {
     const sovitsField = weightPicker(`${t.chooseFile} · .pth`, '.pth');
     // 报错贴着对应输入框：参考音频时长错误不要跑到页面最下面。
     const audioError = ui.h('div', 'gsv-detail gsv-bad');
+    /** 编辑时文件框是空的（浏览器不允许给 file input 赋值），这里显示正在用的文件名。 */
+    const audioCurrent = ui.h('div', 'gsv-detail');
+    audioCurrent.hidden = true;
     const textError = ui.h('div', 'gsv-detail gsv-bad');
     const weightsError = ui.h('div', 'gsv-detail gsv-bad');
     const formError = ui.h('div', 'gsv-detail gsv-bad');
@@ -916,6 +939,7 @@ const voicesPanel: WebUiPanel = {
       ui.h('div', 'gsv-detail', t.requiredHint),
       ui.field(t.voiceName, fName),
       ui.field(t.voiceAudio, fAudio),
+      audioCurrent,
       audioError,
       ui.field(t.voiceTextRequired, fText),
       textError,
@@ -946,6 +970,8 @@ const voicesPanel: WebUiPanel = {
     eText.rows = 2;
     const eError = ui.h('div', 'gsv-detail gsv-bad');
     eError.hidden = true;
+    const eAudioCurrent = ui.h('div', 'gsv-detail');
+    eAudioCurrent.hidden = true;
     const eSave = ui.button(t.emotionSave, { variant: 'primary', size: 'sm', onClick: () => void saveEmotion() });
     const eCancel = ui.button(t.cancelAdd, { size: 'sm', onClick: () => closeEmotionForm() });
     const eActs = ui.actions();
@@ -953,6 +979,7 @@ const voicesPanel: WebUiPanel = {
     emotionForm.append(
       ui.field(t.emotionName, eName),
       ui.field(t.emotionAudio, eAudio),
+      eAudioCurrent,
       ui.field(t.emotionText, eText),
       ui.h('div', 'gsv-detail', t.emotionFilenameHint),
       eError,
@@ -980,6 +1007,8 @@ const voicesPanel: WebUiPanel = {
       fText.value = v?.text ?? '';
       gptField.set(v?.weights.gpt ?? '');
       sovitsField.set(v?.weights.sovits ?? '');
+      audioCurrent.textContent = v?.audio ? t.currentAudio(baseName(v.audio)) : '';
+      audioCurrent.hidden = !v?.audio;
       saveBtn.textContent = v ? t.saveVoice : t.confirmAdd;
       form.hidden = false;
       addBtn.hidden = true;
@@ -993,6 +1022,8 @@ const voicesPanel: WebUiPanel = {
       form.hidden = true;
       addBtn.hidden = false;
       fAudio.value = '';
+      audioCurrent.hidden = true;
+      audioCurrent.textContent = '';
       clearFormErrors();
       msg.textContent = '';
     }
@@ -1026,6 +1057,8 @@ const voicesPanel: WebUiPanel = {
       eName.value = e?.name ?? '';
       eAudio.value = '';
       eText.value = e?.text ?? '';
+      eAudioCurrent.textContent = e?.audio ? t.currentAudio(baseName(e.audio)) : '';
+      eAudioCurrent.hidden = !e?.audio;
       eError.textContent = '';
       eError.hidden = true;
       eSave.textContent = e ? t.emotionSave : t.emotionAdd;
@@ -1039,6 +1072,8 @@ const voicesPanel: WebUiPanel = {
       emotionForm.hidden = true;
       emotionAddBtn.hidden = false;
       eAudio.value = '';
+      eAudioCurrent.hidden = true;
+      eAudioCurrent.textContent = '';
       eError.textContent = '';
       eError.hidden = true;
     }
