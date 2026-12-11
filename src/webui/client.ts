@@ -901,6 +901,50 @@ const voicesPanel: WebUiPanel = {
     sec.append(ui.h('div', 'gsv-detail', `${t.customVoices} · ${t.customVoicesHint}`), list, addBtn, form);
     localCard.body.append(sec);
 
+    // ---- 情绪：跟随当前音色；预设只读，自定义可增删改；最下面一行是「模型自主判断情绪」
+    const emotionCard = card('voices-emotions', t.emotionsTitle, t.emotionsHint);
+    let editingEmotionId: string | null = null;
+    let emotionVoiceId = '';
+    const emotionNote = ui.h('div', 'gsv-detail');
+    const emotionList = ui.h('div');
+    const emotionAddBtn = ui.button(t.emotionAdd, { variant: 'primary', size: 'sm', onClick: () => openEmotionForm(null) });
+    const emotionForm = ui.h('div');
+    emotionForm.hidden = true;
+    const eName = ui.input({ placeholder: t.emotionNamePh });
+    const eAudio = ui.input({});
+    eAudio.type = 'file';
+    eAudio.accept = '.wav,audio/wav';
+    const eText = ui.textarea({});
+    eText.rows = 2;
+    const eError = ui.h('div', 'gsv-detail gsv-bad');
+    eError.hidden = true;
+    const eSave = ui.button(t.emotionSave, { variant: 'primary', size: 'sm', onClick: () => void saveEmotion() });
+    const eCancel = ui.button(t.cancelAdd, { size: 'sm', onClick: () => closeEmotionForm() });
+    const eActs = ui.actions();
+    eActs.append(eSave, eCancel);
+    emotionForm.append(
+      ui.field(t.emotionName, eName),
+      ui.field(t.emotionAudio, eAudio),
+      ui.field(t.emotionText, eText),
+      ui.h('div', 'gsv-detail', t.emotionFilenameHint),
+      eError,
+      eActs,
+    );
+    const emotionAuto = ui.checkbox(t.emotionAuto, { onChange: (checked) => void call('setEmotionAuto', [checked]) });
+    const emotionAutoNote = ui.h('div', 'gsv-detail');
+    emotionCard.body.append(emotionNote, emotionList, emotionAddBtn, emotionForm, emotionAuto.el, emotionAutoNote);
+    localCard.body.append(emotionCard.el);
+
+    /** 选文件后台本默认取文件名（只在台本为空时），用户再改成音频里真实说的话。 */
+    const prefillFromFilename = (input: HTMLInputElement, target: HTMLTextAreaElement): void => {
+      input.addEventListener('change', () => {
+        const file = input.files?.[0];
+        if (file && !target.value.trim()) target.value = file.name.replace(/\.[^.]+$/, '');
+      });
+    };
+    prefillFromFilename(fAudio, fText);
+    prefillFromFilename(eAudio, eText);
+
     function openForm(v: PanelState['voices'][number] | null): void {
       editingId = v?.id ?? null;
       fName.value = v?.name ?? '';
@@ -946,6 +990,86 @@ const voicesPanel: WebUiPanel = {
         ? await call('update', [editingId, fName.value, b64, fText.value, fGpt.value.trim(), fSov.value.trim()], showFormError)
         : await call('add', [fName.value, f!.name, b64, fText.value, fGpt.value.trim(), fSov.value.trim()], showFormError);
       if (ok) closeForm();
+    }
+
+    function openEmotionForm(e: PanelState['emotions'][number] | null): void {
+      editingEmotionId = e?.id ?? null;
+      emotionVoiceId = state?.voice?.preset ?? '';
+      eName.value = e?.name ?? '';
+      eAudio.value = '';
+      eText.value = e?.text ?? '';
+      eError.textContent = '';
+      eError.hidden = true;
+      eSave.textContent = e ? t.emotionSave : t.emotionAdd;
+      emotionForm.hidden = false;
+      emotionAddBtn.hidden = true;
+    }
+
+    function closeEmotionForm(): void {
+      editingEmotionId = null;
+      emotionVoiceId = '';
+      emotionForm.hidden = true;
+      emotionAddBtn.hidden = false;
+      eAudio.value = '';
+      eError.textContent = '';
+      eError.hidden = true;
+    }
+
+    async function saveEmotion(): Promise<void> {
+      const f = eAudio.files?.[0];
+      if (!editingEmotionId && !f) { eError.textContent = t.incompleteAudio; eError.hidden = false; return; }
+      if (!eText.value.trim()) { eError.textContent = t.incompleteText; eError.hidden = false; return; }
+      let b64 = '';
+      if (f) {
+        const buf = new Uint8Array(await f.arrayBuffer());
+        let bin = '';
+        for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+        b64 = btoa(bin);
+      }
+      const show = (text: string): void => { eError.textContent = text; eError.hidden = !text; };
+      const voiceId = emotionVoiceId;
+      const ok = editingEmotionId
+        ? await call('emotionUpdate', [editingEmotionId, eName.value, b64, eText.value], show)
+        : await call('emotionAdd', [voiceId, eName.value, b64, eText.value], show);
+      if (ok) closeEmotionForm();
+    }
+
+    function renderEmotions(s: PanelState): void {
+      const currentId = s.voice?.preset ?? s.voices.find((v) => v.selected)?.id ?? '';
+      // 表单开着时切了音色：关掉，免得把 A 音色的情绪存到 B 上。
+      if (!emotionForm.hidden && emotionVoiceId !== currentId) closeEmotionForm();
+      const custom = !!currentId && s.voices.some((v) => v.id === currentId);
+      const preset = !!currentId && isPreset(currentId);
+      emotionNote.textContent = !currentId ? t.emotionNeedCustom
+        : preset ? t.emotionsPreset
+          : s.emotions.length ? '' : t.emotionsEmpty;
+      emotionAddBtn.hidden = !custom || s.emotionAuto || !emotionForm.hidden;
+      emotionAddBtn.disabled = s.emotions.length >= s.emotionBudget.limit;
+      emotionList.replaceChildren();
+      for (const e of s.emotions) {
+        const line = ui.h('div', 'gsv-row');
+        const pill = ui.h('span', 'gsv-pill');
+        const detail = ui.h('span', 'gsv-detail', `${baseName(e.audio)} · ${e.text.slice(0, 24) || t.voiceText}`);
+        const acts = ui.h('span', 'gsv-acts');
+        line.append(ui.h('span', 'gsv-name', e.name), pill, detail, acts);
+        emotionList.append(line);
+        const selected = !s.emotionAuto && s.voice?.emotion === e.id;
+        setPill(pill, selected ? t.emotionUsing : '', selected ? 'on' : 'off');
+        if (!s.emotionAuto && !selected) acts.append(ui.button(t.emotionUse, { size: 'sm', onClick: () => void call('useEmotion', [e.id]) }));
+        acts.append(ui.button(t.emotionPreview, { size: 'sm', onClick: () => void call('previewEmotion', [e.id, t.testText]) }));
+        if (e.editable) {
+          acts.append(
+            ui.button(t.edit, { size: 'sm', onClick: () => openEmotionForm(e) }),
+            ui.button(t.remove, { size: 'sm', onClick: () => void call('emotionRemove', [e.id]) }),
+          );
+        }
+      }
+      if (preset && !s.emotions.length) emotionList.append(ui.h('div', 'gsv-detail', t.emotionsPresetNone));
+      emotionAuto.setChecked(s.emotionAuto);
+      emotionAuto.input.disabled = !s.emotions.length;
+      emotionAutoNote.textContent = !s.emotions.length
+        ? t.emotionAutoNeeds
+        : (s.emotionBudget.used > s.emotionBudget.limit ? t.emotionBudget(s.emotionBudget.used) : '');
     }
 
     // ---- L1 云端：连接参数、密钥、音色清单
@@ -1165,7 +1289,7 @@ const voicesPanel: WebUiPanel = {
         const line = ui.h('div', 'gsv-row');
         const name = ui.h('span', 'gsv-name', v.name);
         const pill = ui.h('span', 'gsv-pill');
-        const detail = ui.h('span', 'gsv-detail', `${v.audio ? baseName(v.audio) : t.noVoice} · ${v.text.slice(0, 24) || t.voiceText}${v.weights.gpt ? ` · ${t.trainedOwn}` : ''}`);
+        const detail = ui.h('span', 'gsv-detail', `${v.audio ? baseName(v.audio) : t.noVoice} · ${v.text.slice(0, 24) || t.voiceText}${v.weights.gpt ? ` · ${t.trainedOwn}` : ''}${v.emotionCount ? ` · ${t.emotionsCount(v.emotionCount)}` : ''}`);
         const acts = ui.h('span', 'gsv-acts');
         line.append(name, pill, detail, acts);
         list.append(line);
@@ -1345,6 +1469,7 @@ const voicesPanel: WebUiPanel = {
     function render(s: PanelState): void {
       state = s;
       renderList(s);
+      renderEmotions(s);
       renderCloud(s);
     }
 

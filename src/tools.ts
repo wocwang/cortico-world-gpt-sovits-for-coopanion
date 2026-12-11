@@ -12,6 +12,7 @@ export const SOVITS_TOOL_DECLS: readonly ToolSpec[] = [
       properties: {
         text: { type: 'string', maxLength: 2000, description: 'The line to say.' },
         silent: { type: 'boolean', description: 'true synthesizes the line without playing it on this computer: use it for a line meant for another channel (a QQ voice bar sent through qqbot_send_message, for example) that should not be heard here. The result still carries the [blob …] audio handle for that send tool.' },
+        emotion: { type: 'string', description: 'Optional emotion for this line (a name from the configured list). Only present when the user turned on model-chosen emotions and the current voice has emotions; omit it when unsure.' },
       },
       required: ['text'],
     },

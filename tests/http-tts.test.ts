@@ -200,4 +200,27 @@ describe('HTTP 语音接口', () => {
     expect(res.status).toBe(400);
     expect(sang).toEqual([]);
   });
+
+  it('emotion 从 body 透传（qq-final 的「TTS 额外参数」就是这条）', async () => {
+    const { base, jobs } = await boot();
+    const res = await fetch(`${base}/v1/audio/speech`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'tts-1', voice: 'xll', input: '你好', emotion: '开心' }),
+    });
+    expect(res.status).toBe(200);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]?.emotion).toBe('开心');
+  });
+
+  it('emotion 也认 query（POST 没写 body 字段时兜底）', async () => {
+    const { base, jobs } = await boot();
+    const res = await fetch(`${base}/v1/audio/speech?emotion=${encodeURIComponent('低语')}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ input: '你好' }),
+    });
+    expect(res.status).toBe(200);
+    expect(jobs[0]?.emotion).toBe('低语');
+  });
 });

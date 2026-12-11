@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { effectiveWeights, newCustomVoiceId, selectedCustomVoice, validateCustomVoice, type CustomVoice } from '../src/custom-voice.ts';
+import {
+  emotionsOf, effectiveWeights, newCustomVoiceId, newEmotionId, resolveEmotion, selectedCustomVoice,
+  validateCustomVoice, validateEmotion, type CustomVoice, type VoiceEmotion,
+} from '../src/custom-voice.ts';
 
 const voice = (patch: Partial<CustomVoice> = {}): CustomVoice => ({
   id: 'cv-1', name: '测试', audio: 'D:\\v\\cv-1.wav', text: '你好', weights: { gpt: '', sovits: '' }, ...patch,
@@ -62,6 +65,44 @@ describe('自定义音色', () => {
   it('id 唯一且带 cv- 前缀', () => {
     const a = newCustomVoiceId(), b = newCustomVoiceId();
     expect(a).toMatch(/^cv-/);
+    expect(a).not.toBe(b);
+  });
+});
+
+const emotion = (patch: Partial<VoiceEmotion> = {}): VoiceEmotion => ({
+  id: 'em-1', voice: 'cv-1', name: '开心', audio: 'D:\\v\\em-1.wav', text: '今天真开心', ...patch,
+});
+
+describe('情绪参考', () => {
+  it('名称与台本必填，名称最多 12 字', () => {
+    expect(validateEmotion({ name: '  ', text: '', seconds: 5, existing: [] })).toHaveLength(2);
+    expect(validateEmotion({ name: '一二三四五六七八九十一二三', text: 'x', seconds: 5, existing: [] }).join()).toContain('12');
+    expect(validateEmotion({ name: '开心', text: '今天真开心', seconds: 5, existing: [] })).toEqual([]);
+  });
+
+  it('同一音色内不能重名（大小写不敏感），编辑时排除自己', () => {
+    const existing = [{ id: 'em-1', name: 'Happy' }];
+    expect(validateEmotion({ name: 'happy', text: 'x', seconds: 5, existing }).join()).toContain('已经有');
+    expect(validateEmotion({ name: 'happy', text: 'x', seconds: 5, existing, id: 'em-1' })).toEqual([]);
+  });
+
+  it('音频时长超出 3–10 秒要说明，量不出时交给服务端', () => {
+    expect(validateEmotion({ name: 'x', text: 'y', seconds: 12.4, existing: [] }).join()).toContain('12.4 秒');
+    expect(validateEmotion({ name: 'x', text: 'y', seconds: null, existing: [] })).toEqual([]);
+  });
+
+  it('按音色隔离并按 id/名字解析', () => {
+    const list = [emotion(), emotion({ id: 'em-2', voice: 'cv-2', name: '难过' })];
+    expect(emotionsOf(list, 'cv-1').map((e) => e.id)).toEqual(['em-1']);
+    expect(resolveEmotion(list, 'cv-1', 'em-1')?.name).toBe('开心');
+    expect(resolveEmotion(list, 'cv-1', '开心')?.id).toBe('em-1');
+    expect(resolveEmotion(list, 'cv-1', '难过')).toBeNull();
+    expect(resolveEmotion(list, 'cv-1', '  ')).toBeNull();
+  });
+
+  it('情绪 id 唯一且带 em- 前缀', () => {
+    const a = newEmotionId(), b = newEmotionId();
+    expect(a).toMatch(/^em-/);
     expect(a).not.toBe(b);
   });
 });

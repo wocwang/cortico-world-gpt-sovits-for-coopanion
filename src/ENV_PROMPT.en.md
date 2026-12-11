@@ -10,6 +10,8 @@ With the speech language on auto, Chinese or Cantonese, the `sovits_speak` text 
 
 {{sovits.share}}
 
+{{sovits.emotions}}
+
 {{sovits.qqbot}}
 
 {{sovits.channel}}

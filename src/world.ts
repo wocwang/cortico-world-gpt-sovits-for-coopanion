@@ -31,7 +31,7 @@ import { CloudKeyStore } from './secret-store.ts';
 import { dirBytes, topLevelBytes } from './disk.ts';
 import { detectGpus, fallbackToCpu, pickTier, type AmdProbe, type GpuVendor } from './gpu.ts';
 import { AUDIO_BACKEND_OPTIONS, configGroups, DEVICE_OPTIONS, GPT_SOVITS_ID, GSV_LEAD_DEFAULT_MS, GSV_LEAD_MAX_MS, LOCAL_BACKEND_OPTIONS, VRAM_CAP_DEFAULT_GB, MODEL_VERSION_OPTIONS, PROMPT_LANGUAGE_OPTIONS, REF_MAX_SECONDS, REF_MIN_SECONDS, RVC_INDEX_MAX, RVC_INDEX_MIN, RVC_PROTECT_MAX, RVC_PROTECT_MIN, RVC_TIMEOUT_MAX, RVC_TIMEOUT_MIN, TEXT_LANGUAGE_OPTIONS, TIER_OPTIONS, VOICE_OPTIONS, audioBackendOptions, localBackendOptions, modelVersionOptions, normalizeLocalBackend, promptLanguageOptions, systemDeviceLabel, textLanguageOptions, tierOptions, type GptSovitsConfigSection, type Tier } from './config.ts';
-import { effectiveWeights, emptyWeights, NEW_VOICE_PRESET, newCustomVoiceId, selectedCustomVoice, UNNAMED_VOICE, validateCustomVoice, type CustomVoice } from './custom-voice.ts';
+import { effectiveWeights, emotionsOf, emptyWeights, MAX_EMOTIONS_PER_VOICE, NEW_VOICE_PRESET, newCustomVoiceId, newEmotionId, selectedCustomVoice, UNNAMED_VOICE, validateCustomVoice, validateEmotion, type CustomVoice, type VoiceEmotion } from './custom-voice.ts';
 import { startHttpTts, SING_MARK, type HttpTtsHandle, type SynthResult, type TtsJob } from './http-tts.ts';
 import { channelWords, languageWords, panelText, qqbotWords, shareWords, stateWords } from './i18n.ts';
 import { isLinkEntry, isRuntimeDir, removeTreeSafely, RuntimeJob, WeightsJob, type JobState } from './install.ts';
@@ -46,7 +46,7 @@ import { isConnectionDrop, parseWavHeader, streamingModeFor, synthesize, switchW
 import { SOVITS_TOOL_DECLS } from './tools.ts';
 import { TrainerManager } from './trainer.ts';
 import { translateTo } from './translate.ts';
-import { DEFAULT_PRESET, isPreset, presetFileLabel, presetLabel, presetRefId, VOICE_PRESETS, type VoicePreset } from './voices.ts';
+import { DEFAULT_PRESET, isPreset, presetEmotions, presetFileLabel, presetLabel, presetRefId, VOICE_PRESETS, type VoicePreset } from './voices.ts';
 import { installedBaseWeights, officialWeights, checkWeights, resolveTrained, sovitsVersion, type TrainedResult, type TrainedWeights } from './weights.ts';
 import { readSeconds, staleSavedLine, wavBytes } from './wav.ts';
 
@@ -78,6 +78,22 @@ const presetFiles = (id: VoicePreset, textLang: SpeechLang): { audio: string; te
   }
   return fallback!;
 };
+
+/** 包内任意参考文件（预设情绪用）：`assets/voices/<name>.wav|.txt`。 */
+const presetAsset = (name: string, ext: 'wav' | 'txt'): string =>
+  fileURLToPath(new URL(`../assets/voices/${name}.${ext}`, import.meta.url));
+
+/** 一条可用的情绪参考；预设（只读）与自定义（可编辑）统一成这个形状。 */
+export interface EmotionView {
+  id: string;
+  name: string;
+  audio: string;
+  text: string;
+  editable: boolean;
+}
+
+/** 当前音色解析后的参考：`preset` 是预设 id 或自定义音色 id；手填路径时为 null。 */
+interface VoiceRef { audio: string; text: string; preset: string | null; emotion: string | null }
 
 /**
  * 预热一句：只热当前语音语言的文本前端。以前中英日各来一句,但中文那句会把 BERT(约 622 MB)拉进显存,
@@ -127,6 +143,12 @@ interface QueuedLine {
   started: () => void;
   /** 整句 PCM 就绪（或失败、被清空）时调用一次；`null` 表示这次没有音频。 */
   finish?: (wav: Buffer | null) => void;
+  /** 情绪（id 或名字）：入队时记下，播出时按**当时的音色**解析；找不到就回退基础参考。 */
+  emotion?: string;
+  /** 试听用：即使自动开关关着也尊重这个情绪。 */
+  forceEmotion?: boolean;
+  /** 试听另一音色/直接指定参考时用；有它就绕过当前音色。 */
+  ref?: { audio: string; text: string };
 }
 
 /**
@@ -286,6 +308,10 @@ export class GptSovitsWorld implements World {
   private announced: boolean | null = null;
   /** 自定义参考音频时长不合要求时的说明,由 `voice()` 写入。 */
   private voiceIssue: string | null = null;
+  /** 情绪回退告警去重键（文件丢了/时长不合规），同名只打一次。 */
+  private readonly warnedEmotions = new Set<string>();
+  /** 切音色后延迟预热情绪工作集，避免和正在播的句子抢推理。 */
+  private emotionWarmTimer: NodeJS.Timeout | undefined;
   /** 已经让服务加载的权重签名;配置变了就地换，不必重启。 */
   private appliedWeights = '';
   /** 服务启动时用的底模版本：版本变了只能重启，热换权重换不了底座。 */
@@ -803,13 +829,14 @@ export class GptSovitsWorld implements World {
     const voices = this.cfg.voices ?? [];
     const switched = p !== this.seenPreset;
     this.seenPreset = p;
+    if (switched) this.scheduleEmotionWarm();
     const custom = selectedCustomVoice(voices, p);
     if (custom && switched) {
       // 刚切到这个音色：镜像它的全部参数，之后字段的改动即为对该音色的编辑。
       // 音色没自己的权重时不动全局权重——「音色管音色，权重是底座」，否则用户配好的自备权重会被清掉。
       const own = !!custom.weights.gpt && !!custom.weights.sovits;
       this.opts.persist({
-        voice: { preset: custom.id, name: custom.name, audio: custom.audio, text: custom.text },
+        voice: { preset: custom.id, name: custom.name, audio: custom.audio, text: custom.text, emotion: '' },
         ...(own ? { weights: custom.weights } : {}),
       });
       return;
@@ -817,7 +844,7 @@ export class GptSovitsWorld implements World {
     if (p === NEW_VOICE_PRESET) {
       if (switched) {
         // 刚选「＋ 新建音色…」：清空名称/音频/台本，进入空白新建态（权重保留，作为新音色的默认）。
-        this.opts.persist({ voice: { preset: NEW_VOICE_PRESET, name: '', audio: '', text: '' } });
+        this.opts.persist({ voice: { preset: NEW_VOICE_PRESET, name: '', audio: '', text: '', emotion: '' } });
         return;
       }
       const audio = v.audio?.trim() ?? '';
@@ -847,7 +874,7 @@ export class GptSovitsWorld implements World {
       const text = readText(f.text);
       const mirrored = !v.audio || PRESET_PATH.test(v.audio) || voices.some((x) => x.audio === v.audio);
       if ((switched || mirrored) && (v.audio !== f.audio || v.text !== text)) {
-        this.opts.persist({ voice: { preset: p, name: '', audio: f.audio, text } });
+        this.opts.persist({ voice: { preset: p, name: '', audio: f.audio, text, emotion: '' } });
       }
       return;
     }
@@ -875,12 +902,10 @@ export class GptSovitsWorld implements World {
   }
 
   /**
-   * 自定义参考音频优先，其次是选中的音色（自定义音色或预设）。
+   * 当前音色的基础参考（不含情绪）：自定义参考音频优先，其次是选中的音色（自定义音色或预设）。
    * 音频先量时长：超出 3–10 秒时 api_v2 只回 400、不说原因，这里替它说明。
    */
-  private voice(): { audio: string; text: string; preset: string | null } | null {
-    this.settlePreset();
-    this.voiceIssue = null;
+  private baseVoice(): VoiceRef | null {
     const v = this.cfg.voice;
     const custom = selectedCustomVoice(this.cfg.voices ?? [], v.preset);
     if (custom) {
@@ -893,7 +918,7 @@ export class GptSovitsWorld implements World {
         return null;
       }
       this.voiceIssue = referenceIssue(custom.audio);
-      return this.voiceIssue ? null : { audio: custom.audio, text: custom.text, preset: custom.id };
+      return this.voiceIssue ? null : { audio: custom.audio, text: custom.text, preset: custom.id, emotion: null };
     }
     if (v.preset === NEW_VOICE_PRESET) {
       this.voiceIssue = '新建音色还差参数：在配置里选参考音频、填台本（名称可留空），填齐就自动保存。';
@@ -902,11 +927,91 @@ export class GptSovitsWorld implements World {
     if (v.audio && existsSync(v.audio) && !PRESET_PATH.test(v.audio)) {
       // 手填的参考音频（不属于任何音色、也不是预设镜像）也照旧生效，兼容老配置。
       this.voiceIssue = referenceIssue(v.audio);
-      return this.voiceIssue ? null : { audio: v.audio, text: v.text, preset: null };
+      return this.voiceIssue ? null : { audio: v.audio, text: v.text, preset: null, emotion: null };
     }
     const id = isPreset(v.preset) ? v.preset : DEFAULT_PRESET;
     const f = presetFiles(id, this.cfg.textLang);
-    return existsSync(f.audio) && existsSync(f.text) ? { audio: f.audio, text: readText(f.text), preset: id } : null;
+    return existsSync(f.audio) && existsSync(f.text)
+      ? { audio: f.audio, text: readText(f.text), preset: id, emotion: null }
+      : null;
+  }
+
+  /**
+   * 当前生效的参考：基础参考 + 手动选中的情绪（关掉「模型自主判断情绪」时才生效）。
+   * 情绪文件缺失/时长不合规时回退基础参考，不让整句失声。
+   */
+  private voice(): VoiceRef | null {
+    this.settlePreset();
+    this.voiceIssue = null;
+    const base = this.baseVoice();
+    if (!base) return null;
+    const manual = this.cfg.emotionAuto ? '' : (this.cfg.voice.emotion ?? '');
+    if (!manual || !base.preset) return base;
+    const emotion = this.emotionFor(base.preset, manual);
+    return emotion ? { audio: emotion.audio, text: emotion.text, preset: base.preset, emotion: emotion.id } : base;
+  }
+
+  /** 模型（或试听）点名的情绪：只在自动开关打开、或 force 时生效；找不到回退基础参考。 */
+  private voiceFor(emotion?: string, force = false): VoiceRef | null {
+    const base = this.voice();
+    const want = (emotion ?? '').trim();
+    if (!want || (!this.cfg.emotionAuto && !force) || !base?.preset) return base;
+    const found = this.emotionFor(base.preset, want);
+    if (!found) {
+      this.log.warn('情绪认不出，这一句用基础参考', { voice: base.preset, emotion: want });
+      return base;
+    }
+    return { audio: found.audio, text: found.text, preset: base.preset, emotion: found.id };
+  }
+
+  /** 当前音色 id（预设 id 或自定义音色 id）；手填路径/新建态时为空。 */
+  private currentVoiceId(): string {
+    const p = this.cfg.voice.preset;
+    if (isPreset(p)) return p;
+    return selectedCustomVoice(this.cfg.voices ?? [], p)?.id ?? '';
+  }
+
+  /** 某个音色可用的情绪列表：预设读随包静态表，自定义读 config.emotions。 */
+  private emotionRefs(voiceId: string): EmotionView[] {
+    if (!voiceId) return [];
+    if (isPreset(voiceId)) {
+      return presetEmotions(voiceId).flatMap((e) => {
+        const audio = presetAsset(e.file, 'wav');
+        if (!existsSync(audio)) return [];
+        const textFile = presetAsset(e.file, 'txt');
+        return [{ id: e.id, name: e.name, audio, text: existsSync(textFile) ? readText(textFile) : '', editable: false }];
+      });
+    }
+    return emotionsOf(this.cfg.emotions ?? [], voiceId).map((e) => ({
+      id: e.id, name: e.name, audio: e.audio, text: e.text, editable: true,
+    }));
+  }
+
+  /** 按 id 或名字找情绪；文件缺失/时长不合规时告警并返回 null（调用方回退基础参考）。 */
+  private emotionFor(voiceId: string, idOrName: string): EmotionView | null {
+    const want = idOrName.trim().toLowerCase();
+    if (!want) return null;
+    const found = this.emotionRefs(voiceId).find(
+      (e) => e.id.toLowerCase() === want || e.name.trim().toLowerCase() === want,
+    );
+    if (!found) return null;
+    if (!existsSync(found.audio)) {
+      this.warnEmotion(`missing:${found.id}`, '情绪参考音频不见了，回退基础参考', { emotion: found.id, audio: found.audio });
+      return null;
+    }
+    const issue = referenceIssue(found.audio);
+    if (issue) {
+      this.warnEmotion(`bad:${found.id}`, '情绪参考音频时长不合规，回退基础参考', { emotion: found.id, issue });
+      return null;
+    }
+    return found;
+  }
+
+  /** 同一异常的告警只打一次，避免每句都刷屏。 */
+  private warnEmotion(key: string, message: string, detail?: Record<string, unknown>): void {
+    if (this.warnedEmotions.has(key)) return;
+    this.warnedEmotions.add(key);
+    this.log.warn(message, detail);
   }
 
   /** 当前选中的自定义音色（没选或已删时 null）。 */
@@ -917,13 +1022,31 @@ export class GptSovitsWorld implements World {
   envPromptVars(): Record<string, string> {
     const w = stateWords(this.cfg.promptLanguage);
     const lang = languageWords(this.cfg.promptLanguage, this.cfg.textLang, this.autoTranslate());
+    const names = this.emotionAutoNames();
+    const emotionRule = names.length
+      ? (this.cfg.promptLanguage === 'zh'
+        ? `这个音色配了情绪参考（${names.join('、')}），现在由你按句判断。只有台词本身明显在演某种情绪（大笑、哭腔、发火、撒娇的低语）时，才在 \`sovits_speak\` 里传 \`emotion\`；拿不准、或只是普通叙述，就不要传，默认参考更稳。情绪只影响这一句，别为了「有变化」每句都换。`
+        : `This voice has emotion references (${names.join(', ')}), and you choose per line. Pass \`emotion\` to \`sovits_speak\` only when the line is clearly acting out a feeling (laughing, crying, angry, a soft coaxing whisper); when unsure or just narrating, omit it — the default reference is steadier. An emotion affects that line only, so do not switch every line just for variety.`)
+      : '';
     return {
       'sovits.state': this.stateFor(w),
       'sovits.language': `${lang.name}——${lang.rule}`,
       'sovits.share': shareWords(this.cfg.promptLanguage, this.cfg.shareAudio),
+      'sovits.emotions': emotionRule,
       'sovits.channel': channelWords(this.cfg.promptLanguage, this.cfg.channelVoice),
       'sovits.qqbot': qqbotWords(this.cfg.promptLanguage, this.cfg.qqbotVoice),
     };
+  }
+
+  /** 自动判断打开时，当前音色可用的情绪名（给提示词与工具 enum 用）。 */
+  private emotionAutoNames(): string[] {
+    if (!this.cfg.emotionAuto) return [];
+    const voiceId = this.currentVoiceId();
+    if (!voiceId) return [];
+    return this.emotionRefs(voiceId)
+      .filter((e) => existsSync(e.audio) && !referenceIssue(e.audio))
+      .slice(0, MAX_EMOTIONS_PER_VOICE)
+      .map((e) => e.name);
   }
 
   private stateFor(w: ReturnType<typeof stateWords>): string {
@@ -956,14 +1079,40 @@ export class GptSovitsWorld implements World {
     const channel = this.cfg.channelVoice
       ? " When you reply through the old QQ plugin's qq_send, do not call this tool: pass voice=true in that same qq_send call instead, and it speaks with this same voice through the local voice API. This rule does not apply to qqbot_send_message — follow the QQ Bot instruction instead. That still holds when the person asks for voice or asks you to try again — do not skip it because you once said that channel was broken."
       : '';
+    const emotionNames = this.emotionAutoNames();
+    const properties = { ...(speak!.parameters as { properties?: Record<string, unknown> }).properties };
+    if (emotionNames.length) {
+      properties.emotion = {
+        type: 'string',
+        enum: emotionNames,
+        description: 'Optional emotion for this line, chosen from the list; omit it when unsure or for plain narration. It only affects this line.',
+      };
+    } else {
+      delete properties.emotion;
+    }
+    const emotionPart = emotionNames.length
+      ? ` Available emotions (optional, pass as emotion only when the line clearly acts out a feeling; omit when unsure): ${emotionNames.join(' / ')}.`
+      : '';
     return [
-      { ...speak!, description: `${speak!.description} Speech language: ${lang.name} — ${lang.rule}${share}${channel}`, handler: (args) => this.speak(String(args.text ?? ''), args.silent === true) },
+      {
+        ...speak!,
+        description: `${speak!.description} Speech language: ${lang.name} — ${lang.rule}${share}${channel}${emotionPart}`,
+        parameters: { ...speak!.parameters, properties },
+        handler: (args) => this.speak(String(args.text ?? ''), args.silent === true, true, typeof args.emotion === 'string' ? args.emotion : undefined),
+      },
       { ...hush!, handler: async () => { this.hush(); return 'Stopped.'; } },
     ];
   }
 
   /** 排进队列：本机纯外放入队即返回；silent / shareAudio 等整句 PCM 后再回执。 */
-  private async speak(script: string, silent = false, syncBubble = true): Promise<ToolOutcome> {
+  private async speak(
+    script: string,
+    silent = false,
+    syncBubble = true,
+    emotion?: string,
+    forceEmotion = false,
+    refOverride?: { audio: string; text: string },
+  ): Promise<ToolOutcome> {
     this.syncLanguage();
     // 以 `【唱】` 开头：这句不当台词念，交给唱歌插件唱出来并直接写进本机播放器（桌宠/对话页）。
     // 唱不出来（插件没装、引擎没就绪）就退回去念歌词，不影响正常出声。
@@ -1014,7 +1163,7 @@ export class GptSovitsWorld implements World {
       if (!this.cloudReady()) {
         return { text: `Voice unavailable: cloud mode is on but ${this.cloudIssue()}.`, failed: true };
       }
-    } else if (!this.voice()) {
+    } else if (!this.voice() && !refOverride) {
       return { text: `Voice unavailable: ${this.voiceIssue ?? 'no reference audio is set'}.`, failed: true };
     }
     // 本机服务没起（随机启动关着 / 闲置回收 / 意外退出）：先拉起并等预热，再排这一句。
@@ -1037,8 +1186,30 @@ export class GptSovitsWorld implements World {
     const bubbleFrom = syncBubble && !silent && this.cfg.playLocally && this.gsvActive() && this.bubbleInUse()
       ? (this.host?.store.latestCursor() ?? 0) + 1
       : 0;
+    // 情绪随这一句入队：等真正播出时再按当时音色解析；自动开关关着时模型参数不生效。
+    const wanted = (emotion ?? '').trim();
+    const emotionToken = forceEmotion || this.cfg.emotionAuto ? wanted || undefined : undefined;
+    let ref = refOverride;
+    if (ref) {
+      if (!existsSync(ref.audio)) {
+        this.log.warn('试听指定的参考音频不见了，改用当前音色', { audio: ref.audio });
+        ref = undefined;
+      } else {
+        const issue = referenceIssue(ref.audio);
+        if (issue) {
+          this.log.warn('试听指定的参考音频时长不合规，改用当前音色', { audio: ref.audio, issue });
+          ref = undefined;
+        }
+      }
+    }
     const started = new Promise<void>((done) => {
-      this.queue.push({ text, spoken, at: Date.now(), silent, bubbleFrom, started: done, ...(finish ? { finish } : {}) });
+      this.queue.push({
+        text, spoken, at: Date.now(), silent, bubbleFrom, started: done,
+        ...(emotionToken ? { emotion: emotionToken } : {}),
+        ...(forceEmotion ? { forceEmotion: true } : {}),
+        ...(ref ? { ref } : {}),
+        ...(finish ? { finish } : {}),
+      });
     });
     if (ready) void this.pump();
     // 本机纯外放：入队后立即回执，声音由 pump 异步写入。云端没有流式，仍等整句音频回来再回执；
@@ -1350,7 +1521,7 @@ export class GptSovitsWorld implements World {
           await this.startServer();
         }
         const url = this.url();
-        const voice = cloud ? null : this.voice();
+        const voice = cloud ? null : (item.ref ? { ...item.ref, preset: null, emotion: null } : this.voiceFor(item.emotion, item.forceEmotion));
         if (cloud ? !this.cloudReady() : (!url || !voice)) {
           started();
           settleLine(item, null);
@@ -1368,7 +1539,13 @@ export class GptSovitsWorld implements World {
             ? await this.playCloudLine(spoken, abort.signal, onFirst, silent, !!item.finish, item.text)
             : await (async () => { await this.applyWeights(url!); return this.playLine(url!, voice!, spoken, abort.signal, onFirst, silent, !!item.finish, item.text, item.bubbleFrom); })();
           wav = played.wav;
-          this.log.info(cloud ? '云端一句合成完' : 'GPT-SoVITS 一句合成完', { ...speechFingerprint(spoken), silent, waitMs: played.first - at, totalMs: Date.now() - at });
+          this.log.info(cloud ? '云端一句合成完' : 'GPT-SoVITS 一句合成完', {
+            ...speechFingerprint(spoken), silent, waitMs: played.first - at, totalMs: Date.now() - at,
+            ...(cloud ? {} : {
+              emotion: voice?.emotion ?? '',
+              emotionSource: item.ref ? 'preview' : item.emotion ? 'model' : voice?.emotion ? 'manual' : 'base',
+            }),
+          });
           this.lastError = null;
         } catch (err) {
           if (abort.signal.aborted) {
@@ -1619,6 +1796,8 @@ export class GptSovitsWorld implements World {
     this.langTimer = undefined;
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = undefined;
+    if (this.emotionWarmTimer) clearTimeout(this.emotionWarmTimer);
+    this.emotionWarmTimer = undefined;
     this.sleeping = false;
     this.hush();
     this.player.close();
@@ -1734,10 +1913,18 @@ export class GptSovitsWorld implements World {
       return { wav: audio.wav, firstMs: Date.now() - t0, totalMs: Date.now() - t0 };
     }
     // `voice` 是调用方明确点名；`voice_desc`（VoxCPM 形状）只是描述，能对上已知音色才采用。
-    const voice = this.voiceByName(job.voice)
+    let voice = this.voiceByName(job.voice)
       ?? (job.voiceHint ? this.voiceByName(job.voiceHint, false) : null)
       ?? this.voice();
     if (!voice) throw new Error(this.voiceIssue ?? 'no reference audio is set');
+    // 显式 emotion 优先于面板选中：qq-final 的「TTS 额外参数」就是走这里。
+    // 规则：给了 voice 就只认显式 emotion；voice 留空才沿用当前音色的手动情绪。
+    const wantedEmotion = (job.emotion ?? '').trim();
+    if (wantedEmotion) {
+      const found = voice.preset ? this.emotionFor(voice.preset, wantedEmotion) : null;
+      if (found) voice = { audio: found.audio, text: found.text, preset: voice.preset, emotion: found.id };
+      else this.log.warn('HTTP 点名的情绪认不出，用基础参考', { voice: voice.preset ?? '', emotion: wantedEmotion });
+    }
     // 「其他插件来取音频」不该挑时间：没起就起，睡着就叫醒。以前只在休眠时唤醒，
     // 进程刚起来、引擎还没起过的冷启动场景（autoStart 关着）会一直回 503。
     if (!this.url() && this.canStart()) {
@@ -1793,19 +1980,19 @@ export class GptSovitsWorld implements World {
 
   /** 接口点名的音色：自定义音色的 id 或名字、预设 id（xll/dfy/female/male）；认不出返回 null。
    *  `warn` 为 false 用于 `voice_desc` 这种描述性文字：对不上就安静地用当前音色。 */
-  private voiceByName(name?: string, warn = true): { audio: string; text: string } | null {
+  private voiceByName(name?: string, warn = true): VoiceRef | null {
     const want = (name ?? '').trim().toLowerCase();
     if (!want) return null;
     const custom = (this.cfg.voices ?? []).find((v) => v.id === name || v.name.toLowerCase() === want);
     if (custom?.audio) {
       if (!existsSync(custom.audio)) {
         if (warn) this.log.warn('HTTP 语音接口点名的自定义音色缺参考音频，用当前音色', { voice: name });
-      } else if (!referenceIssue(custom.audio)) return { audio: custom.audio, text: custom.text };
+      } else if (!referenceIssue(custom.audio)) return { audio: custom.audio, text: custom.text, preset: custom.id, emotion: null };
     }
     const preset = VOICE_PRESETS.find((p) => p === want);
     if (preset) {
       const f = presetFiles(preset, this.cfg.textLang);
-      if (existsSync(f.audio) && existsSync(f.text)) return { audio: f.audio, text: readText(f.text) };
+      if (existsSync(f.audio) && existsSync(f.text)) return { audio: f.audio, text: readText(f.text), preset, emotion: null };
     }
     if (warn) this.log.warn('HTTP 语音接口点名的音色认不出，用当前音色', { voice: name });
     return null;
@@ -1922,20 +2109,74 @@ export class GptSovitsWorld implements World {
     // 云端没有本机服务要预热。
     if (this.engine() === 'cloud') { this.warmed = true; return; }
     const st = this.gsvActive() ? this.gsv.state() : this.server.state();
-    const voice = this.voice();
+    const voice = this.baseVoice();
     if (st.phase !== 'ready' || !st.url) return;
     if (!voice) { this.warmed = true; return; }
     this.warming = true;
     try {
       const lang = this.cfg.textLang;
-      for await (const _ of this.synthStream(st.url, this.request(WARMUP_TEXT[lang], voice, lang))) { /* 只为加载，丢掉音频 */ }
-    } catch (err) {
-      this.log.warn('GPT-SoVITS 预热失败', { err: String(err), backend: this.localBackend() });
+      const refs = this.warmRefs(voice);
+      for (const [i, ref] of refs.entries()) {
+        try {
+          for await (const _ of this.synthStream(st.url, this.request(WARMUP_TEXT[lang], ref, lang))) { /* 只为加载，丢掉音频 */ }
+        } catch (err) {
+          this.log.warn('GPT-SoVITS 预热失败', {
+            err: String(err), backend: this.localBackend(), ref: i === refs.length - 1 ? 'base' : 'emotion',
+          });
+        }
+      }
     } finally {
       this.warming = false;
       this.warmed = true;
     }
     if (this.url()) this.announce(true);
+  }
+
+  /**
+   * 预热用的参考：gsv.cpp 有全局 8 槽参考缓存，先把当前音色的情绪工作集热一遍，
+   * 最后再热基础参考（LRU 顺序，保证常用参考不被刚热的情绪挤掉）。
+   */
+  private warmRefs(voice: VoiceRef): Array<{ audio: string; text: string }> {
+    const base = { audio: voice.audio, text: voice.text };
+    if (!this.gsvActive() || !voice.preset) return [base];
+    const emotions = this.emotionRefs(voice.preset)
+      .filter((e) => existsSync(e.audio) && !referenceIssue(e.audio))
+      .slice(0, MAX_EMOTIONS_PER_VOICE)
+      .map((e) => ({ audio: e.audio, text: e.text }));
+    return emotions.length ? [...emotions, base] : [base];
+  }
+
+  /** 切音色后延迟预热：避开正在播的句子，失败静默。 */
+  private scheduleEmotionWarm(): void {
+    if (!this.gsvActive()) return;
+    clearTimeout(this.emotionWarmTimer);
+    this.emotionWarmTimer = setTimeout(() => {
+      this.emotionWarmTimer = undefined;
+      void this.warmEmotions();
+    }, 1500);
+    this.emotionWarmTimer.unref?.();
+  }
+
+  private async warmEmotions(): Promise<void> {
+    if (!this.gsvActive() || this.warming || this.stopped) return;
+    const st = this.gsv.state();
+    if (st.phase !== 'ready' || !st.url) return;
+    const voice = this.baseVoice();
+    if (!voice?.preset) return;
+    const refs = this.warmRefs(voice);
+    if (refs.length < 2) return;
+    this.warming = true;
+    try {
+      const lang = this.cfg.textLang;
+      for (const ref of refs) {
+        try {
+          for await (const _ of this.synthStream(st.url, this.request(WARMUP_TEXT[lang], ref, lang))) { /* 丢掉音频 */ }
+        } catch { /* 预热失败不影响正常合成 */ }
+      }
+    } finally {
+      this.warming = false;
+      this.warmed = true;
+    }
   }
 
   private async restartServer(): Promise<void> {
@@ -2002,7 +2243,7 @@ export class GptSovitsWorld implements World {
       const file = join(this.opts.dataDir, 'voices', `${id}.wav`);
       writeFileSync(file, bytes);
       const voice: CustomVoice = { id, name: name.trim(), audio: file, text: text.trim(), weights: weights.gpt ? weights : emptyWeights() };
-      this.opts.persist({ voices: [...(this.cfg.voices ?? []), voice], voice: { preset: id, audio: file, text: voice.text } });
+      this.opts.persist({ voices: [...(this.cfg.voices ?? []), voice], voice: { preset: id, audio: file, text: voice.text, emotion: '' } });
       this.log.info('已添加自定义音色', { id, name: voice.name, withWeights: !!weights.gpt });
       const align = this.alignModel(voice.weights);
       return { ...this.panelState(), notice: this.alignNotice(align, null) };
@@ -2062,8 +2303,125 @@ export class GptSovitsWorld implements World {
     const voices = this.cfg.voices ?? [];
     const target = voices.find((v) => v.id === id);
     if (!target) return;
-    this.opts.persist({ voices: voices.filter((v) => v.id !== id), ...(this.cfg.voice.preset === id ? { voice: { preset: DEFAULT_PRESET, audio: '', text: '' } } : {}) });
+    const owned = emotionsOf(this.cfg.emotions ?? [], id);
+    const selected = this.cfg.voice.preset === id;
+    this.opts.persist({
+      voices: voices.filter((v) => v.id !== id),
+      emotions: (this.cfg.emotions ?? []).filter((e) => e.voice !== id),
+      ...(selected ? { voice: { preset: DEFAULT_PRESET, audio: '', text: '', emotion: '' } } : {}),
+    });
+    for (const e of owned) rmSync(e.audio, { force: true });
     if (target.audio) rmSync(target.audio, { force: true });
+  }
+
+  /** 情绪：只允许自定义音色编辑；预设音色走随包静态表（本版为空）。 */
+  private addEmotion(args: unknown[]): PanelState {
+    const [voiceId, name, audioB64, text] = args.map((a) => String(a ?? ''));
+    const target = selectedCustomVoice(this.cfg.voices ?? [], voiceId);
+    if (!target) throw new Error('预设音色不能编辑情绪。');
+    const existing = emotionsOf(this.cfg.emotions ?? [], voiceId);
+    if (existing.length >= MAX_EMOTIONS_PER_VOICE) {
+      throw new Error(`每个音色最多 ${MAX_EMOTIONS_PER_VOICE} 条情绪（gsv.cpp 的参考缓存是全局 8 槽）。`);
+    }
+    const bytes = Buffer.from(audioB64, 'base64');
+    if (!bytes.length) throw new Error('请选择参考音频文件（3–10 秒的 WAV）。');
+    if (bytes.length > VOICE_MAX_BYTES) throw new Error(`参考音频超过 ${VOICE_MAX_BYTES / 1048576} MB`);
+    if (bytes.toString('ascii', 0, 4) !== 'RIFF' || bytes.toString('ascii', 8, 12) !== 'WAVE') {
+      throw new Error('参考音频要是 WAV 文件。');
+    }
+    const dir = join(this.opts.dataDir, 'voices');
+    mkdirSync(dir, { recursive: true });
+    const probe = join(dir, `~probe-${process.pid}.wav`);
+    writeFileSync(probe, bytes);
+    try {
+      const seconds = readSeconds(probe);
+      const problems = validateEmotion({ name, text, seconds, existing });
+      if (problems.length) throw new Error(problems.join(' '));
+      const id = newEmotionId();
+      const file = join(dir, `${id}.wav`);
+      writeFileSync(file, bytes);
+      const emotion: VoiceEmotion = { id, voice: voiceId, name: name.trim(), audio: file, text: text.trim() };
+      this.opts.persist({ emotions: [...(this.cfg.emotions ?? []), emotion] });
+      this.warnedEmotions.clear();
+      this.log.info('已添加情绪', { id, voice: voiceId, name: emotion.name });
+      return this.panelState();
+    } finally {
+      rmSync(probe, { force: true });
+    }
+  }
+
+  private updateEmotion(args: unknown[]): PanelState {
+    const [id, name, audioB64, text] = args.map((a) => String(a ?? ''));
+    const list = this.cfg.emotions ?? [];
+    const target = list.find((e) => e.id === id);
+    if (!target) throw new Error('找不到这个情绪。');
+    if (!selectedCustomVoice(this.cfg.voices ?? [], target.voice)) throw new Error('这个情绪所属的音色已经被删除了。');
+    const bytes = Buffer.from(audioB64, 'base64');
+    if (bytes.length > VOICE_MAX_BYTES) throw new Error(`参考音频超过 ${VOICE_MAX_BYTES / 1048576} MB`);
+    if (bytes.length && (bytes.toString('ascii', 0, 4) !== 'RIFF' || bytes.toString('ascii', 8, 12) !== 'WAVE')) {
+      throw new Error('参考音频要是 WAV 文件。');
+    }
+    const dir = join(this.opts.dataDir, 'voices');
+    mkdirSync(dir, { recursive: true });
+    const probe = join(dir, `~probe-${process.pid}.wav`);
+    if (bytes.length) writeFileSync(probe, bytes);
+    try {
+      const seconds = bytes.length ? readSeconds(probe) : readSeconds(target.audio);
+      const problems = validateEmotion({
+        name, text, seconds, id, existing: emotionsOf(list, target.voice).filter((e) => e.id !== id),
+      });
+      if (problems.length) throw new Error(problems.join(' '));
+      const audio = bytes.length ? (() => { const file = join(dir, `${id}.wav`); writeFileSync(file, bytes); return file; })() : target.audio;
+      const updated: VoiceEmotion = { ...target, name: name.trim(), audio, text: text.trim() };
+      this.opts.persist({ emotions: list.map((e) => (e.id === id ? updated : e)) });
+      this.warnedEmotions.clear();
+      this.log.info('已更新情绪', { id, newAudio: !!bytes.length });
+      return this.panelState();
+    } finally {
+      if (bytes.length) rmSync(probe, { force: true });
+    }
+  }
+
+  private removeEmotion(id: string): void {
+    const list = this.cfg.emotions ?? [];
+    const target = list.find((e) => e.id === id);
+    if (!target) return;
+    this.opts.persist({
+      emotions: list.filter((e) => e.id !== id),
+      ...(this.cfg.voice.emotion === id ? { voice: { emotion: '' } } : {}),
+    });
+    rmSync(target.audio, { force: true });
+    this.warnedEmotions.clear();
+  }
+
+  /** 手动选一个情绪（空字符串 = 用基础参考）；自动开关打开时拒绝，避免两套选择打架。 */
+  private useEmotion(id: string): PanelState {
+    if (this.cfg.emotionAuto) throw new Error('先关闭「模型自主判断情绪」，再手动选择情绪。');
+    if (!id.trim()) {
+      this.opts.persist({ voice: { emotion: '' } });
+      return this.panelState();
+    }
+    const voiceId = this.currentVoiceId();
+    if (!voiceId) throw new Error('当前没有可用的音色。');
+    const found = this.emotionFor(voiceId, id);
+    if (!found) throw new Error('找不到这个情绪（或它的参考音频不可用）。');
+    this.opts.persist({ voice: { emotion: found.id } });
+    return this.panelState();
+  }
+
+  /** 试听：不改变选中态，直接把这一条情绪交给这一句。 */
+  private async previewEmotion(args: unknown[]): Promise<ToolOutcome> {
+    const [id, text] = args.map((a) => String(a ?? ''));
+    const voiceId = this.currentVoiceId();
+    if (!voiceId) throw new Error('当前没有可用的音色。');
+    const found = this.emotionFor(voiceId, id);
+    if (!found) throw new Error('找不到这个情绪（或它的参考音频不可用）。');
+    return this.speak(text.trim() || '你好。', false, false, undefined, false, { audio: found.audio, text: found.text });
+  }
+
+  private setEmotionAuto(on: boolean): PanelState {
+    this.opts.persist({ emotionAuto: on });
+    return this.panelState();
   }
   // ---------------------------------------------------------------- WebUI
 
@@ -2110,6 +2468,7 @@ export class GptSovitsWorld implements World {
         vars: [
           { name: 'sovits.state', description: language === 'zh' || language === 'zh-Hant' ? '语音此刻的状态。' : 'The voice state at this moment.' },
           { name: 'sovits.share', description: language === 'zh' || language === 'zh-Hant' ? '开着「交给其他插件」时告诉 bot 怎么把同一句发出去；没开时为空。' : 'How to hand the same line to another plugin while the attachment mode is on; empty when it is off.' },
+          { name: 'sovits.emotions', description: language === 'zh' || language === 'zh-Hant' ? '开着「模型自主判断情绪」且当前音色有情绪时，列出可选情绪与选择规则；否则为空。' : 'Lists the available emotions and the choosing rule while model-chosen emotions are on with a voice that has them; empty otherwise.' },
           { name: 'sovits.channel', description: language === 'zh' || language === 'zh-Hant' ? '开着「其他渠道的语音交给对方插件」时提醒 bot 那些渠道不要自己念；没开时为空。' : 'Reminds the bot not to speak for channels whose plugin handles voice itself; empty when that option is off.' },
         ],
       }],
@@ -2334,12 +2693,19 @@ export class GptSovitsWorld implements World {
           const cv = selectedCustomVoice(this.cfg.voices ?? [], id);
           // 预设音色（xll / dfy / female / male）也能从这里直接选中，不必只走配置页。
           if (id && !cv && !isPreset(id)) throw new Error('找不到这个自定义音色。');
-          this.opts.persist({ voice: { preset: id || DEFAULT_PRESET, name: cv?.name ?? '', audio: cv?.audio ?? '', text: cv?.text ?? '' } });
+          this.opts.persist({ voice: { preset: id || DEFAULT_PRESET, name: cv?.name ?? '', audio: cv?.audio ?? '', text: cv?.text ?? '', emotion: '' } });
           // 换成自带权重的音色时，推理模型跟着对齐，并在回执里明确告诉用户。
           const align = this.alignModel(cv?.weights);
           this.syncWeightsAfterVoiceChange();
           return { ...this.panelState(), notice: this.alignNotice(align, null) };
         }
+        // 情绪：预设只读、自定义可增删改；自动判断开关打开时手动选择被拒绝。
+        case 'setEmotionAuto': return this.setEmotionAuto(args[0] === true);
+        case 'emotionAdd': return this.addEmotion(args);
+        case 'emotionUpdate': return this.updateEmotion(args);
+        case 'emotionRemove': this.removeEmotion(String(args[0] ?? '')); return this.panelState();
+        case 'useEmotion': return this.useEmotion(String(args[0] ?? ''));
+        case 'previewEmotion': return this.previewEmotion(args);
         // 云端设置的入口在「音色」页，实现与「语音」页同一套（转发过去，免得两份逻辑）。
         case 'setEngine':
         case 'saveCloudKey':
@@ -2498,7 +2864,7 @@ export class GptSovitsWorld implements World {
         this.opts.persist({ recommendHints: args[0] !== false });
         return this.panelState();
       case 'setVoice': this.saveVoice(String(args[0] ?? ''), String(args[1] ?? ''), String(args[2] ?? '')); this.syncWeightsAfterVoiceChange(); return this.panelState();
-      case 'resetVoice': this.opts.persist({ voice: { preset: DEFAULT_PRESET, audio: '', text: '' } }); this.syncWeightsAfterVoiceChange(); return this.panelState();
+      case 'resetVoice': this.opts.persist({ voice: { preset: DEFAULT_PRESET, audio: '', text: '', emotion: '' } }); this.syncWeightsAfterVoiceChange(); return this.panelState();
       case 'addVoice': { const s = this.addCustomVoice(args); this.syncWeightsAfterVoiceChange(); return s; }
       case 'updateVoice': { const s = this.updateCustomVoice(args); this.syncWeightsAfterVoiceChange(); return s; }
       case 'renameVoice': {
@@ -2516,7 +2882,7 @@ export class GptSovitsWorld implements World {
         const id = String(args[0] ?? '');
         if (id && !selectedCustomVoice(this.cfg.voices ?? [], id)) throw new Error('找不到这个自定义音色。');
         const cv = id ? selectedCustomVoice(this.cfg.voices ?? [], id) : null;
-        this.opts.persist({ voice: { preset: id || DEFAULT_PRESET, audio: cv?.audio ?? '', text: cv?.text ?? '' } });
+        this.opts.persist({ voice: { preset: id || DEFAULT_PRESET, audio: cv?.audio ?? '', text: cv?.text ?? '', emotion: '' } });
         const align = this.alignModel(cv?.weights);
         this.syncWeightsAfterVoiceChange();
         return { ...this.panelState(), notice: this.alignNotice(align, null) };
@@ -2594,8 +2960,11 @@ export class GptSovitsWorld implements World {
       weights: { ...this.weights.status(), dir: this.weights.dir(), bytes: this.weights.bytes() },
       trained,
       server: { ...this.server.state(), warming: this.warming, warmed: this.warmed },
-      voice: voice ? { audio: voice.audio, text: voice.text, preset: voice.preset } : null,
-      voices: (this.cfg.voices ?? []).map((v) => ({ id: v.id, name: v.name, audio: v.audio, text: v.text, weights: v.weights, selected: v.id === this.cfg.voice.preset })),
+      voice: voice ? { audio: voice.audio, text: voice.text, preset: voice.preset, emotion: voice.emotion ?? '' } : null,
+      voices: (this.cfg.voices ?? []).map((v) => ({ id: v.id, name: v.name, audio: v.audio, text: v.text, weights: v.weights, selected: v.id === this.cfg.voice.preset, emotionCount: emotionsOf(this.cfg.emotions ?? [], v.id).length })),
+      emotionAuto: this.cfg.emotionAuto === true,
+      emotions: this.emotionRefs(this.currentVoiceId()),
+      emotionBudget: { used: (this.currentVoiceId() ? 1 : 0) + this.emotionRefs(this.currentVoiceId()).length, limit: MAX_EMOTIONS_PER_VOICE },
       queue: this.queue.length + (this.current ? 1 : 0),
       playing: this.player.playing,
       lastError: this.lastError,
@@ -2805,9 +3174,15 @@ export interface PanelState {
   /** 自备训练权重；`problem` 非空表示填了但用不上。 */
   trained: TrainedResult;
   server: ServerState & { warming: boolean; warmed: boolean };
-  voice: { audio: string; text: string; preset: string | null } | null;
+  voice: { audio: string; text: string; preset: string | null; emotion: string } | null;
   /** 用户添加的自定义音色。 */
-  voices: Array<{ id: string; name: string; audio: string; text: string; weights: CustomVoice['weights']; selected: boolean }>;
+  voices: Array<{ id: string; name: string; audio: string; text: string; weights: CustomVoice['weights']; selected: boolean; emotionCount: number }>;
+  /** 模型自主判断情绪：开启后手动选择失效，`sovits_speak` 多一个 `emotion` 参数。 */
+  emotionAuto: boolean;
+  /** 当前音色可用的情绪（预设只读 / 自定义可编辑）。 */
+  emotions: EmotionView[];
+  /** 当前音色占用的参考预算：基础 1 条 + 情绪；超过 limit 时面板提示 gsv 缓存风险。 */
+  emotionBudget: { used: number; limit: number };
   queue: number;
   playing: boolean;
   lastError: string | null;

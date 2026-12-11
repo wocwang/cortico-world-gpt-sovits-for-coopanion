@@ -51,3 +51,19 @@ export function presetRefId(id: VoicePreset, textLang: SpeechLang): string {
 }
 
 export const isPreset = (v: string): v is VoicePreset => (VOICE_PRESETS as readonly string[]).includes(v);
+
+/**
+ * 预设音色的情绪：随包静态表，用户不能增删改（只能查看、试听、选用）。
+ * 本版为空表；将来要在 `assets/voices/<file>.wav` 放参考音频、同名 `.txt` 放台本。
+ */
+export interface PresetEmotion {
+  /** 稳定 id（如 `xll.happy`），随包升级只增不改。 */
+  id: string;
+  name: string;
+  /** `assets/voices` 下的基准名（不含扩展名）。 */
+  file: string;
+}
+
+export const PRESET_EMOTIONS: Partial<Record<VoicePreset, readonly PresetEmotion[]>> = {};
+
+export const presetEmotions = (id: VoicePreset): readonly PresetEmotion[] => PRESET_EMOTIONS[id] ?? [];

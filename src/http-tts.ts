@@ -36,6 +36,8 @@ export interface TtsJob {
   voice?: string;
   /** VoxCPM 形状里的 `voice_desc`：只在能匹配已知音色时采用，认不出不算调用方点名。 */
   voiceHint?: string;
+  /** 显式情绪（id 或名字）：只在点名的音色属于它时才用；qq-final 用它固定一个情绪。 */
+  emotion?: string;
   speed?: number;
   seed?: number;
 }
@@ -125,7 +127,7 @@ export function startHttpTts(opts: { port: number; token?: string; deps: HttpTts
     return url.searchParams.get('token') === token;
   };
 
-  const synthesize = async (res: ServerResponse, path: string, body: Record<string, unknown>): Promise<void> => {
+  const synthesize = async (res: ServerResponse, path: string, body: Record<string, unknown>, url: URL): Promise<void> => {
     const said = text(body.input) ?? text(body.text); // OpenAI 用 input，VoxCPM 用 text
     if (!said) { json(res, 400, { error: 'missing text' }); return; }
     // 点歌：正文以 `【唱】` 开头时交给唱歌插件。唱歌不依赖本插件的 TTS 是否已加载，
@@ -157,6 +159,8 @@ export function startHttpTts(opts: { port: number; token?: string; deps: HttpTts
       text: spoken,
       voice: text(body.voice),
       ...(hint ? { voiceHint: hint } : {}),
+      // 兼容两种形状：JSON body（qq-final 的「TTS 额外参数」）与 query。
+      emotion: text(body.emotion) ?? text(url.searchParams.get('emotion')),
       speed: num(body.speed) ?? num(body.speed_factor),
       seed: num(body.seed),
     };
@@ -207,7 +211,7 @@ export function startHttpTts(opts: { port: number; token?: string; deps: HttpTts
     const synthesizing = url.pathname === '/tts' || /\/audio\/speech\/?$/.test(url.pathname);
     if (req.method === 'POST' && synthesizing) {
       void readJson(req)
-        .then((body) => synthesize(res, url.pathname, body))
+        .then((body) => synthesize(res, url.pathname, body, url))
         .catch((err: unknown) => { json(res, 400, { error: err instanceof Error ? err.message : String(err) }); });
       return;
     }

@@ -10,6 +10,8 @@
 
 {{sovits.share}}
 
+{{sovits.emotions}}
+
 {{sovits.qqbot}}
 
 {{sovits.channel}}

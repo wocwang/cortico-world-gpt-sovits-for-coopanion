@@ -1,6 +1,6 @@
 import type { ConfigGroup } from 'cortico/core/types.ts';
 import { pick, type Language } from 'cortico/core/language.ts';
-import type { CustomVoice } from './custom-voice.ts';
+import type { CustomVoice, VoiceEmotion } from './custom-voice.ts';
 import type { VoiceModelSetting } from './catalog.ts';
 import { listedCloudProviders } from './cloud-providers.ts';
 import type { AudioBackend } from './player.ts';
@@ -50,9 +50,19 @@ export interface GptSovitsConfigSection {
    * 音色：`preset` 是预设 id / 自定义音色 id / 「＋新建」哨兵；
    * `name`、`audio`、`text` 是当前音色的参数——选自定义音色时镜像显示，改了直接保存回音色。
    */
-  voice: { preset: string; name: string; audio: string; text: string };
+  voice: { preset: string; name: string; audio: string; text: string; emotion: string };
   /** 用户添加的自定义音色：名称 + 参考音频 + 台本（必填），权重可选（成对）。 */
   voices: CustomVoice[];
+  /**
+   * 自定义音色的情绪参考：同一音色下换一套参考音频 + 台本。
+   * 预设音色的情绪不在这里（随包静态表，见 voices.ts）。
+   */
+  emotions: VoiceEmotion[];
+  /**
+   * 模型自主判断情绪：开启后 `sovits_speak` 多一个 `emotion` 参数，由模型按句选；
+   * 手动选择（`voice.emotion`）被忽略但不清空，关掉开关即恢复。
+   */
+  emotionAuto: boolean;
   /**
    * 自备训练权重：自己用 GPT-SoVITS 训出来的 s1(`.ckpt`)与 s2(`.pth`)。
    * 两个都填才生效；留空用内置底模。底模仍要装着——v5turbo 的 s2 训练产物是 LoRA 增量，加载时要先读底模。
@@ -229,8 +239,10 @@ export const GPT_SOVITS_DEFAULTS: GptSovitsConfigSection = {
   serverUrl: '',
   autoStart: true,
   idleMinutes: 0,
-  voice: { preset: DEFAULT_PRESET, name: '', audio: '', text: '' },
+  voice: { preset: DEFAULT_PRESET, name: '', audio: '', text: '', emotion: '' },
   voices: [],
+  emotions: [],
+  emotionAuto: false,
   weights: { gpt: '', sovits: '' },
   speed: 1,
   textLang: 'zh',
