@@ -2292,6 +2292,7 @@ export class GptSovitsWorld implements World {
         voices: next,
         ...(selected ? { voice: { preset: id, audio: updated.audio, text: updated.text } } : {}),
       });
+      this.pruneOwnWeightCopies(target.weights);
       this.log.info('已更新自定义音色', { id, name: updated.name, newAudio: !!bytes.length, withWeights: !!weights.gpt });
       // 正在用的音色：保存即按新权重的版本对齐推理模型；否则只提示版本差距，不动全局设置。
       const align = selected ? this.alignModel(updated.weights) : null;
@@ -2314,6 +2315,7 @@ export class GptSovitsWorld implements World {
     });
     for (const e of owned) rmSync(e.audio, { force: true });
     if (target.audio) rmSync(target.audio, { force: true });
+    this.pruneOwnWeightCopies(target.weights);
   }
 
   /**
@@ -2321,12 +2323,16 @@ export class GptSovitsWorld implements World {
    * begin → 多次 chunk → end，end 返回可直接填进权重框的绝对路径。
    */
   private weightUploadBegin(name: string): { id: string } {
-    const ext = extname(name).toLowerCase();
+    const raw = basename(name);
+    const ext = extname(raw).toLowerCase();
     if (ext !== '.ckpt' && ext !== '.pth') throw new Error('只支持 .ckpt / .pth 权重文件。');
+    const stem = basename(raw, extname(raw)).replace(/[^\w.\-()（）一-鿿 ]+/g, '_').replace(/\s+/g, ' ').trim() || 'weight';
     const dir = join(this.opts.dataDir, 'weights');
     mkdirSync(dir, { recursive: true });
+    // 尽量保留原文件名；同名文件已在（可能被别的音色引用）时加 -2、-3 后缀，避免覆盖。
+    let file = join(dir, `${stem}${ext}`);
+    for (let n = 2; existsSync(file); n++) file = join(dir, `${stem}-${n}${ext}`);
     const id = `wu-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    const file = join(dir, `${id}${ext}`);
     writeFileSync(file, Buffer.alloc(0));
     this.weightUploads.set(id, { file, bytes: 0 });
     return { id };
@@ -2356,6 +2362,25 @@ export class GptSovitsWorld implements World {
     if (!upload) return;
     this.weightUploads.delete(id);
     rmSync(upload.file, { force: true });
+  }
+
+  /**
+   * 清掉某个音色不再使用的自备权重副本：只删 `<数据目录>/weights` 下的文件，
+   * 且全局权重或其它音色还在引用的一律保留。
+   */
+  private pruneOwnWeightCopies(weights: { gpt: string; sovits: string }): void {
+    const dir = join(this.opts.dataDir, 'weights').toLowerCase();
+    const referenced = new Set<string>();
+    for (const path of [this.cfg.weights.gpt, this.cfg.weights.sovits]) if (path) referenced.add(path);
+    for (const voice of this.cfg.voices ?? []) {
+      if (voice.weights.gpt) referenced.add(voice.weights.gpt);
+      if (voice.weights.sovits) referenced.add(voice.weights.sovits);
+    }
+    for (const path of [weights.gpt, weights.sovits]) {
+      if (!path || referenced.has(path)) continue;
+      if (dirname(path).toLowerCase() !== dir) continue;
+      rmSync(path, { force: true });
+    }
   }
 
   /** 情绪：只允许自定义音色编辑；预设音色走随包静态表（本版为空）。 */
