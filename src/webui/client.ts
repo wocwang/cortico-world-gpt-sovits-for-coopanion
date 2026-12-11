@@ -857,52 +857,24 @@ const voicesPanel: WebUiPanel = {
     fAudio.accept = '.wav,audio/wav';
     const fText = ui.textarea({});
     fText.rows = 2;
-    // 自备权重：整块可点的文件框（点一下走宿主原生文件对话框），也接拖拽。
-    // 拖拽兼容三种来源：File.path（旧 Electron）、Explorer 的 text/uri-list、以及 text/plain 里的 Windows 路径。
-    const pathFromDrop = (data: DataTransfer | null): string => {
-      if (!data) return '';
-      const file = data.files?.[0] as (File & { path?: string }) | undefined;
-      if (file?.path) return file.path;
-      const text = (data.getData('text/uri-list') || data.getData('text/plain') || '').trim();
-      const first = text.split(/\r?\n/).find((line) => line && !line.startsWith('#')) ?? '';
-      if (!first) return '';
-      try {
-        if (first.startsWith('file://')) {
-          let path = decodeURIComponent(new URL(first).pathname);
-          if (/^\/[A-Za-z]:/.test(path)) path = path.slice(1);
-          return path.replace(/\//g, '\\');
-        }
-      } catch { /* 不是 URL，按下面的纯路径试 */ }
-      return /^[A-Za-z]:[\\/]/.test(first) ? first : '';
-    };
+    // 自备权重：可编辑路径框 + 原生「选择文件」。保留输入框是故意的：
+    // 从资源管理器拖文件进文本框时，Chromium/Electron 会把路径按文本插进来（旧版就是这样），
+    // 换成纯按钮后拿不到路径，拖拽就失效了。
     const weightPicker = (placeholder: string, extension: string) => {
-      let chosen = '';
-      const box = ui.button(placeholder, { size: 'sm' });
-      box.style.width = '100%';
-      box.style.textAlign = 'left';
-      const render = (): void => {
-        box.textContent = chosen ? baseName(chosen) : placeholder;
-        box.title = chosen || t.weightDragHint;
-      };
-      render();
-      box.addEventListener('click', () => {
-        void ctx.pickPath({ kind: 'file', extensions: [extension], currentPath: chosen }).then((p) => {
-          if (!p) return;
-          chosen = p;
-          render();
-        });
+      const input = ui.input({ placeholder });
+      input.title = t.weightDragHint;
+      const pick = ui.button(t.chooseFile, {
+        size: 'sm',
+        onClick: () => {
+          void ctx.pickPath({ kind: 'file', extensions: [extension], currentPath: input.value }).then((p) => {
+            if (p) input.value = p;
+          });
+        },
       });
-      box.addEventListener('dragover', (event) => { event.preventDefault(); });
-      box.addEventListener('drop', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        const path = pathFromDrop(event.dataTransfer);
-        if (!path) { ui.toast(t.weightDropUnsupported, 'bad'); return; }
-        if (!path.toLowerCase().endsWith(extension)) { ui.toast(t.weightWrongType(extension), 'bad'); return; }
-        chosen = path;
-        render();
-      });
-      return { el: box, get: () => chosen, set: (path: string) => { chosen = path; render(); } };
+      const row = ui.h('div', 'gsv-acts');
+      input.style.flex = '1';
+      row.append(input, pick);
+      return { el: row, get: () => input.value, set: (path: string) => { input.value = path; } };
     };
     const gptField = weightPicker(`${t.chooseFile} · .ckpt`, '.ckpt');
     const sovitsField = weightPicker(`${t.chooseFile} · .pth`, '.pth');
@@ -988,7 +960,8 @@ const voicesPanel: WebUiPanel = {
     const emotionAuto = ui.checkbox(t.emotionAuto, { onChange: (checked) => void call('setEmotionAuto', [checked]) });
     const emotionAutoNote = ui.h('div', 'gsv-detail');
     emotionCard.body.append(emotionNote, emotionList, emotionAddBtn, emotionForm, emotionAuto.el, emotionAutoNote);
-    localCard.body.append(emotionCard.el);
+    // 仍放在「本地音色」卡里，但用一条分隔线和「添加音色」拉开距离。
+    localCard.body.append(ui.h('div', 'gsv-voice-sep'), emotionCard.el);
 
     /** 选文件后台本默认取文件名（只在台本为空时），用户再改成音频里真实说的话。 */
     const prefillFromFilename = (input: HTMLInputElement, target: HTMLTextAreaElement): void => {
@@ -1098,6 +1071,7 @@ const voicesPanel: WebUiPanel = {
     }
 
     function renderEmotions(s: PanelState): void {
+      emotionCard.el.hidden = s.engine !== 'local';
       const currentId = s.voice?.preset ?? s.voices.find((v) => v.selected)?.id ?? '';
       // 表单开着时切了音色：关掉，免得把 A 音色的情绪存到 B 上。
       if (!emotionForm.hidden && emotionVoiceId !== currentId) closeEmotionForm();

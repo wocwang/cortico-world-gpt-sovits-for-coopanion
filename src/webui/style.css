@@ -23,6 +23,8 @@
 .gsv-cfg { margin: .7em 0; }
 .gsv-cfg .field, .gsv-cfg select, .gsv-cfg textarea { width: 100%; }
 .gsv-cfg .gsv-detail { margin-top: .2em; }
+/* 「本地音色」卡里，自定义音色与情绪区之间的分隔：留出距离，避免和「添加音色」挤在一起。 */
+.gsv-voice-sep { margin: 1.4em 0 .2em; border-top: 1px solid var(--border, var(--line, rgba(127, 127, 127, .25))); }
 /* 接入方式三选一里的当前项，以及在候选权重/参考音频里点中的行。 */
 .gsv-setup-pick .btn[data-on="1"] { outline: 2px solid var(--accent, #4a90d9); outline-offset: -2px; }
 .gsv-picked { background: var(--bg-2, rgba(127, 127, 127, .1)); border-radius: .3em; }
