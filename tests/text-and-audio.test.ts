@@ -56,6 +56,11 @@ describe('speechText', () => {
     expect(speechText('【开心, 挥手】今天也辛苦啦!<眨眼>要不要歇一会儿?')).toBe('今天也辛苦啦!要不要歇一会儿?');
   });
 
+  it('没有闭合的【不吞掉后半句', () => {
+    expect(speechText('今天也辛苦啦，要不要【小声说')).toBe('今天也辛苦啦，要不要【小声说');
+    expect(speechText('晚安【')).toBe('晚安【');
+  });
+
   it('reads angle brackets the pet would print as text', () => {
     const long = `<${'字'.repeat(INLINE_TAG_MAX + 1)}>`;
     expect(speechText(`a ${long} b`)).toBe(`a ${long} b`);

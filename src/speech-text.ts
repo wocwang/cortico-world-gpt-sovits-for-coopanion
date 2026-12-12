@@ -34,7 +34,8 @@ export function speechText(script: string): string {
     const ch = text[i]!;
     if (ch === '【') {
       const end = text.indexOf('】', i + 1);
-      if (end < 0) break;
+      // 没有闭合的【不是动作标记：以前这里直接 break，把后半句整段吞掉（听起来就是「只念了前半句」）。
+      if (end < 0) { out += ch; i++; continue; }
       out += ' ';
       i = end + 1;
       continue;

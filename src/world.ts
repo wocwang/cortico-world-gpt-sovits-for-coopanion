@@ -2632,7 +2632,17 @@ export class GptSovitsWorld implements World {
   private qqGuide(): unknown {
     const zh = this.uiLanguage === 'zh' || this.uiLanguage === 'zh-Hant';
     const port = this.cfg.httpPort || 9880;
-    const voice = this.cfg.voice.preset || DEFAULT_PRESET;
+    const presetId = this.cfg.voice.preset || DEFAULT_PRESET;
+    // 自定义音色优先用面板里填的名字（接口按 id 或名字都能认）；重名时退回 id，免得指向别的音色。
+    const custom = selectedCustomVoice(this.cfg.voices ?? [], presetId);
+    const customName = (custom?.name ?? '').trim();
+    const uniqueName = customName && (this.cfg.voices ?? []).filter((v) => v.name.trim().toLowerCase() === customName.toLowerCase()).length === 1;
+    const voice = (uniqueName ? customName : '') || presetId;
+    // 旧 QQ 插件（qq-final）的参数是静态的，只能固定一种情绪：把面板里手动选的情绪
+    // 拼成它的「TTS 额外参数」。自动判断模式下手动值不生效，这里就留空。
+    const manual = (this.cfg.voice.emotion ?? '').trim();
+    const voiceId = this.currentVoiceId();
+    const emotionName = manual && voiceId ? this.emotionFor(voiceId, manual)?.name ?? '' : '';
     const path = join(this.opts.botDir, 'config.json');
     let qq: any = null;
     try { qq = JSON.parse(readFileSync(path, 'utf8'))?.worlds?.qqbot ?? null; } catch { /* 没装或读不到就按未安装处理 */ }
@@ -2649,6 +2659,8 @@ export class GptSovitsWorld implements World {
       httpApi: !!this.cfg.httpApi,
       port,
       voice,
+      emotion: emotionName,
+      emotionExtra: emotionName ? JSON.stringify({ emotion: emotionName }) : '',
       tokenSet: !!this.cfg.httpToken,
       path,
       values,

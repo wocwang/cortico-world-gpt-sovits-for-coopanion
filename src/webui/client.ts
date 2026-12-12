@@ -1148,6 +1148,17 @@ const voicesPanel: WebUiPanel = {
           );
         }
       }
+      if (custom && !s.emotionAuto && s.emotions.length) {
+        // 手动选过情绪后要能选回「不带情绪」的基础参考；以前只能在删除情绪时被动回到默认。
+        const line = ui.h('div', 'gsv-row');
+        const pill = ui.h('span', 'gsv-pill');
+        const acts = ui.h('span', 'gsv-acts');
+        const selected = !s.voice?.emotion;
+        line.append(ui.h('span', 'gsv-name', t.emotionBase), pill, ui.h('span', 'gsv-detail', t.emotionBaseHint), acts);
+        emotionList.append(line);
+        setPill(pill, selected ? t.emotionUsing : '', selected ? 'on' : 'off');
+        if (!selected) acts.append(ui.button(t.emotionUse, { size: 'sm', onClick: () => void call('useEmotion', ['']) }));
+      }
       if (preset && !s.emotions.length) emotionList.append(ui.h('div', 'gsv-detail', t.emotionsPresetNone));
       emotionAuto.setChecked(s.emotionAuto);
       emotionAuto.input.disabled = !s.emotions.length;
@@ -1718,6 +1729,8 @@ type QqGuide = {
   httpApi: boolean;
   port: number;
   voice: string;
+  emotion: string;
+  emotionExtra: string;
   tokenSet: boolean;
   path: string;
   values: Array<{ label: string; value: string }>;
@@ -1737,11 +1750,13 @@ async function mountQqGuide(ctx: WebUiPanelContext, host: HTMLElement, onChanged
     ui.h('div', 'gsv-detail', `3. ${t.qqStep3}`),
   );
   const code = ui.h('pre', 'gsv-output');
+  const extra = ui.h('div', 'gsv-detail');
   const acts = ui.actions();
   const msg = ui.msgline();
   let guide: QqGuide | null = null;
   const codeText = () => (guide ? guide.values.map((v) => `${v.label} = ${v.value}`).join('\n') : '');
   const copyAll = ui.copyButton(() => codeText(), { label: t.qqCopyAll, size: 'sm' });
+  const copyExtra = ui.copyButton(() => guide?.emotionExtra ?? '', { label: t.qqCopyExtra, size: 'sm' });
   const write = ui.button(t.qqWrite, {
     variant: 'primary',
     size: 'sm',
@@ -1763,8 +1778,8 @@ async function mountQqGuide(ctx: WebUiPanelContext, host: HTMLElement, onChanged
       })();
     },
   });
-  acts.append(copyAll, write);
-  sec.append(status, steps, code, acts, msg);
+  acts.append(write, copyAll, copyExtra);
+  sec.append(status, steps, code, extra, acts, msg);
   host.append(sec);
 
   const load = async () => {
@@ -1777,6 +1792,8 @@ async function mountQqGuide(ctx: WebUiPanelContext, host: HTMLElement, onChanged
         guide.current ? `${t.qqCurrent}：${guide.current.provider || '—'} · ${guide.current.voiceBaseUrl || '—'} · ${guide.current.voiceVoice || '—'}` : '',
       ].filter(Boolean).join(' · ');
       code.textContent = guide.values.map((v) => `${v.label}：${v.value}`).join('\n');
+      extra.textContent = guide.emotionExtra ? `${t.qqEmotionExtra}${guide.emotionExtra}` : t.qqEmotionHint;
+      copyExtra.disabled = !guide.emotionExtra;
       write.disabled = !guide.installed;
     } catch (err) {
       status.textContent = errText(err);
