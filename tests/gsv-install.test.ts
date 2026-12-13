@@ -28,7 +28,15 @@ describe('gsv.cpp 一键包安装任务', () => {
     const job = new GsvJob(() => root);
     const dir = job.dir();
     write(join(dir, 'runtime', 'gsv', exe));
-    write(join(dir, 'runtime', 'models', 'gsv-ar-q8.gguf'));
+    for (const name of [
+      'gsv-ar-q8.gguf',
+      'gsv-cond-f16.gguf',
+      'gsv-dit-f16all.gguf',
+      'gsv-hubert-f16.gguf',
+      'gsv-refcode.gguf',
+      'gsv-vocoder-f32.gguf',
+      'gsv-bert-f16.gguf',
+    ]) write(join(dir, 'runtime', 'models', name));
     write(join(dir, 'runtime', 'python', python));
     write(join(dir, 'runtime', 'frontend', 'text_sidecar.py'));
     expect(job.status().phase).toBe('ready');

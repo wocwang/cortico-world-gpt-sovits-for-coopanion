@@ -53,6 +53,35 @@ const hasGguf = (dir: string): boolean => {
 const exeName = (): string => (process.platform === 'win32' ? 'gsv_server.exe' : 'gsv_server');
 const pyName = (): string => (process.platform === 'win32' ? 'python.exe' : 'python3');
 
+/**
+ * 一键包 V5 推理必须带的模型角色。只按前缀匹配，不锁死量化档位：
+ * 自定义构建常见 `gsv-ar-f16.gguf` 这类文件名，但缺任何一个角色都起不来。
+ */
+const REQUIRED_MODEL_ROLES: ReadonlyArray<{ label: string; re: RegExp }> = [
+  { label: 'gsv-ar-*.gguf', re: /^gsv-ar-.*\.gguf$/i },
+  { label: 'gsv-cond-*.gguf', re: /^gsv-(?:v5dev-)?cond-.*\.gguf$/i },
+  { label: 'gsv-dit-*.gguf', re: /^gsv-(?:v5dev-)?dit-.*\.gguf$/i },
+  { label: 'gsv-hubert-*.gguf', re: /^gsv-hubert-.*\.gguf$/i },
+  { label: 'gsv-refcode*.gguf', re: /^gsv-(?:v5dev-)?refcode.*\.gguf$/i },
+  { label: 'gsv-vocoder-*.gguf', re: /^gsv-vocoder-.*\.gguf$/i },
+  { label: 'gsv-bert-*.gguf', re: /^gsv-bert-.*\.gguf$/i },
+];
+
+/** 返回 models 目录里缺失的模型角色；目录读不了时按全缺处理。 */
+export function missingGsvModels(modelsDir: string): string[] {
+  let files: string[] = [];
+  try {
+    files = readdirSync(modelsDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => entry.name);
+  } catch {
+    return REQUIRED_MODEL_ROLES.map((role) => role.label);
+  }
+  return REQUIRED_MODEL_ROLES
+    .filter((role) => !files.some((name) => role.re.test(name)))
+    .map((role) => role.label);
+}
+
 /** 去重后按顺序探测；只看一层子目录，避免在超大目录上递归。 */
 function probeDirs(root: string): string[] {
   const dirs = [
@@ -88,7 +117,15 @@ export function inspectGsvDir(input: string): GsvReport {
     root,
     ...searched.map((dir) => join(dir, 'models')),
   ];
-  const models = modelCandidates.find((dir) => isDir(dir) && hasGguf(dir)) ?? null;
+  // 多个候选目录时优先选模型齐全的那个；全都不齐就取第一个，把缺的文件列出来。
+  const modelDirs = modelCandidates.filter((dir) => isDir(dir) && hasGguf(dir));
+  let models: string | null = null;
+  let missingModels: string[] = [];
+  for (const dir of modelDirs) {
+    const lack = missingGsvModels(dir);
+    if (!lack.length) { models = dir; missingModels = []; break; }
+    if (!models) { models = dir; missingModels = lack; }
+  }
   const pythonCandidates = [
     ...searched.flatMap((dir) => [join(dir, 'python', pyName()), join(dir, 'runtime', 'python', pyName()), join(dir, pyName())]),
     join(root, 'python', pyName()),
@@ -121,6 +158,7 @@ export function inspectGsvDir(input: string): GsvReport {
   const missing: string[] = [];
   if (!exe) missing.push('gsv_server');
   if (!models) missing.push('models（*.gguf）');
+  else if (missingModels.length) missing.push(`模型 ${missingModels.join('、')}`);
   if (!python) missing.push('Python');
   if (!sidecar) missing.push('文本前端 tools/text_sidecar.py');
   return {
@@ -185,11 +223,13 @@ export async function ensureJtalkDict(root: string): Promise<boolean> {
 
 /** 常见启动错误翻成人话；面板拿去做 detail 的补充。 */
 export function gsvFailureHint(text: string): string | null {
-  if (/vkCreateInstance|Vulkan|no suitable device|physical device|vulkan.*fail/i.test(text)) {
-    return '没有可用的 Vulkan 设备：请更新显卡驱动，或把设备改成 CPU（很慢）';
-  }
-  if (/failed to load model|\.gguf|model.*not found|no such file.*model/i.test(text)) {
+  // 模型缺失必须排在 Vulkan 前面：启动日志通常会先打「ggml_vulkan: found 1 Vulkan devices」，
+  // 再报 failed to open GGUF；原来先匹配裸 Vulkan，会把真正的缺模型误报成没有 Vulkan 设备。
+  if (/failed to open .*gguf|failed to load model|model.*not found|no such file.*(?:model|\.gguf)|\.gguf.*no such file/i.test(text)) {
     return '模型文件缺失或损坏：请补齐 gsv.cpp 目录里的 models（*.gguf）';
+  }
+  if (/vkCreateInstance|vkEnumeratePhysicalDevices|VK_ERROR|no suitable (?:vulkan )?device|no vulkan device|vulkan.*(?:fail|error)/i.test(text)) {
+    return '没有可用的 Vulkan 设备：请更新显卡驱动，或把设备改成 CPU（很慢）';
   }
   if (/sidecar|text frontend|9882|ECONNREFUSED/i.test(text)) {
     return '文本前端没起来：请确认 gsv.cpp 目录带 Python 与 tools/text_sidecar.py，或先手动启动它';

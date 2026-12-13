@@ -17,9 +17,21 @@ function file(path: string): void {
 }
 
 /** 一键包目录：gsv_server + models/*.gguf + Python + 文本前端。 */
+function modelsAt(modelsDir: string): void {
+  for (const name of [
+    'gsv-ar-q8.gguf',
+    'gsv-cond-f16.gguf',
+    'gsv-dit-f16all.gguf',
+    'gsv-hubert-f16.gguf',
+    'gsv-refcode.gguf',
+    'gsv-vocoder-f32.gguf',
+    'gsv-bert-f16.gguf',
+  ]) file(join(modelsDir, name));
+}
+
 function packageAt(root: string): void {
   file(join(root, 'bin', exe));
-  file(join(root, 'models', 'gsv-ar-q8.gguf'));
+  modelsAt(join(root, 'models'));
   file(join(root, 'python', python));
   file(join(root, 'tools', 'text_sidecar.py'));
 }
@@ -50,10 +62,23 @@ describe('gsv.cpp 目录探测', () => {
   it('gsv_server 在 runtime/gsv、模型在 runtime/models 的布局也能认', () => {
     const root = join(dir, 'nested');
     file(join(root, 'runtime', 'gsv', exe));
-    file(join(root, 'runtime', 'models', 'gsv-ar-f16.gguf'));
+    modelsAt(join(root, 'runtime', 'models'));
     file(join(root, 'runtime', 'python', python));
     file(join(root, 'runtime', 'frontend', 'tools', 'text_sidecar.py'));
     expect(inspectGsvDir(root).ok).toBe(true);
+  });
+
+  it('模型不全时列出缺的角色，不把半包当可用', () => {
+    const root = join(dir, 'partial-models');
+    file(join(root, 'bin', exe));
+    file(join(root, 'models', 'gsv-ar-q8.gguf'));
+    file(join(root, 'python', python));
+    file(join(root, 'tools', 'text_sidecar.py'));
+    const report = inspectGsvDir(root);
+    expect(report.ok).toBe(false);
+    expect(report.problem).toContain('gsv-cond-*.gguf');
+    expect(report.problem).toContain('gsv-hubert-*.gguf');
+    expect(report.problem).toContain('gsv-refcode*.gguf');
   });
 
   it('缺 models 时给出具体原因，且不执行任何东西', () => {
@@ -128,6 +153,8 @@ describe('gsv.cpp 启动错误与参数探测', () => {
   it('把常见错误翻成人话', () => {
     expect(gsvFailureHint('vkCreateInstance failed')).toContain('Vulkan');
     expect(gsvFailureHint('failed to load model gsv-ar.gguf')).toContain('模型');
+    expect(gsvFailureHint('ggml_vulkan: found 1 Vulkan devices\nfailed to open GGUF file gsv-cond-f16.gguf (No such file)')).toContain('模型');
+    expect(gsvFailureHint('ggml_vulkan: found 1 Vulkan devices')).toBeNull();
     expect(gsvFailureHint('ECONNREFUSED 127.0.0.1:9882')).toContain('文本前端');
     expect(gsvFailureHint('EADDRINUSE')).toContain('端口');
     expect(gsvFailureHint('something else')).toBeNull();
