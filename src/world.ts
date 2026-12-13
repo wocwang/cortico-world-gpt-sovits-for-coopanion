@@ -39,7 +39,7 @@ import { Player, applyGain, effectivePlaybackLead, listOutputDevices, playbackLe
 import { RecommendationState, priorRecommendation, type RecommendChoice } from './recommend.ts';
 import { RtfWindow, RTF_MIN_LINES, shouldRecordRtf } from './rtf-stats.ts';
 import { RvcLink, type RvcProbe } from './rvc-link.ts';
-import { SovitsServer, type ServerState } from './server.ts';
+import { SovitsServer, miopenFallbackMode, savedMiopenMode, type MiopenFindMode, type ServerState } from './server.ts';
 import { customVoiceOptions, registerCustomVoiceOptions } from './voice-options.ts';
 import { promptLanguageOf, spokenReceipt, speechText, synthLangFor, ttsNoKaomoji, ttsPlain, ttsSafe } from './speech-text.ts';
 import { isConnectionDrop, parseWavHeader, streamingModeFor, synthesize, switchWeights, type PcmChunk, type SpeechLang, type SynthRequest } from './synth.ts';
@@ -60,6 +60,8 @@ const ENV_PROMPT_FILES = {
 const PRESET_PATH = /[\\/]assets[\\/]voices[\\/][^\\/]+\.wav$/i;
 /** 随包预设参考音频目录；gsv.cpp 启动时要作为 `--allow-path` 放行。 */
 const PRESET_VOICE_DIR = fileURLToPath(new URL('../assets/voices', import.meta.url));
+/** ROCm 档 FAST 失败后切 HYBRID 的记忆文件；按 gfx 区分，换卡自动失效。 */
+const MIOPEN_MODE_FILE = 'rocm-miopen.json';
 
 /**
  * 预设音色在这个语音语言下的参考文件；没有对应语言的参考（或文件缺失）时回退到预设的默认语言。
@@ -2087,7 +2089,9 @@ export class GptSovitsWorld implements World {
     this.sleeping = false;
     this.warmed = false;
     const trained = this.trained().weights;
-    await this.server.start({
+    const gfx = this.amd.kind === 'supported' ? this.amd.gpu.gfx : null;
+    let miopenMode = this.readMiopenMode();
+    const spec = {
       runtimeDir: b.dir,
       weightsDir: b.kind === 'managed' ? this.weights.dir() : null,
       tier: this.tier(),
@@ -2096,25 +2100,65 @@ export class GptSovitsWorld implements World {
       dataDir: this.opts.dataDir,
       patchRuntime: b.kind === 'managed',
       maxVramGb: this.cfg.maxVramGb ?? VRAM_CAP_DEFAULT_GB,
-      gfx: this.amd.kind === 'supported' ? this.amd.gpu.gfx : null,
-    });
+      gfx,
+      miopenFindMode: miopenMode,
+    };
+    await this.server.start(spec);
     // yaml 里已经是这组权重，启动即加载，不必再调一遍换权重的接口。
     this.appliedVersion = this.version();
     this.appliedWeights = this.weightsSignature();
     this.appliedTarget = trained ?? this.baseTarget();
     this.weightsFailed = '';
-    await this.warmUp();
+    const failure = await this.warmUp();
+    // ROCm 上 FAST 的 immediate fallback 在部分架构（如 gfx1101）会选到坏 solver。
+    // 预热已经报出 MIOpen 内部错误时，自动换 HYBRID 重来一次；成功后按显卡记住。
+    const fallback = failure ? miopenFallbackMode(this.tier(), miopenMode, failure) : null;
+    if (fallback) {
+      this.log.warn('ROCm 预热报 MIOpen 内部错误，改用 HYBRID 重试', { gfx, err: failure });
+      await this.server.stop();
+      miopenMode = fallback;
+      await this.server.start({ ...spec, miopenFindMode: miopenMode });
+      const retry = await this.warmUp();
+      if (retry) {
+        this.log.warn('ROCm HYBRID 预热仍失败', { gfx, err: retry });
+      } else {
+        this.rememberMiopenMode(miopenMode);
+        this.log.info('ROCm MIOpen 搜索模式已切到 HYBRID 并记住', { gfx });
+      }
+    }
     this.armIdle();
   }
 
-  private async warmUp(): Promise<void> {
+  /** 上次这张卡成功用过的 MIOpen 搜索模式；没记录或换了卡都按 fast。 */
+  private readMiopenMode(): MiopenFindMode {
+    const gfx = this.amd.kind === 'supported' ? this.amd.gpu.gfx : null;
+    try {
+      return savedMiopenMode(readFileSync(join(this.opts.dataDir, MIOPEN_MODE_FILE), 'utf8'), gfx);
+    } catch {
+      return 'fast';
+    }
+  }
+
+  /** 记住 HYBRID，下次启动不再先失败一次；写不了只记日志。 */
+  private rememberMiopenMode(mode: MiopenFindMode): void {
+    const gfx = this.amd.kind === 'supported' ? this.amd.gpu.gfx : null;
+    try {
+      mkdirSync(this.opts.dataDir, { recursive: true });
+      writeFileSync(join(this.opts.dataDir, MIOPEN_MODE_FILE), JSON.stringify({ gfx, mode, at: nowIso(this.opts.timezone) }, null, 2));
+    } catch (err) {
+      this.log.warn('记不住 ROCm MIOpen 搜索模式', { err: String(err), mode, gfx });
+    }
+  }
+
+  private async warmUp(): Promise<string | null> {
     // 云端没有本机服务要预热。
-    if (this.engine() === 'cloud') { this.warmed = true; return; }
+    if (this.engine() === 'cloud') { this.warmed = true; return null; }
     const st = this.gsvActive() ? this.gsv.state() : this.server.state();
     const voice = this.baseVoice();
-    if (st.phase !== 'ready' || !st.url) return;
-    if (!voice) { this.warmed = true; return; }
+    if (st.phase !== 'ready' || !st.url) return null;
+    if (!voice) { this.warmed = true; return null; }
     this.warming = true;
+    let failure: string | null = null;
     try {
       const lang = this.cfg.textLang;
       const refs = this.warmRefs(voice);
@@ -2122,8 +2166,10 @@ export class GptSovitsWorld implements World {
         try {
           for await (const _ of this.synthStream(st.url, this.request(WARMUP_TEXT[lang], ref, lang))) { /* 只为加载，丢掉音频 */ }
         } catch (err) {
+          const message = String(err);
+          failure ??= message;
           this.log.warn('GPT-SoVITS 预热失败', {
-            err: String(err), backend: this.localBackend(), ref: i === refs.length - 1 ? 'base' : 'emotion',
+            err: message, backend: this.localBackend(), ref: i === refs.length - 1 ? 'base' : 'emotion',
           });
         }
       }
@@ -2132,6 +2178,7 @@ export class GptSovitsWorld implements World {
       this.warmed = true;
     }
     if (this.url()) this.announce(true);
+    return failure;
   }
 
   /**

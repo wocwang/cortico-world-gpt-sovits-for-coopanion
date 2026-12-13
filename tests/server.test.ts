@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cachedHipIndex, cudaStartHint, infererYaml, PYTHON_ARGS, runtimeEnv, startFailureHint } from '../src/server.ts';
+import { cachedHipIndex, cudaStartHint, infererYaml, miopenFallbackMode, PYTHON_ARGS, runtimeEnv, savedMiopenMode, startFailureHint } from '../src/server.ts';
 
 describe('api_v2 配置', () => {
   it('ROCm 档和显卡档一样写 cuda + fp16', () => {
@@ -33,6 +33,10 @@ describe('ROCm 子进程环境', () => {
     });
   });
 
+  it('需要时把 MIOpen 搜索模式切到 HYBRID', () => {
+    expect(runtimeEnv('rocm', { miopenDir, deviceIndex: null, findMode: 'hybrid' }).MIOPEN_FIND_MODE).toBe('HYBRID');
+  });
+
   it('按架构探到独显时只暴露那一块，没探到就不设可见列表', () => {
     expect(runtimeEnv('rocm', { miopenDir, deviceIndex: 1 }).HIP_VISIBLE_DEVICES).toBe('1');
     expect(runtimeEnv('rocm', { miopenDir, deviceIndex: null })).not.toHaveProperty('HIP_VISIBLE_DEVICES');
@@ -51,6 +55,23 @@ describe('解释器参数', () => {
     expect(PYTHON_ARGS).toContain('-s');
     expect(PYTHON_ARGS).not.toContain('-I');
     expect(PYTHON_ARGS).toContain('-X');
+  });
+});
+
+describe('ROCm MIOpen 自动降级', () => {
+  it('只有 ROCm + FAST + MIOpen 内部错误才降级到 HYBRID', () => {
+    expect(miopenFallbackMode('rocm', 'fast', 'tts failed: miopenStatusInternalError')).toBe('hybrid');
+    expect(miopenFallbackMode('rocm', 'hybrid', 'tts failed: miopenStatusInternalError')).toBeNull();
+    expect(miopenFallbackMode('cuda', 'fast', 'tts failed: miopenStatusInternalError')).toBeNull();
+    expect(miopenFallbackMode('rocm', 'fast', 'ECONNREFUSED')).toBeNull();
+  });
+
+  it('按显卡读回 HYBRID 记忆，换卡或文件坏了回 FAST', () => {
+    const raw = JSON.stringify({ gfx: 'gfx1101', mode: 'hybrid' });
+    expect(savedMiopenMode(raw, 'gfx1101')).toBe('hybrid');
+    expect(savedMiopenMode(raw, 'gfx1201')).toBe('fast');
+    expect(savedMiopenMode('not json', 'gfx1101')).toBe('fast');
+    expect(savedMiopenMode(JSON.stringify({ gfx: 'gfx1101', mode: 'fast' }), 'gfx1101')).toBe('fast');
   });
 });
 

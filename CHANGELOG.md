@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.13.7
+
+- **ROCm 档 MIOpen 自动降级**：FAST 在部分 AMD 架构（gfx1101 的 RX 7800 XT 首次实机反馈）上预热时会报
+  `miopenStatusInternalError`。现在首次预热失败会自动停服、改用 `HYBRID` 重启并重新预热；成功后按显卡
+  记到 `data\gpt-sovits\rocm-miopen.json`，下次启动直接走 HYBRID。两种模式都失败时只记日志、不循环重启；
+  gfx1201 等已验证的卡仍保持 FAST，不受影响。
+- **gsv.cpp 半包不再放行**：目录检查从「有任意 `.gguf`」改为核对 AR / cond / dit / hubert / refcode /
+  vocoder / bert 七类模型，缺哪个就在面板列出来；解压不完整会直接报错，不再等到引擎加载失败才暴露。
+- **gsv.cpp 启动错误不再误报 Vulkan**：模型缺失 / GGUF 打开失败优先于 Vulkan 提示，并去掉裸 `Vulkan`
+  匹配；`ggml_vulkan: found ...` 这类正常日志不会再盖掉真正的错误。
+- `pnpm typecheck`、`pnpm build`、520 个单测通过。
+
 ## 0.13.6
 
 - **修复未闭合的 `【` 吞掉后半句**：`speechText` 以前遇到没有 `】` 的 `【` 直接 `break`，后面的台词整段没进合成器，

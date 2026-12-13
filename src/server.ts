@@ -28,6 +28,9 @@ export interface ServerState {
   startMs: number | null;
 }
 
+/** ROCm 档的 MIOpen 卷积搜索策略：FAST 快，HYBRID 稳（未命中时会完整 benchmark）。 */
+export type MiopenFindMode = 'fast' | 'hybrid';
+
 export interface LaunchSpec {
   runtimeDir: string;
   /** 托管运行时给出权重目录;自备目录为 null。 */
@@ -44,6 +47,8 @@ export interface LaunchSpec {
   maxVramGb?: number;
   /** ROCm 档要用的架构；用来把核显排除在 HIP 可见列表外。 */
   gfx?: AmdGfx | null;
+  /** ROCm 档的 MIOpen 搜索策略；缺省 fast。 */
+  miopenFindMode?: MiopenFindMode;
 }
 
 /** 首次加载要把几个模型读进内存,CPU 档慢的机器上要一两分钟。 */
@@ -132,16 +137,31 @@ export function infererYaml(tier: Tier, version: ModelVersion, trained: TrainedW
  * 子进程环境：ROCm 档要把 MIOpen 的 solver 搜索压到快速启发式，并指定一个确定可写的缓存目录。
  * 原生库直接读进程环境，`python -I` 只隔离 `PYTHON*`，不影响这些变量。
  */
-export function runtimeEnv(tier: Tier, opts: { miopenDir: string; deviceIndex: number | null; nltkDir?: string | null }): NodeJS.ProcessEnv {
+export function runtimeEnv(tier: Tier, opts: { miopenDir: string; deviceIndex: number | null; nltkDir?: string | null; findMode?: MiopenFindMode }): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   // 运行时自带 nltk_data 时不需要；缺了就把补齐目录告诉 NLTK，所有档位都适用。
   if (opts.nltkDir) env.NLTK_DATA = opts.nltkDir;
   if (tier !== 'rocm') return env;
-  env.MIOPEN_FIND_MODE = 'FAST';
+  env.MIOPEN_FIND_MODE = opts.findMode === 'hybrid' ? 'HYBRID' : 'FAST';
   env.MIOPEN_USER_DB_PATH = opts.miopenDir;
   env.MIOPEN_CUSTOM_CACHE_DIR = opts.miopenDir;
   if (opts.deviceIndex !== null) env.HIP_VISIBLE_DEVICES = String(opts.deviceIndex);
   return env;
+}
+
+/** 读「上次这张卡用哪种 MIOpen 搜索模式」的记录；文件坏了或换了显卡都回 fast。 */
+export function savedMiopenMode(raw: string, gfx: string | null): MiopenFindMode {
+  try {
+    const parsed = JSON.parse(raw) as { gfx?: string | null; mode?: string };
+    return parsed.mode === 'hybrid' && (parsed.gfx ?? null) === gfx ? 'hybrid' : 'fast';
+  } catch {
+    return 'fast';
+  }
+}
+
+/** ROCm 预热报 MIOpen 内部错误时，下一次尝试用的搜索策略；其它情况不降级。 */
+export function miopenFallbackMode(tier: Tier, mode: MiopenFindMode, error: string): 'hybrid' | null {
+  return tier === 'rocm' && mode === 'fast' && /miopenStatusInternalError/i.test(error) ? 'hybrid' : null;
 }
 
 /** 只打印设备表，不加载模型；`gcnArchName` 只有 ROCm 版 torch 才有。 */
@@ -328,7 +348,7 @@ export class SovitsServer {
         // 用户不必去改运行时里的 api_v2.py。
         PYTHONPATH: [spec.runtimeDir, process.env.PYTHONPATH].filter(Boolean).join(process.platform === 'win32' ? ';' : ':'),
         ...(spec.maxVramGb && spec.maxVramGb > 0 ? { COOPANION_MAX_VRAM_GB: String(spec.maxVramGb) } : {}),
-        ...runtimeEnv(spec.tier, { miopenDir, deviceIndex, nltkDir }),
+        ...runtimeEnv(spec.tier, { miopenDir, deviceIndex, nltkDir, findMode: spec.miopenFindMode }),
       },
     });
     this.child = child;

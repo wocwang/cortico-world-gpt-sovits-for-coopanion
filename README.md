@@ -105,7 +105,7 @@
 | 显卡（CUDA） | V2 Pro Plus | 1.90 s | 6.19 s | 0.31 |
 | CPU | V2 Pro Plus | 7.74 s | 6.34 s | 1.22 |
 
-**显卡上两套底模速度只差约一成**，V2 Pro Plus 并没有慢多少；CPU 档比显卡慢 4–5 倍。CPU 档选不了 V5 turbo：我们没在 CPU 上实测过它，社区反馈是慢到出不来，代码里直接挡掉。没有 NVIDIA 但有官方支持的 AMD 显卡时走 ROCm 档（同样是 V5 turbo）：RX 9070 XT / 9070 GRE / 9070、AI PRO R9700、RX 9060 XT、RX 7900 XTX / 7900 XT / 7900 GRE、PRO W7900 / W7800、RX 7800 XT / 7700 XT / 7700、PRO W7700（四套架构：gfx1201 / gfx1200 / gfx1100 / gfx1101；板卡厂系列名如「大地之神」不影响识别，按芯片名匹配），要求 Windows 11、Adrenalin 26.2.2 或更新。ROCm 的内核库文件名会超过 Windows 260 字符的路径上限，所以这一档要先自己开启长路径（系统设置里改注册表 `LongPathsEnabled=1`，插件不会替你改），或者把 Coopanion 装在很短的路径下。其余显卡（含 RX 6000 系列、RX 7600 系、Intel）自动走 CPU 档（v2ProPlus），能出声但慢一些。RDNA2 的 `gfx1031`（RX 6700 / 6750 系列等）在 AMD 官方 ROCm Windows 支持表里是 Runtime ❌ / HIP SDK ❌，插件不会硬上；这类 A 卡建议改用「本地 · gsv.cpp 加速（实验）」，它走 Vulkan、不需要 ROCm，内存也比 CPU 档轻得多（见下方 gsv.cpp 章节）。
+**显卡上两套底模速度只差约一成**，V2 Pro Plus 并没有慢多少；CPU 档比显卡慢 4–5 倍。CPU 档选不了 V5 turbo：我们没在 CPU 上实测过它，社区反馈是慢到出不来，代码里直接挡掉。没有 NVIDIA 但有官方支持的 AMD 显卡时走 ROCm 档（同样是 V5 turbo）：RX 9070 XT / 9070 GRE / 9070、AI PRO R9700、RX 9060 XT、RX 7900 XTX / 7900 XT / 7900 GRE、PRO W7900 / W7800、RX 7800 XT / 7700 XT / 7700、PRO W7700（四套架构：gfx1201 / gfx1200 / gfx1100 / gfx1101；板卡厂系列名如「大地之神」不影响识别，按芯片名匹配），要求 Windows 11、Adrenalin 26.2.2 或更新。首次预热如果报 MIOpen 内部错误，插件会自动改用 HYBRID 再试一次，并按显卡记住；正常卡仍用 FAST。ROCm 的内核库文件名会超过 Windows 260 字符的路径上限，所以这一档要先自己开启长路径（系统设置里改注册表 `LongPathsEnabled=1`，插件不会替你改），或者把 Coopanion 装在很短的路径下。其余显卡（含 RX 6000 系列、RX 7600 系、Intel）自动走 CPU 档（v2ProPlus），能出声但慢一些。RDNA2 的 `gfx1031`（RX 6700 / 6750 系列等）在 AMD 官方 ROCm Windows 支持表里是 Runtime ❌ / HIP SDK ❌，插件不会硬上；这类 A 卡建议改用「本地 · gsv.cpp 加速（实验）」，它走 Vulkan、不需要 ROCm，内存也比 CPU 档轻得多（见下方 gsv.cpp 章节）。
 
 **会联网吗？会泄露隐私吗？**
 联网只发生在**下载**运行时与模型的时候；之后所有语音合成都在你电脑上完成，**不上传任何录音与文本**。
