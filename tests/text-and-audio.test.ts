@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { INLINE_TAG_MAX, isCantonese, promptLanguageOf, spokenReceipt, speechText, synthLangFor, ttsNoKaomoji, ttsPlain, ttsSafe } from '../src/speech-text.ts';
-import { isConnectionDrop, parseWavHeader, pcmChunks, STREAMING_MODE, ttsBody } from '../src/synth.ts';
+import { isConnectionDrop, parseSpeechLang, parseWavHeader, pcmChunks, STREAMING_MODE, ttsBody } from '../src/synth.ts';
 
 describe('切句方法', () => {
   it('用 cut2 凑句，不用 cut5（2–4 字碎片会被 api_v2 吞掉，issue #11）', () => {
@@ -174,9 +174,10 @@ describe('promptLanguageOf', () => {
   });
 });
 
-// auto 档不再交给上游逐段猜：「主人，」「五十块」会被 fast_langdetect 判成日语。
+// auto 档：纯中文不再交给上游猜（「主人，」「五十块」会被 fast_langdetect 判成日语）；
+// 只有明确混排才原样透传 auto，由上游逐段识别、一次合成。
 describe('synthLangFor', () => {
-  it('中文行（含年轻人/数字）固定按中文，不再被猜成日语', () => {
+  it('纯中文行固定按中文，不再被猜成日语', () => {
     expect(synthLangFor('主人，五十块。', 'auto')).toBe('zh');
     expect(synthLangFor('好呀，五十块。', 'auto')).toBe('zh');
     expect(synthLangFor('主人，我在呢。', 'auto')).toBe('zh');
@@ -188,11 +189,21 @@ describe('synthLangFor', () => {
     expect(synthLangFor('GPT-SoVITS 讲了三句话。', 'auto')).toBe('zh');
   });
 
-  it('含假名按日语、含韩文按韩语、纯拉丁按英文', () => {
-    expect(synthLangFor('こんにちは、主人。', 'auto')).toBe('ja');
+  it('纯假名按日语、纯韩文按韩语、纯拉丁按英文', () => {
+    expect(synthLangFor('こんにちは', 'auto')).toBe('ja');
     expect(synthLangFor('ティード パラパパパ', 'auto')).toBe('ja');
     expect(synthLangFor('안녕하세요', 'auto')).toBe('ko');
     expect(synthLangFor('Hello there.', 'auto')).toBe('en');
+  });
+
+  it('中日混排（假名 + 汉字）原样透传 auto，交给上游逐段合成', () => {
+    expect(synthLangFor('こんにちは、主人。', 'auto')).toBe('auto');
+    expect(synthLangFor('私は日本語と中文を話します。', 'auto')).toBe('auto');
+  });
+
+  it('韩文与汉字/假名混排也透传 auto', () => {
+    expect(synthLangFor('안녕하세요 主人', 'auto')).toBe('auto');
+    expect(synthLangFor('안녕하세요 こんにちは', 'auto')).toBe('auto');
   });
 
   it('粤语口语行按粤语，显式档位不被 auto 改写', () => {
@@ -210,6 +221,18 @@ describe('synthLangFor', () => {
     expect(synthLangFor('主人，五十块。', 'zh')).toBe('zh');
     expect(synthLangFor('主人，五十块。', 'ja')).toBe('ja');
     expect(synthLangFor('Hello', 'auto')).toBe('en');
+  });
+});
+
+describe('parseSpeechLang', () => {
+  it('识别合法语言并忽略非法值', () => {
+    expect(parseSpeechLang('zh')).toBe('zh');
+    expect(parseSpeechLang(' JA ')).toBe('ja');
+    expect(parseSpeechLang('auto')).toBe('auto');
+    expect(parseSpeechLang('fr')).toBeUndefined();
+    expect(parseSpeechLang('')).toBeUndefined();
+    expect(parseSpeechLang(1)).toBeUndefined();
+    expect(parseSpeechLang(undefined)).toBeUndefined();
   });
 });
 
@@ -360,10 +383,12 @@ describe('upmix', () => {
 });
 
 describe('sovits_speak 声明', () => {
-  it('接受 silent 参数（发给其他渠道时本机不出声），且只有 text 必填', () => {
+  it('接受 silent 参数（发给其他渠道时本机不出声）和单句 lang 参数，且只有 text 必填', () => {
     const speak = SOVITS_TOOL_DECLS.find((t) => t.name === 'sovits_speak')!;
-    const params = speak.parameters as { properties: Record<string, { type: string }>; required: string[]; additionalProperties: boolean };
+    const params = speak.parameters as { properties: Record<string, { type: string; enum?: string[] }>; required: string[]; additionalProperties: boolean };
     expect(params.properties.silent?.type).toBe('boolean');
+    expect(params.properties.lang?.type).toBe('string');
+    expect(params.properties.lang?.enum).toEqual(['zh', 'ja', 'en', 'yue', 'ko', 'auto']);
     expect(params.additionalProperties).toBe(false);
     expect(params.required).toEqual(['text']);
   });

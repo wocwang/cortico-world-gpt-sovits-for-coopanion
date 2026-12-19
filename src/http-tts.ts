@@ -7,7 +7,7 @@
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Logger } from 'cortico/core/types.ts';
-import { parseWavHeader } from './synth.ts';
+import { parseSpeechLang, parseWavHeader, type SpeechLang } from './synth.ts';
 
 /**
  * 合成结果：音频本体，外加可选的计时。调用方（#7 的需求方）想知道「首块就绪用了多久」与
@@ -38,6 +38,8 @@ export interface TtsJob {
   voiceHint?: string;
   /** 显式情绪（id 或名字）：只在点名的音色属于它时才用；qq-final 用它固定一个情绪。 */
   emotion?: string;
+  /** 单句语言覆盖（zh/ja/en/yue/ko/auto）；不传沿用全局语音语言。 */
+  lang?: SpeechLang;
   speed?: number;
   seed?: number;
 }
@@ -155,12 +157,19 @@ export function startHttpTts(opts: { port: number; token?: string; deps: HttpTts
     if (!spoken) { json(res, 400, { error: 'nothing to sing after the 【唱】 mark' }); return; }
     if (!deps.ready()) { json(res, 503, { error: `voice not ready: ${deps.stateText()}` }); return; }
     const hint = text(body.voice_desc);
+    // 单句语言：JSON body 或 query 都认；非法值按没传处理并记一条警告，沿用全局设置。
+    const rawLang = body.lang ?? url.searchParams.get('lang') ?? undefined;
+    const lang = parseSpeechLang(rawLang);
+    if (rawLang !== undefined && rawLang !== null && String(rawLang).trim() !== '' && !lang) {
+      deps.log.warn('HTTP 语音接口的 lang 非法，按未传处理（沿用全局语音语言）', { lang: String(rawLang) });
+    }
     const job: TtsJob = {
       text: spoken,
       voice: text(body.voice),
       ...(hint ? { voiceHint: hint } : {}),
       // 兼容两种形状：JSON body（qq-final 的「TTS 额外参数」）与 query。
       emotion: text(body.emotion) ?? text(url.searchParams.get('emotion')),
+      ...(lang ? { lang } : {}),
       speed: num(body.speed) ?? num(body.speed_factor),
       seed: num(body.seed),
     };

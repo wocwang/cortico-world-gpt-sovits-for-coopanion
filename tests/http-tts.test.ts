@@ -84,6 +84,19 @@ describe('HTTP 语音接口', () => {
     expect(jobs).toEqual([{ text: '你好', voice: 'xll', speed: 1.2, seed: 7 }]);
   });
 
+  it('单句 lang：body 与 query 都认，非法值按未传处理', async () => {
+    const { base, jobs } = await boot();
+    for (const call of [
+      () => fetch(`${base}/audio/speech`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ input: '第一句', lang: 'ja' }) }),
+      () => fetch(`${base}/tts?lang=auto`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: '第二句' }) }),
+      () => fetch(`${base}/tts`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: '第三句', lang: 'fr' }) }),
+    ]) {
+      expect((await call()).status).toBe(200);
+    }
+    expect(jobs.map((j) => j.lang)).toEqual(['ja', 'auto', undefined]);
+    expect(jobs[2]).not.toHaveProperty('lang');
+  });
+
   it('VoxCPM 形状：GET /health 与 POST /tts', async () => {
     const { base, jobs } = await boot();
     const health = await fetch(`${base}/health`);

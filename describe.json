@@ -19,6 +19,18 @@
           "emotion": {
             "type": "string",
             "description": "Optional emotion for this line (a name from the configured list). Only present when the user turned on model-chosen emotions and the current voice has emotions; omit it when unsure."
+          },
+          "lang": {
+            "type": "string",
+            "enum": [
+              "zh",
+              "ja",
+              "en",
+              "yue",
+              "ko",
+              "auto"
+            ],
+            "description": "Optional speech language for this line only: zh, ja, en, yue, ko, or auto (let the runtime detect mixed Chinese/Japanese/Korean lines segment by segment). Omit it to use the configured speech language; explicit values force the whole line, and invalid values are ignored."
           }
         },
         "required": [

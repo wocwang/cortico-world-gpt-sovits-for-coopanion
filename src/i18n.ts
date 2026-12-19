@@ -963,7 +963,7 @@ export const qqbotWords = (language: 'zh' | 'en', on: boolean): string => (on ? 
  */
 const LANGUAGE = {
   zh: {
-    auto: { name: '自动识别', rule: '`sovits_speak` 的 text 与这次 `pet_say` 的 script 逐字相同。' },
+    auto: { name: '自动识别', rule: '`sovits_speak` 的 text 与这次 `pet_say` 的 script 逐字相同；纯中文行按中文读，纯假名行按日语读，中日混排、韩文与汉字/假名混排的句子交给运行时逐段识别。也可以给 `sovits_speak` 传 `lang`（zh/ja/en/yue/ko/auto）临时指定这一句的语言。' },
     zh: { name: '中文', rule: '`sovits_speak` 的 text 与这次 `pet_say` 的 script 逐字相同；直接用中文想这句台词，不要先用日语或英语组织再翻译。' },
     yue: { name: '粤语', rule: '`sovits_speak` 的 text 与这次 `pet_say` 的 script 逐字相同；直接用粤语口语写这句台词，不要先用普通话写好再逐字改字。' },
     en: { name: '英语', rule: '`pet_say` 的 script 保持聊天语言（通常是中文）；`sovits_speak` 的 text 是这句台词自然、口语化的英语翻译（标记照抄），不要夹中文，也不要把翻译过程念出来。' },
@@ -971,7 +971,7 @@ const LANGUAGE = {
     ko: { name: '韩语', rule: '`pet_say` 的 script 保持聊天语言（通常是中文）；`sovits_speak` 的 text 是这句台词自然、口语化的韩语翻译（标记照抄），不要夹中文，也不要把翻译过程念出来。' },
   },
   en: {
-    auto: { name: 'auto', rule: 'the `sovits_speak` text is identical to this `pet_say` script.' },
+    auto: { name: 'auto', rule: 'the `sovits_speak` text is identical to this `pet_say` script; Han-only lines read as Chinese, kana-only lines as Japanese, and lines mixing kana with Han or Hangul with Han/kana go to the runtime for per-segment detection. You can also pass `lang` (zh/ja/en/yue/ko/auto) to `sovits_speak` to override this one line.' },
     zh: { name: 'Chinese', rule: 'the `sovits_speak` text is identical to this `pet_say` script; write the line directly in Chinese instead of composing it in Japanese or English first.' },
     yue: { name: 'Cantonese', rule: 'the `sovits_speak` text is identical to this `pet_say` script; write the line in colloquial Cantonese instead of standard Mandarin.' },
     en: { name: 'English', rule: '`pet_say` stays in the chat language (usually Chinese); the `sovits_speak` text is a natural, spoken English translation of that line (copy the markup), with no Chinese left in it and no translation notes read aloud.' },

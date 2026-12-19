@@ -42,7 +42,7 @@ import { RvcLink, type RvcProbe } from './rvc-link.ts';
 import { SovitsServer, miopenFallbackMode, savedMiopenMode, type MiopenFindMode, type ServerState } from './server.ts';
 import { customVoiceOptions, registerCustomVoiceOptions } from './voice-options.ts';
 import { promptLanguageOf, spokenReceipt, speechText, synthLangFor, ttsNoKaomoji, ttsPlain, ttsSafe } from './speech-text.ts';
-import { isConnectionDrop, parseWavHeader, streamingModeFor, synthesize, switchWeights, type PcmChunk, type SpeechLang, type SynthRequest } from './synth.ts';
+import { isConnectionDrop, parseSpeechLang, parseWavHeader, streamingModeFor, synthesize, switchWeights, type PcmChunk, type SpeechLang, type SynthRequest } from './synth.ts';
 import { SOVITS_TOOL_DECLS } from './tools.ts';
 import { TrainerManager } from './trainer.ts';
 import { translateTo } from './translate.ts';
@@ -151,6 +151,8 @@ interface QueuedLine {
   forceEmotion?: boolean;
   /** 试听另一音色/直接指定参考时用；有它就绕过当前音色。 */
   ref?: { audio: string; text: string };
+  /** 单句语言覆盖（`sovits_speak` / HTTP 接口的 `lang`）；不填沿用全局语音语言。 */
+  lang?: SpeechLang;
 }
 
 /**
@@ -623,7 +625,7 @@ export class GptSovitsWorld implements World {
   }
 
   /** 云端合成一句；密钥只在这次调用里解密，失败消息已脱敏。 */
-  private async synthCloudLine(text: string, signal?: AbortSignal): Promise<{ sampleRate: number; pcm: Buffer; wav: Buffer }> {
+  private async synthCloudLine(text: string, signal?: AbortSignal, lang: SpeechLang = this.cfg.textLang): Promise<{ sampleRate: number; pcm: Buffer; wav: Buffer }> {
     const key = this.cloudKeys.read();
     if (!key) throw new Error('云端密钥还没设置：到「音色」页的云端分组里填一次');
     const audio = await synthCloud(text, {
@@ -633,7 +635,7 @@ export class GptSovitsWorld implements World {
       speed: this.cfg.speed,
       timeoutMs: this.cfg.cloudTimeoutMs || 60_000,
       key,
-      language: this.cfg.textLang === 'auto' ? '' : this.cfg.textLang,
+      language: lang === 'auto' ? '' : lang,
       provider: this.cloudSpec().id,
       region: this.cfg.cloudRegion,
       groupId: this.cfg.cloudGroupId,
@@ -1102,7 +1104,24 @@ export class GptSovitsWorld implements World {
         ...speak!,
         description: `${speak!.description} Speech language: ${lang.name} — ${lang.rule}${share}${channel}${emotionPart}`,
         parameters: { ...speak!.parameters, properties },
-        handler: (args) => this.speak(String(args.text ?? ''), args.silent === true, true, typeof args.emotion === 'string' ? args.emotion : undefined),
+        handler: async (args) => {
+          const rawLang = args.lang;
+          const lineLang = parseSpeechLang(rawLang);
+          const outcome = await this.speak(
+            String(args.text ?? ''),
+            args.silent === true,
+            true,
+            typeof args.emotion === 'string' ? args.emotion : undefined,
+            false,
+            undefined,
+            lineLang,
+          );
+          if (rawLang === undefined || rawLang === null || String(rawLang).trim() === '' || lineLang) return outcome;
+          return {
+            ...outcome,
+            text: `${outcome.text} (lang "${String(rawLang)}" is invalid; expected zh, ja, en, yue, ko or auto, so the configured speech language was used.)`,
+          };
+        },
       },
       { ...hush!, handler: async () => { this.hush(); return 'Stopped.'; } },
     ];
@@ -1116,7 +1135,9 @@ export class GptSovitsWorld implements World {
     emotion?: string,
     forceEmotion = false,
     refOverride?: { audio: string; text: string },
+    langOverride?: SpeechLang,
   ): Promise<ToolOutcome> {
+    const lineLang = langOverride ?? this.cfg.textLang;
     this.syncLanguage();
     // 以 `【唱】` 开头：这句不当台词念，交给唱歌插件唱出来并直接写进本机播放器（桌宠/对话页）。
     // 唱不出来（插件没装、引擎没就绪）就退回去念歌词，不影响正常出声。
@@ -1178,7 +1199,7 @@ export class GptSovitsWorld implements World {
     const ready = cloud || !!this.url();
     if (!ready) return { text: `Voice unavailable: ${this.stateFor(stateWords('en'))}.`, failed: true };
     // 翻译放在排队之前：回执要写清真正念出去的是哪句；放进 pump 里做的话，模型永远看不到译文。
-    const spoken = await this.prepareSpeechText(text, this.cfg.textLang);
+    const spoken = await this.prepareSpeechText(text, lineLang);
     this.lastSpoken = { text: spoken, translated: spoken !== text, at: nowIso(this.opts.timezone) };
     const ahead = this.queue.length + (this.current ? 1 : 0);
     // 开启「交给其他插件」或这一句本来就不外放（silent）时收下整句 PCM：
@@ -1212,6 +1233,7 @@ export class GptSovitsWorld implements World {
         ...(emotionToken ? { emotion: emotionToken } : {}),
         ...(forceEmotion ? { forceEmotion: true } : {}),
         ...(ref ? { ref } : {}),
+        ...(langOverride ? { lang: langOverride } : {}),
         ...(finish ? { finish } : {}),
       });
     });
@@ -1219,7 +1241,7 @@ export class GptSovitsWorld implements World {
     // 本机纯外放：入队后立即回执，声音由 pump 异步写入。云端没有流式，仍等整句音频回来再回执；
     // silent / shareAudio 要交付整句 PCM，下面等 finished。都不再等首块音频或气泡。
     if (cloud && !silent && this.cfg.playLocally) await started;
-    const said = spokenReceipt(spoken, { ahead, lang: this.cfg.textLang, translated: spoken !== text });
+    const said = spokenReceipt(spoken, { ahead, lang: lineLang, translated: spoken !== text });
     if (!finished) return { text: said };
     const wav = await Promise.race([finished, delayed(SHARE_WAIT_MAX_MS)]);
     if (!wav) return { text: `${said} No audio attachment this time: the line did not finish within ${SHARE_WAIT_MAX_MS / 1000} s.` };
@@ -1288,7 +1310,7 @@ export class GptSovitsWorld implements World {
   private async playLine(
     url: string, voice: { audio: string; text: string }, spoken: string,
     signal: AbortSignal, onFirst: () => void, silent: boolean, deliver: boolean, text = spoken,
-    bubbleFrom = 0, retried = false,
+    bubbleFrom = 0, retried = false, textLang: SpeechLang = this.cfg.textLang,
   ): Promise<{ first: number; wav: Buffer | null }> {
     const gain = this.backend().kind === 'remote' || this.gsvActive() ? 1 : OUTPUT_GAIN[this.version()];
     // 落盘或这一句要交出去时收整句；都没有时不占内存。
@@ -1313,7 +1335,7 @@ export class GptSovitsWorld implements World {
       released = true;
       if (hadAudio && !first) { first = Date.now(); this.lastSoundAt = first; onFirst(); }
     };
-    for await (const c of this.synthStream(url, this.request(spoken, voice), signal)) {
+    for await (const c of this.synthStream(url, this.request(spoken, voice, textLang), signal)) {
       if (!firstChunkAt) firstChunkAt = Date.now();
       const ms = (c.pcm.length / 2 / c.sampleRate) * 1000;
       audioMs += ms;
@@ -1452,8 +1474,9 @@ export class GptSovitsWorld implements World {
    */
   private async playCloudLine(
     spoken: string, signal: AbortSignal, onFirst: () => void, silent: boolean, deliver: boolean, text = spoken,
+    lang: SpeechLang = this.cfg.textLang,
   ): Promise<{ first: number; wav: Buffer | null }> {
-    const audio = await this.synthCloudLine(spoken, signal);
+    const audio = await this.synthCloudLine(spoken, signal, lang);
     // 云端没有流式，整段 WAV 就绪就是要开播的时刻：先回执，再写声卡。
     // 写声卡可能被输出反压拖到播放尾，不能让 onFirst 跟着 write 走。
     const first = Date.now();
@@ -1540,8 +1563,8 @@ export class GptSovitsWorld implements World {
         const onFirst = (): void => { heard = true; started(); };
         try {
           const played = cloud
-            ? await this.playCloudLine(spoken, abort.signal, onFirst, silent, !!item.finish, item.text)
-            : await (async () => { await this.applyWeights(url!); return this.playLine(url!, voice!, spoken, abort.signal, onFirst, silent, !!item.finish, item.text, item.bubbleFrom); })();
+            ? await this.playCloudLine(spoken, abort.signal, onFirst, silent, !!item.finish, item.text, item.lang)
+            : await (async () => { await this.applyWeights(url!); return this.playLine(url!, voice!, spoken, abort.signal, onFirst, silent, !!item.finish, item.text, item.bubbleFrom, false, item.lang); })();
           wav = played.wav;
           this.log.info(cloud ? '云端一句合成完' : 'GPT-SoVITS 一句合成完', {
             ...speechFingerprint(spoken), silent, waitMs: played.first - at, totalMs: Date.now() - at,
@@ -1565,7 +1588,7 @@ export class GptSovitsWorld implements World {
               attempts += 1;
               try {
                 // 走过重试的句子不进实测窗口：重试的墙钟包含失败那次的等待，会把 RTF 带偏。
-                wav = (await this.playLine(url!, voice!, text, abort.signal, onFirst, silent, !!item.finish, item.text, item.bubbleFrom, true)).wav;
+                wav = (await this.playLine(url!, voice!, text, abort.signal, onFirst, silent, !!item.finish, item.text, item.bubbleFrom, true, item.lang)).wav;
                 ok = true;
                 recovered = label;
               } catch {
@@ -1652,7 +1675,7 @@ export class GptSovitsWorld implements World {
     const rocm = !this.gsvActive() && this.tier() === 'rocm';
     return {
       text, refAudio: voice.audio, refText: voice.text, speed: this.cfg.speed, seed: this.cfg.seed,
-      // `auto` 不交给 api_v2 逐段猜（「主人，」「五十块」会被猜成日语），按这一行自己定语言。
+      // `auto` 只在明确混排时交给 api_v2 逐段识别；其余按这一行自己定语言，避免「主人，」「五十块」被猜成日语。
       textLang: synthLangFor(text, textLang), promptLang: promptLanguageOf(voice.text),
       // ROCm 上「多段 + 流式」会在第二段起被服务端断开（社区 0.6.1 实测 `terminated`，同一句试听却正常）。
       // 这一档改成整句一次算、非流式返回：短句本来就能过，长句也不再分段，代价是首音晚一点。
@@ -1908,12 +1931,13 @@ export class GptSovitsWorld implements World {
    * 服务没起（冷启动）或睡着了都先拉起来；失败抛错，由接口回 502。
    */
   private async synthesizeForApi(job: TtsJob, signal: AbortSignal): Promise<SynthResult> {
+    const lineLang = job.lang ?? this.cfg.textLang;
     // 云端：音色由 cloudVoiceId 决定，调用方点名的本地音色/参考音频不参与。
     if (this.engine() === 'cloud') {
       if (!this.cloudReady()) throw new Error(`cloud not ready: ${this.cloudIssue()}`);
       const t0 = Date.now();
-      const spoken = await this.prepareSpeechText(job.text, this.cfg.textLang);
-      const audio = await this.synthCloudLine(spoken, signal);
+      const spoken = await this.prepareSpeechText(job.text, lineLang);
+      const audio = await this.synthCloudLine(spoken, signal, lineLang);
       return { wav: audio.wav, firstMs: Date.now() - t0, totalMs: Date.now() - t0 };
     }
     // `voice` 是调用方明确点名；`voice_desc`（VoxCPM 形状）只是描述，能对上已知音色才采用。
@@ -1939,8 +1963,8 @@ export class GptSovitsWorld implements World {
     const url = this.url();
     if (!url) throw new Error(`voice not ready: ${this.stateFor(stateWords('en'))}`);
     const gain = this.backend().kind === 'remote' || this.gsvActive() ? 1 : OUTPUT_GAIN[this.version()];
-    const spoken = await this.prepareSpeechText(job.text, this.cfg.textLang);
-    const req = this.request(spoken, voice);
+    const spoken = await this.prepareSpeechText(job.text, lineLang);
+    const req = this.request(spoken, voice, lineLang);
     const chunks: Buffer[] = [];
     let rate = 0;
     // 从收到请求算起：冷启动拉服务也算进去，调用方要的就是「等多久才有声音」。
