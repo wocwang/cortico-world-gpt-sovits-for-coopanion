@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.1
+
+- 英文市场显示名改为 `Voice-All-in-one`；中文显示名「大肥鱼语音全能包」与简介内容不变。
+
 ## 0.15.0
 
 - 首个以 `@beitawang/cortico-world-voice-allinone` 发布的版本，功能内容与 0.14.1 一致，仅迁移包名与发布 scope。
