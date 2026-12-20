@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.0
+
+- 首个以 `@beitawang/cortico-world-voice-allinone` 发布的版本，功能内容与 0.14.1 一致，仅迁移包名与发布 scope。
+- 扩展 id 仍为 `gpt-sovits`，原配置与数据目录（`data/gpt-sovits`）都会继承；新旧两包 id 相同不能共存，
+  老用户需先卸载 `@wocwang/cortico-world-gpt-sovits-for-coopanion` 再安装新包。
+
 ## 0.14.1
 
 - **语音引擎新增「不启用」**：引擎下拉新增显式 `none` 档，选它后不启动本地运行时、不发云端请求，
