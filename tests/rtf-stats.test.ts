@@ -57,15 +57,13 @@ describe('RTF 滑动窗口', () => {
 });
 
 describe('实测样本排除规则', () => {
-  const ok = { silent: false, deliver: false, coldStart: false, retried: false, aborted: false, firstMs: 100, synthMs: 1000, audioMs: 1000 };
+  const ok = { coldStart: false, retried: false, aborted: false, firstMs: 100, synthMs: 1000, audioMs: 1000 };
 
-  it('只收本机外放、非交付、非冷启动、没重试、未打断的整句', () => {
+  it('收非冷启动、没重试、未打断的完整整句', () => {
     expect(shouldRecordRtf(ok)).toBe(true);
   });
 
-  it('silent / 交付句 / 冷启动首句 / 走过重试 / 被打断都排除', () => {
-    expect(shouldRecordRtf({ ...ok, silent: true })).toBe(false);
-    expect(shouldRecordRtf({ ...ok, deliver: true })).toBe(false);
+  it('冷启动首句 / 走过重试 / 被打断都排除', () => {
     expect(shouldRecordRtf({ ...ok, coldStart: true })).toBe(false);
     expect(shouldRecordRtf({ ...ok, retried: true })).toBe(false);
     expect(shouldRecordRtf({ ...ok, aborted: true })).toBe(false);

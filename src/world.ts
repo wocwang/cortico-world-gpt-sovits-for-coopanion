@@ -416,13 +416,15 @@ export class GptSovitsWorld implements World {
     return resolveModelVersion(this.cfg.voiceModel ?? 'auto', this.tier());
   }
 
-  /** 面板里的原始选择：`null` = 还没选（新装默认）；老配置的 local/cloud 都算已选。 */
-  private engineSelected(): 'local' | 'cloud' | null {
-    return this.cfg.ttsEngine === 'cloud' ? 'cloud' : this.cfg.ttsEngine === 'local' ? 'local' : null;
+  /** 面板里的原始选择：`none` = 显式停用语音；`null` = 还没选（新装默认，按本地走）；老配置的 local/cloud 都算已选。 */
+  private engineSelected(): 'local' | 'cloud' | 'none' | null {
+    return this.cfg.ttsEngine === 'cloud' ? 'cloud'
+      : this.cfg.ttsEngine === 'local' ? 'local'
+        : this.cfg.ttsEngine === 'none' ? 'none' : null;
   }
 
-  /** 合成用引擎：没选时按本地走，与 0.6.x 的默认一致，免得还没选就发不出声。 */
-  private engine(): 'local' | 'cloud' {
+  /** 合成用引擎：没选时按本地走，与 0.6.x 的默认一致，免得还没选就发不出声；显式 `none` 原样透传。 */
+  private engine(): 'local' | 'cloud' | 'none' {
     return this.engineSelected() ?? 'local';
   }
 
@@ -799,6 +801,7 @@ export class GptSovitsWorld implements World {
 
   /** 训练页的门槛：只有托管安装且运行时就绪才放行，否则把原因直接抛给面板。 */
   private trainerGate(): TrainerManager {
+    if (this.engine() === 'none') throw new Error('语音引擎已停用（在「语音」页选择了「不启用」），先选择本地或云端再训练。');
     if (this.gsvActive()) throw new Error('gsv.cpp 只做推理，不能训练；请切回「本地（PyTorch）」再训练。');
     const b = this.backend();
     if (b.kind === 'remote') throw new Error('当前是「已有服务」模式：训练需要本机运行时。');
@@ -1056,6 +1059,9 @@ export class GptSovitsWorld implements World {
   }
 
   private stateFor(w: ReturnType<typeof stateWords>): string {
+    // 显式「不启用」：提示词里的 sovits.state 与 HTTP /health 的 state 都走这里，
+    // 不能落到下面被说成「已停止」或「未安装」。
+    if (this.engine() === 'none') return w.disabled;
     // 云端不依赖本地推理服务与参考音频：只看 cloudReady()，否则会把可用的云端误判成「未安装」，
     // envPromptVars 的 sovits.state 和 HTTP API 的 stateText 也会跟着错。
     if (this.engine() === 'cloud') return this.cloudReady() ? w.available : w.error(this.cloudIssue());
@@ -1139,6 +1145,10 @@ export class GptSovitsWorld implements World {
   ): Promise<ToolOutcome> {
     const lineLang = langOverride ?? this.cfg.textLang;
     this.syncLanguage();
+    // 引擎设为「不启用」：不拉起本地服务、不发云端请求，直接按不可用处理。
+    if (this.engine() === 'none') {
+      return { text: `Voice unavailable: ${this.stateFor(stateWords('en'))}.`, failed: true };
+    }
     // 以 `【唱】` 开头：这句不当台词念，交给唱歌插件唱出来并直接写进本机播放器（桌宠/对话页）。
     // 唱不出来（插件没装、引擎没就绪）就退回去念歌词，不影响正常出声。
     // `silent: true` 只合成不本机外放（给 QQ 等渠道用），但仍把 WAV 作为附件交出去——
@@ -1354,15 +1364,13 @@ export class GptSovitsWorld implements World {
     // 句子比门槛短时，别把最后几块压在手里白等：直接全部写出去。
     if (!silent && !released) await release();
     if (!silent) this.player.flush();
-    // 只拿本机外放的整句做样本：silent / 交付句的墙钟含 QQ 等下游开销，算进来会把 RTF 带偏；
-    // 冷启动首句和走过重试的句子也排除（由 recordRtfSample 统一判断）。
+    // 计时只包住合成流本身（播放/交付都在之后），silent 与交付句也照收；
+    // 冷启动首句、走过重试和被打断的句子由 recordRtfSample 统一排除。
     this.recordRtfSample({
       chars: spoken.length,
       audioMs,
       synthMs: Date.now() - began,
       firstMs: firstChunkAt ? firstChunkAt - began : 0,
-      silent,
-      deliver,
       retried,
       aborted: signal.aborted,
     });
@@ -1411,7 +1419,7 @@ export class GptSovitsWorld implements World {
    */
   private recordRtfSample(sample: {
     chars: number; audioMs: number; synthMs: number; firstMs: number;
-    silent: boolean; deliver: boolean; retried: boolean; aborted: boolean;
+    retried: boolean; aborted: boolean;
   }): void {
     const cold = this.statsColdStart;
     if (!sample.aborted) this.statsColdStart = false;
@@ -1464,7 +1472,9 @@ export class GptSovitsWorld implements World {
       samples: stats?.samples ?? 0,
       needed: RTF_MIN_LINES,
       rtf: stats?.ready ? stats.rtf : null,
-      collecting: !stats?.ready,
+      // 只有本地引擎会跑本地合成并收集实测；云端 / 不启用时不能说「正在收集」，
+      // 否则界面会永远停在「正在收集实测 0/3…」。
+      collecting: this.engine() === 'local' && !stats?.ready,
     };
   }
 
@@ -1538,7 +1548,15 @@ export class GptSovitsWorld implements World {
         const { spoken, at, started } = item;
         // 本机不外放开关关着时整句静音；句子级 silent 参数也一样。
         const silent = item.silent || !this.cfg.playLocally;
-        const cloud = this.engine() === 'cloud';
+        const engine = this.engine();
+        const cloud = engine === 'cloud';
+        // 队列里还排着的句子在引擎被切成「不启用」后直接按不可用清空，不启动本地服务。
+        if (engine === 'none') {
+          started();
+          settleLine(item, null);
+          for (const rest of this.queue.splice(0)) { rest.started(); settleLine(rest, null); }
+          break;
+        }
         // 换底模版本只能重启：api_v2 的 `version` 只在启动时读 yaml，热换权重换不了底座。云端不碰这些。
         if (!cloud && !this.gsvActive() && this.backend().kind !== 'remote' && this.appliedVersion !== null && this.appliedVersion !== this.version()) {
           this.log.info('模型版本变了，重启推理服务', { from: this.appliedVersion, to: this.version() });
@@ -1920,9 +1938,11 @@ export class GptSovitsWorld implements World {
     }
   }
 
-  /** 接口此刻能不能接活：云端看密钥/音色；本地看服务或冷启动能力。 */
+  /** 接口此刻能不能接活：云端看密钥/音色；本地看服务或冷启动能力；不启用永远不可用。 */
   private apiReady(): boolean {
-    if (this.engine() === 'cloud') return this.cloudReady();
+    const engine = this.engine();
+    if (engine === 'none') return false;
+    if (engine === 'cloud') return this.cloudReady();
     return !!this.url() || this.canStart();
   }
 
@@ -1932,6 +1952,7 @@ export class GptSovitsWorld implements World {
    */
   private async synthesizeForApi(job: TtsJob, signal: AbortSignal): Promise<SynthResult> {
     const lineLang = job.lang ?? this.cfg.textLang;
+    if (this.engine() === 'none') throw new Error(`voice unavailable: ${this.stateFor(stateWords('en'))}`);
     // 云端：音色由 cloudVoiceId 决定，调用方点名的本地音色/参考音频不参与。
     if (this.engine() === 'cloud') {
       if (!this.cloudReady()) throw new Error(`cloud not ready: ${this.cloudIssue()}`);
@@ -1967,6 +1988,7 @@ export class GptSovitsWorld implements World {
     const req = this.request(spoken, voice, lineLang);
     const chunks: Buffer[] = [];
     let rate = 0;
+    let audioMs = 0;
     // 从收到请求算起：冷启动拉服务也算进去，调用方要的就是「等多久才有声音」。
     const started = Date.now();
     let firstMs: number | undefined;
@@ -1978,9 +2000,20 @@ export class GptSovitsWorld implements World {
     for await (const c of this.synthStream(url, asked, signal)) {
       if (firstMs === undefined) firstMs = Date.now() - started;
       rate = c.sampleRate;
+      audioMs += (c.pcm.length / 2 / c.sampleRate) * 1000;
       chunks.push(applyGain(c.pcm, gain));
     }
     if (!chunks.length) throw new Error('synthesized nothing');
+    // 本机 HTTP 语音接口（QQ 等渠道）也是完整本地合成：同样计入实测窗口，
+    // 否则只走接口的用户永远收集不到样本。
+    this.recordRtfSample({
+      chars: spoken.length,
+      audioMs,
+      synthMs: Date.now() - started,
+      firstMs: firstMs ?? 0,
+      retried: false,
+      aborted: signal.aborted,
+    });
     return { wav: wavBytes(Buffer.concat(chunks), rate), firstMs, totalMs: Date.now() - started };
   }
 
@@ -2175,8 +2208,8 @@ export class GptSovitsWorld implements World {
   }
 
   private async warmUp(): Promise<string | null> {
-    // 云端没有本机服务要预热。
-    if (this.engine() === 'cloud') { this.warmed = true; return null; }
+    // 云端没有本机服务要预热；不启用时也不该走到这里。
+    if (this.engine() === 'cloud' || this.engine() === 'none') { this.warmed = true; return null; }
     const st = this.gsvActive() ? this.gsv.state() : this.server.state();
     const voice = this.baseVoice();
     if (st.phase !== 'ready' || !st.url) return null;
@@ -2261,6 +2294,7 @@ export class GptSovitsWorld implements World {
 
   /** 先装运行时，再装权重；替换运行时前停服，装好后恢复。 */
   private async install(): Promise<void> {
+    if (this.engine() === 'none') return;
     if (this.gsvActive()) return;
     if (this.backend().kind !== 'managed') return;
     const wasRunning = this.server.state().phase !== 'stopped';
@@ -2579,13 +2613,14 @@ export class GptSovitsWorld implements World {
     const st = this.gsvActive() ? this.gsv.state() : this.server.state();
     const remote = this.backend().kind === 'remote';
     // 启动兜底：本地模式下推理模型与音色权重版本不一致时，灯泡提示直接说出来。
-    const bad = this.engineSelected() === 'cloud' ? null : this.modelMismatch();
+    const bad = this.engineSelected() === 'cloud' || this.engineSelected() === 'none' ? null : this.modelMismatch();
+    const none = this.engine() === 'none';
     const lamp: WorldLamp = remote
       ? { label: t.lamp, state: 'online', hint: t.remote }
       : {
         label: t.lamp,
         state: st.phase === 'ready' && this.warmed ? 'online' : st.phase === 'starting' || this.warming ? 'loading' : st.phase === 'error' ? 'error' : 'offline',
-        hint: bad ? t.modelMismatchHint : this.sleeping ? t.asleep : st.detail ?? undefined,
+        hint: none ? t.engineDisabled : bad ? t.modelMismatchHint : this.sleeping ? t.asleep : st.detail ?? undefined,
       };
     return {
       label: t.label,
@@ -2878,9 +2913,12 @@ export class GptSovitsWorld implements World {
     if (panel !== 'voice') throw new Error(`未知面板 ${panel}`);
     switch (method) {
       case 'state': return this.panelState();
-      case 'install': void this.install(); return this.panelState();
+      case 'install':
+        if (this.engine() !== 'none') void this.install();
+        return this.panelState();
       case 'cancel': this.runtime.cancel(); this.weights.cancel(); return this.panelState();
       case 'start':
+        if (this.engine() === 'none') return this.panelState();
         this.serviceHeld = false;
         this.sleeping = false;
         void this.startServer();
@@ -2891,6 +2929,7 @@ export class GptSovitsWorld implements World {
         await Promise.all([this.server.stop(), this.gsv.stop()]);
         return this.panelState();
       case 'restart':
+        if (this.engine() === 'none') return this.panelState();
         this.serviceHeld = false;
         void this.restartServer();
         return this.panelState();
@@ -2899,15 +2938,21 @@ export class GptSovitsWorld implements World {
       case 'hush': this.hush(); return this.panelState();
       case 'usage': return this.usage(args[0] === 'refresh');
       case 'setEngine': {
-        const engine = args[0] === 'cloud' ? 'cloud' : 'local';
+        const engine = args[0] === 'cloud' ? 'cloud' : args[0] === 'none' ? 'none' : 'local';
         const backend = (args[1] as { localBackend?: string } | undefined)?.localBackend === 'gsv-cpp' ? 'gsv-cpp' : 'torch';
         // 换引擎/后端后，上一档的失败原因不该当成这一档的；清掉，等下一次合成再写。
         if (this.engine() !== engine) this.lastError = null;
-        this.opts.persist({ ttsEngine: engine, localBackend: backend });
-        // 两个本机后端不要同时占显存：切到 gsv.cpp 就停 PyTorch，切回去就停 gsv.cpp。
-        if (engine === 'local' && backend === 'gsv-cpp') void this.server.stop();
+        // 「不启用」不改本地后端选择，方便切回本地时沿用原来的 gsv / PyTorch。
+        this.opts.persist(engine === 'none' ? { ttsEngine: engine } : { ttsEngine: engine, localBackend: backend });
+        // 两个本机后端不要同时占显存：切到 gsv.cpp 就停 PyTorch，切回去就停 gsv.cpp；
+        // 切到「不启用」则停掉两个本机服务，之后既不启动本地也不发云端请求。
+        if (engine === 'none') {
+          this.hush();
+          void this.server.stop();
+          void this.gsv.stop();
+        } else if (engine === 'local' && backend === 'gsv-cpp') void this.server.stop();
         else void this.gsv.stop();
-        // 切回本地且服务没起时，按 autoStart 拉起（云端模式从不启动本机服务）。
+        // 切回本地且服务没起时，按 autoStart 拉起（云端 / 不启用从不启动本机服务）。
         if (engine === 'local' && this.cfg.autoStart && !this.serviceHeld && !this.url() && this.canStart() && !this.launching) {
           void this.startServer().finally(() => { this.launching = false; });
         }
@@ -3229,8 +3274,8 @@ export type PanelNotice =
 
 export interface PanelState {
   backend: Backend['kind'];
-  /** 当前合成引擎：本地 / 云端（手动切换）；`null` = 还没选，面板只显示选择提示。 */
-  engine: 'local' | 'cloud' | null;
+  /** 当前合成引擎：本地 / 云端 / 不启用（手动切换）；`null` = 还没选，面板只显示选择提示。 */
+  engine: 'local' | 'cloud' | 'none' | null;
   /** 本地这一侧是怎么接上的：托管下载 / 自备目录 / 已有服务。 */
   setup: { mode: Backend['kind']; runtimeDir: string; serverUrl: string; localService: boolean; ready: boolean };
   /** 本地后端：PyTorch 原版，或 gsv.cpp 加速（实验，仅 V5）。 */
@@ -3262,7 +3307,7 @@ export interface PanelState {
     samples: number;
     needed: number;
     rtf: number | null;
-    /** 样本还不够，界面显示「正在收集实测 n/N…」。 */
+    /** 本地引擎正在收集实测且样本还不够；界面显示「正在收集实测 n/N…」。 */
     collecting: boolean;
   };
   /** gsv.cpp 的目录、已有服务、设备与进程状态；不在该后端时也返回配置，便于面板切回。 */

@@ -156,11 +156,12 @@ export interface GptSovitsConfigSection {
   /** 发给模型的环境提示词语言。 */
   promptLanguage: 'zh' | 'en';
   /**
-   * 合成引擎：`local` 走本机 GPT-SoVITS；`cloud` 走 OpenAI 兼容的 `/audio/speech`。
+   * 合成引擎：`local` 走本机 GPT-SoVITS；`cloud` 走 OpenAI 兼容的 `/audio/speech`；
+   * `none` 是显式「不启用」——不启动本地运行时、不发云端请求，合成按不可用处理。
    * 手动切换——云端模式不加载运行时/权重，也不影响本地音色与权重配置。
-   * 空串 = 新装还没选（面板只显示选择提示）；此时合成按本地走，与旧版默认一致。
+   * 空串 = 新装还没选（面板只显示选择提示）；此时合成按本地走，与旧版默认一致（不影响老配置）。
    */
-  ttsEngine: '' | 'local' | 'cloud';
+  ttsEngine: '' | 'none' | 'local' | 'cloud';
   /**
    * 本地后端：`torch` = 原 GPT-SoVITS；`gsv-cpp` = ggml/Vulkan 加速版（实验性）。
    * 只在 `ttsEngine` 为 local 时生效；云端与 PyTorch 链路都不受影响。
@@ -319,7 +320,7 @@ const TEXT = {
     groupLink: { title: '与其他插件联动', description: '把语音交给 QQ 等插件：旧 QQ 插件（cortico-world-qq-final / NapCat）用本地语音接口，QQ Bot 插件（cortico-world-qqbot）用音频句柄，最老的 QQ 插件（cortico-world-qq）也吃句柄。可按插件分别开启，互不冲突。' },
     groupService: { title: '推理服务', description: '推理档、随程序自启、闲置停服，以及改用自备运行时目录或已有服务。' },
     preset: { title: '音色', description: '预设或已保存的音色（音色名后 ✓ 表示已配置完整）。添加、改名、换音频/权重都在「音色」页里做。' },
-    engine: { title: '语音引擎', description: '本地 = 本机 GPT-SoVITS（底模/权重/音色都只在这边生效）；本地还可选 gsv.cpp 加速（实验，仅 V5）；云端 = OpenAI 兼容的 /audio/speech，不占显卡。手动切换；云端模式不需要装运行时。主入口在「语音」页顶部的下拉；未选择时按本地合成。' },
+    engine: { title: '语音引擎', description: '本地 = 本机 GPT-SoVITS（底模/权重/音色都只在这边生效）；本地还可选 gsv.cpp 加速（实验，仅 V5）；云端 = OpenAI 兼容的 /audio/speech，不占显卡；不启用 = 关闭本插件语音（不启动本地运行时，也不发云端请求）。手动切换；云端模式不需要装运行时。主入口在「语音」页顶部的下拉；未选择时按本地合成。' },
     localBackend: {
       title: '本机推理后端',
       torch: 'PyTorch（原版）',
@@ -394,7 +395,7 @@ const TEXT = {
     groupLink: { title: 'Other plugins (QQ voice)', description: 'Hand the voice to QQ: the old plugin (cortico-world-qq-final / NapCat) calls the local voice API, the QQ Bot plugin (cortico-world-qqbot) takes an audio handle, and the oldest one (cortico-world-qq) takes a handle too. Each can be switched on separately.' },
     groupService: { title: 'Inference service', description: 'Tier, start with the app, stop-when-idle, and switching to your own runtime directory or an existing server.' },
     preset: { title: 'Voice', description: 'A preset or a saved voice (a ✓ after the name means fully configured). Add, rename and edit voices on the "Voices" page.' },
-    engine: { title: 'Speech engine', description: 'Local = GPT-SoVITS on this machine (base model, weights and voices only apply there); local also offers a gsv.cpp accelerator (experimental, V5 only); Cloud = an OpenAI-compatible /audio/speech endpoint, no GPU needed. Manual switch; cloud mode needs no runtime at all. The main switch is the dropdown at the top of the "Voice" page; when unset, synthesis uses local.' },
+    engine: { title: 'Speech engine', description: 'Local = GPT-SoVITS on this machine (base model, weights and voices only apply there); local also offers a gsv.cpp accelerator (experimental, V5 only); Cloud = an OpenAI-compatible /audio/speech endpoint, no GPU needed; Disabled = turns this plugin\'s voice off (no local runtime is started and no cloud request is sent). Manual switch; cloud mode needs no runtime at all. The main switch is the dropdown at the top of the "Voice" page; when unset, synthesis uses local.' },
     localBackend: {
       title: 'Local inference backend',
       torch: 'PyTorch (original)',
@@ -523,7 +524,7 @@ export function configGroups(language: Language): ConfigGroup[] {
         title: t.groupVoice.title,
         description: t.groupVoice.description,
         properties: {
-          [`${K}.ttsEngine`]: { type: 'string', title: t.engine.title, description: t.engine.description, enum: ['', 'local', 'cloud'], 'x-hot': true },
+          [`${K}.ttsEngine`]: { type: 'string', title: t.engine.title, description: t.engine.description, enum: ['', 'none', 'local', 'cloud'], 'x-hot': true },
           [`${K}.cloudBaseUrl`]: { type: 'string', title: t.cloudBase.title, description: t.cloudBase.description, 'x-hot': true },
           [`${K}.cloudProvider`]: { type: 'string', title: t.cloudProvider.title, description: t.cloudProvider.description, enum: ['', ...listedCloudProviders().map((p) => p.id)], 'x-hot': true },
           [`${K}.cloudRegion`]: { type: 'string', title: t.cloudRegion.title, description: t.cloudRegion.description, 'x-hot': true },

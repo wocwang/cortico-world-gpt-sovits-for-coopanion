@@ -76,12 +76,14 @@ const voicePanel: WebUiPanel = {
     const engineSel = ui.select({
       onChange: (v) => {
         if (!v) return;
-        if (v === 'local:gsv') void call('setEngine', ['local', { localBackend: 'gsv-cpp' }]);
+        if (v === 'none') void call('setEngine', ['none']);
+        else if (v === 'local:gsv') void call('setEngine', ['local', { localBackend: 'gsv-cpp' }]);
         else void call('setEngine', [v, { localBackend: 'torch' }]);
       },
     });
     for (const [value, label] of [
       ['', t.engineChoose],
+      ['none', t.engineNone],
       ['local', t.engineLocal],
       ['local:gsv', t.engineLocalGsv],
       ['cloud', t.engineCloud],
@@ -98,9 +100,10 @@ const voicePanel: WebUiPanel = {
     });
     engineRecommend.append(engineRecommendText, engineRecommendNever);
     const engineUnset = ui.h('div', 'gsv-detail', t.engineUnset);
+    const engineDisabled = ui.h('div', 'gsv-detail', t.engineDisabled);
     const engineCloudNote = ui.h('div', 'gsv-detail');
     const engineMismatch = ui.h('div', 'gsv-detail');
-    engineSec.append(engineSel, engineRecommend, engineUnset, engineCloudNote, engineMismatch);
+    engineSec.append(engineSel, engineRecommend, engineUnset, engineDisabled, engineCloudNote, engineMismatch);
 
     /** 引擎推荐文案：先验阶段带上「正在收集实测 n/N…」，实测结果只改一次。 */
     const recommendText = (r: PanelState['recommend']): string => {
@@ -109,7 +112,7 @@ const voicePanel: WebUiPanel = {
           : r.choice === 'gsv' ? t.recommendGsv : t.recommendCloud;
       const reason = r.source === 'measured' && r.rtf !== null
         ? t.recommendMeasured(r.choice, r.rtf)
-        : t.recommendPrior(r.prior, r.samples, r.needed);
+        : r.collecting ? t.recommendPrior(r.prior, r.samples, r.needed) : t.recommendPriorIdle(r.prior);
       const sep = ctx.language === 'zh' || ctx.language === 'zh-Hant' ? '：' : ': ';
       return `${t.recommendLabel}${sep}${choice} · ${reason} ${t.recommendManual}`;
     };
@@ -563,10 +566,11 @@ const voicePanel: WebUiPanel = {
       // 引擎：未选择时只留顶部提示；选好后只显示所选引擎的设置。
       const gsv = s.engine === 'local' && s.localBackend === 'gsv-cpp';
       engineSel.value = gsv ? 'local:gsv' : (s.engine ?? '');
-      // 关闭后整行（含「不再提醒」入口）一起隐藏；恢复走配置页的「显示引擎推荐」。
-      engineRecommend.hidden = !s.recommendHints;
+      // 关闭后整行（含「不再提醒」入口）一起隐藏；恢复走配置页的「显示引擎推荐」。不启用时没有可推荐的引擎。
+      engineRecommend.hidden = !s.recommendHints || s.engine === 'none';
       engineRecommendText.textContent = recommendText(s.recommend);
       engineUnset.hidden = s.engine !== null;
+      engineDisabled.hidden = s.engine !== 'none';
       localBox.hidden = s.engine !== 'local' || gsv;
       gsvSec.hidden = !gsv;
       // 试听对两个本地后端都可用；云端与未选择时不显示。
@@ -631,7 +635,7 @@ const voicePanel: WebUiPanel = {
       if (!setupReady) setupExpanded = false;
       setupNow.textContent = t.setupCurrent(setupPath ? `${setupLabel} · ${setupPath}` : setupLabel);
       syncSetup();
-      const bad = s.engine === 'cloud' || gsv ? null : s.mismatch;
+      const bad = s.engine === 'cloud' || s.engine === 'none' || gsv ? null : s.mismatch;
       engineMismatch.hidden = !bad;
       if (bad) engineMismatch.textContent = t.modelMismatch(modelLabel(bad.want), modelLabel(bad.current));
       // 推理档
@@ -801,8 +805,9 @@ const voicesPanel: WebUiPanel = {
       }
     };
 
-    // ---- 引擎选择已移到「语音」页顶部；这里只在没选引擎时给一条提示
+    // ---- 引擎选择已移到「语音」页顶部；这里只在没选引擎 / 不启用时给一条提示
     const unsetNote = ui.h('div', 'gsv-detail', t.engineUnsetVoices);
+    const disabledNote = ui.h('div', 'gsv-detail', t.engineDisabledVoices);
     // 推理模型与当前音色权重的版本冲突：保存不再拦，但这里要看得见。
     const mismatchNote = ui.h('div', 'gsv-detail');
 
@@ -1399,13 +1404,14 @@ const voicesPanel: WebUiPanel = {
 
     function renderCloud(s: PanelState): void {
       const c = s.cloud;
-      // 没选引擎时两张卡都不显示，只留提示。
+      // 没选引擎 / 不启用时两张卡都不显示，只留提示。
       unsetNote.hidden = s.engine !== null;
+      disabledNote.hidden = s.engine !== 'none';
       localCard.el.hidden = s.engine !== 'local';
       cloudCard.el.hidden = s.engine !== 'cloud';
-      // 台词设置对本地和云端都生效，选了引擎才显示；云端模式下本地权重不参与合成，冲突提示不必露出来。
-      speechCard.el.hidden = s.engine === null;
-      const bad = s.engine === 'cloud' || (s.engine === 'local' && s.localBackend === 'gsv-cpp') ? null : s.mismatch;
+      // 台词设置对本地和云端都生效，选了引擎才显示；不启用时整组隐藏。
+      speechCard.el.hidden = s.engine === null || s.engine === 'none';
+      const bad = s.engine === 'cloud' || s.engine === 'none' || (s.engine === 'local' && s.localBackend === 'gsv-cpp') ? null : s.mismatch;
       mismatchNote.hidden = !bad;
       if (bad) mismatchNote.textContent = t.modelMismatch(modelLabel(bad.want), modelLabel(bad.current));
       const summary = cloudSummary(s, t);
@@ -1574,7 +1580,7 @@ const voicesPanel: WebUiPanel = {
     void refresh();
     ctx.interval(() => void refresh(), 1000);
 
-    ctx.root.append(mismatchNote, unsetNote, localCard.el, cloudCard.el, speechCard.el, msg);
+    ctx.root.append(mismatchNote, unsetNote, disabledNote, localCard.el, cloudCard.el, speechCard.el, msg);
   },
 };
 

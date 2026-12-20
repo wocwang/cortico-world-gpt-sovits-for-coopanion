@@ -1,8 +1,10 @@
 /**
  * 本地合成的实测性能窗口：最近几句的合成墙钟 / 音频时长（RTF）与首包延迟。
  *
- * 只收「本机外放、非交付、非冷启动、没走过重试」的整句，避免把 QQ 等下游开销、
- * 服务刚起时的加载时间或失败重试算进来。统计只存在内存里，不进 `config.json`。
+ * 只收「非冷启动、没走过重试、未被打断」的完整整句，避免把服务刚起时的加载时间
+ * 或失败重试算进来。silent / 交付句也照收：计时只包住合成流本身，下游播放/交付在
+ * 计时之后，混进来不会虚增 RTF；排除它们会让只走 QQ 或交付渠道的用户永远凑不满样本。
+ * 统计只存在内存里，不进 `config.json`。
  */
 
 /** 窗口最多留几句；再老的单句说明不了当下的速度。 */
@@ -43,8 +45,6 @@ export interface RtfSummary {
 
 /** 这句话该不该进实测窗口。 */
 export function shouldRecordRtf(opts: {
-  silent: boolean;
-  deliver: boolean;
   coldStart: boolean;
   retried: boolean;
   aborted: boolean;
@@ -52,7 +52,7 @@ export function shouldRecordRtf(opts: {
   synthMs: number;
   audioMs: number;
 }): boolean {
-  if (opts.silent || opts.deliver || opts.coldStart || opts.retried || opts.aborted) return false;
+  if (opts.coldStart || opts.retried || opts.aborted) return false;
   return opts.firstMs > 0 && opts.synthMs > 0 && opts.audioMs > 0;
 }
 

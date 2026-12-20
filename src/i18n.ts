@@ -150,11 +150,14 @@ const PANEL = {
     chooseFile: '选择文件',
     chooseDir: '选择目录',
     engineTitle: '语音引擎',
-    engineHint: '本地走本机 GPT-SoVITS，本地还可选 gsv.cpp 加速（实验，仅 V5）；云端走 OpenAI 兼容的 /audio/speech，不需要运行时和权重。选好之后才显示对应的设置。',
+    engineHint: '本地走本机 GPT-SoVITS，本地还可选 gsv.cpp 加速（实验，仅 V5）；云端走 OpenAI 兼容的 /audio/speech，不需要运行时和权重；不启用则关闭本插件语音。选好之后才显示对应的设置。',
     engineChoose: '请选择语音引擎',
+    engineNone: '不启用（关闭语音）',
     engineLocal: '本地（完整功能）',
     engineCloud: '云端',
     engineUnset: '还没选择语音引擎。选好后，这里才会显示对应的设置。',
+    engineDisabled: '语音引擎已选择「不启用」：本插件不会启动本地运行时，也不会发送云端请求；桌宠说话时按语音不可用处理。要重新开启，请选择「本地」或「云端」。',
+    engineDisabledVoices: '语音引擎已选择「不启用」。请到「语音」页顶部改选「本地」或「云端」，选好后这里才会显示音色设置。',
     engineUnsetVoices: '还没选择语音引擎。请到「语音」页顶部选择「本地」或「云端」，选好后这里才会显示音色设置。',
     engineCloudWhere: '云端不需要运行时和权重；接口地址、密钥与云端音色在「音色」页配置。',
     engineLocalGsv: '本地 · gsv.cpp 加速（实验）',
@@ -168,6 +171,11 @@ const PANEL = {
       if (prior === 'gpu') return `${head}检测到独立显卡，先推荐本地。`;
       if (prior === 'gsv') return `${head}CPU 档且已装 gsv.cpp，先推荐 gsv.cpp。`;
       return `${head}CPU 档且未装 gsv.cpp，先推荐本地；也可以考虑云端。`;
+    },
+    recommendPriorIdle: (prior: string): string => {
+      if (prior === 'gpu') return '检测到独立显卡，先推荐本地。';
+      if (prior === 'gsv') return 'CPU 档且已装 gsv.cpp，先推荐 gsv.cpp。';
+      return 'CPU 档且未装 gsv.cpp，先推荐本地；也可以考虑云端。';
     },
     recommendMeasured: (choice: string, rtf: number): string => {
       const value = rtf.toFixed(2);
@@ -599,11 +607,14 @@ const PANEL = {
     chooseFile: 'Choose file',
     chooseDir: 'Choose folder',
     engineTitle: 'Speech engine',
-    engineHint: 'Local uses the on-device GPT-SoVITS, with an optional gsv.cpp accelerator (experimental, V5 only); cloud calls an OpenAI-compatible /audio/speech and needs no runtime or weights. Settings appear after you choose.',
+    engineHint: 'Local uses the on-device GPT-SoVITS, with an optional gsv.cpp accelerator (experimental, V5 only); cloud calls an OpenAI-compatible /audio/speech and needs no runtime or weights; Disabled turns this plugin\'s voice off. Settings appear after you choose.',
     engineChoose: 'Choose a speech engine',
+    engineNone: 'Disabled (turn voice off)',
     engineLocal: 'Local (full features)',
     engineCloud: 'Cloud',
     engineUnset: 'No speech engine selected yet. Its settings appear here after you choose one.',
+    engineDisabled: 'The speech engine is set to Disabled: this plugin starts no local runtime and sends no cloud requests; pet speech is treated as unavailable. Choose Local or Cloud to turn it back on.',
+    engineDisabledVoices: 'The speech engine is set to Disabled. Choose Local or Cloud at the top of the Voice page; voice settings appear here after that.',
     engineUnsetVoices: 'No speech engine selected yet. Choose Local or Cloud at the top of the Voice page; voice settings appear here after that.',
     engineCloudWhere: 'Cloud needs no runtime or weights; set the endpoint, key and cloud voices on the Voices page.',
     engineLocalGsv: 'Local · gsv.cpp accelerator (experimental)',
@@ -617,6 +628,11 @@ const PANEL = {
       if (prior === 'gpu') return `${head}Discrete GPU detected; local is the starting recommendation.`;
       if (prior === 'gsv') return `${head}CPU tier with gsv.cpp installed; gsv.cpp is the starting recommendation.`;
       return `${head}CPU tier without gsv.cpp; local is the starting recommendation, and cloud is another option.`;
+    },
+    recommendPriorIdle: (prior: string): string => {
+      if (prior === 'gpu') return 'Discrete GPU detected; local is the starting recommendation.';
+      if (prior === 'gsv') return 'CPU tier with gsv.cpp installed; gsv.cpp is the starting recommendation.';
+      return 'CPU tier without gsv.cpp; local is the starting recommendation, and cloud is another option.';
     },
     recommendMeasured: (choice: string, rtf: number): string => {
       const value = rtf.toFixed(2);
@@ -912,11 +928,11 @@ export const panelText = (language: Language): PanelText => (language === 'zh' |
 /** `{{sovits.state}}` 的取值。 */
 const STATE = {
   zh: {
-    available: '可用', notInstalled: '未安装', stopped: '已停止（资源已就绪，下一句自动启动）', starting: '启动中', asleep: '已休眠（下一句自动唤醒）', noVoice: '没有设置参考音频', error: (d: string): string => `出错(${d})`,
+    available: '可用', disabled: '未启用（语音引擎已停用）', notInstalled: '未安装', stopped: '已停止（资源已就绪，下一句自动启动）', starting: '启动中', asleep: '已休眠（下一句自动唤醒）', noVoice: '没有设置参考音频', error: (d: string): string => `出错(${d})`,
     nowAvailable: '语音可用了。', nowUnavailable: (d: string): string => `语音不可用了:${d}`,
   },
   en: {
-    available: 'available', notInstalled: 'not installed', stopped: 'stopped (resources ready; starts on the next line)', starting: 'starting', asleep: 'asleep (wakes on the next line)', noVoice: 'no reference audio set', error: (d: string): string => `failed (${d})`,
+    available: 'available', disabled: 'disabled (speech engine is turned off)', notInstalled: 'not installed', stopped: 'stopped (resources ready; starts on the next line)', starting: 'starting', asleep: 'asleep (wakes on the next line)', noVoice: 'no reference audio set', error: (d: string): string => `failed (${d})`,
     nowAvailable: 'The voice is available now.', nowUnavailable: (d: string): string => `The voice is unavailable now: ${d}`,
   },
 };
