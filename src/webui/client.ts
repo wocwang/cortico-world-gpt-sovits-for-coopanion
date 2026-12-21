@@ -199,6 +199,8 @@ const voicePanel: WebUiPanel = {
         : item.kind === 'gsv-partial' ? t.usageGsvPartial
           : item.kind === 'softvoice' ? t.usageSoftvoice
             : item.kind === 'softvoice-partial' ? t.usageSoftvoicePartial
+              : item.kind === 'softvoice-portable' ? t.usageSoftvoicePortable
+                : item.kind === 'softvoice-portable-partial' ? t.usageSoftvoicePortablePartial
               : item.kind === 'partial' ? t.runtimePartial
                 : item.kind === 'stale' ? t.runtimeStale
                   : item.id === 'cuda' ? t.runtimeCuda
@@ -581,6 +583,7 @@ const voicePanel: WebUiPanel = {
 
     const sfDownloadBox = ui.h('div', 'gsv-cfg');
     const sfInstallBtn = ui.button(t.sfDownload, { variant: 'primary', size: 'sm', onClick: () => void call('softvoiceInstall') });
+    const sfInstallPortableBtn = ui.button(t.sfDownloadPortable, { size: 'sm', onClick: () => void call('softvoiceInstallPortable') });
     const sfReinstallBtn = ui.button(t.sfReinstall, {
       size: 'sm',
       onClick: () => {
@@ -592,7 +595,7 @@ const voicePanel: WebUiPanel = {
     });
     const sfCancelBtn = ui.button(t.sfCancelDownload, { size: 'sm', onClick: () => void call('softvoiceCancelInstall') });
     const sfDownloadActs = ui.actions();
-    sfDownloadActs.append(sfInstallBtn, sfReinstallBtn, sfCancelBtn);
+    sfDownloadActs.append(sfInstallBtn, sfInstallPortableBtn, sfReinstallBtn, sfCancelBtn);
     const sfJobNote = ui.h('div', 'gsv-detail');
     sfJobNote.hidden = true;
     sfDownloadBox.append(ui.h('div', 'gsv-detail', t.sfDownloadNote), sfDownloadActs, sfJobNote);
@@ -634,8 +637,9 @@ const voicePanel: WebUiPanel = {
       try {
         const report = await ctx.invoke<PanelState['softvoice']['runtime']>('softvoiceInspect', [sfDirInput.value.trim()]);
         if (!report) { sfInspectNote.textContent = t.sfRuntimeMissing; return; }
-        sfInspectNote.textContent = report.ok ? t.sfRuntimeReady(report.root)
-          : report.speechOnly ? t.sfRuntimeSlim(report.problem ?? '') : report.problem ?? '';
+        sfInspectNote.textContent = report.ok
+          ? (report.speechOnly ? t.sfRuntimePortable(report.root) : t.sfRuntimeReady(report.root))
+          : report.problem ?? t.sfRuntimeSlim('');
         sfInspectNote.classList.toggle('gsv-bad', !report.ok);
       } catch (err) {
         sfInspectNote.textContent = errText(err);
@@ -675,27 +679,35 @@ const voicePanel: WebUiPanel = {
       const report = sf.runtime;
       if (!sf.dir) sfInspectNote.textContent = t.sfRuntimeMissing;
       else if (!report) sfInspectNote.textContent = t.sfRuntimeMissing;
+      else if (report.ok && report.speechOnly) sfInspectNote.textContent = t.sfRuntimePortable(report.root);
       else if (report.ok) sfInspectNote.textContent = t.sfRuntimeReady(report.root);
-      else if (report.speechOnly) sfInspectNote.textContent = t.sfRuntimeSlim(report.problem ?? '');
+      else if (report.speechOnly) sfInspectNote.textContent = report.problem ?? t.sfRuntimeSlim('');
       else sfInspectNote.textContent = report.problem ?? '';
       sfInspectNote.classList.toggle('gsv-bad', !!report && !report.ok);
 
       const job = sf.job;
-      const working = job.phase === 'working';
-      const installed = !!report?.ok;
-      const managedReady = job.phase === 'ready';
+      const portable = sf.portable;
+      const fullWorking = job.phase === 'working';
+      const portableWorking = portable.job.phase === 'working';
+      const working = fullWorking || portableWorking;
+      const activeJob = fullWorking ? job : portableWorking ? portable.job : null;
+      const installed = !!sf.fullRuntime?.ok;
+      const managedReady = installed;
+      const portableInstalled = !!portable.runtime?.ok;
       sfInstallBtn.hidden = working || installed || managedReady;
+      sfInstallPortableBtn.hidden = working || portableInstalled;
       sfReinstallBtn.hidden = working || !!sf.configuredDir || (!installed && !managedReady);
       sfCancelBtn.hidden = !working;
-      if (working) {
+      if (activeJob) {
         sfJobNote.hidden = false;
         sfJobNote.classList.remove('gsv-bad');
-        const totalBytes = job.total || job.bytes;
-        sfJobNote.textContent = `${t.sfInstalling} ${sizeText(job.done)} / ${sizeText(totalBytes)}${job.detail ? ` · ${job.detail}` : ''}`;
-      } else if (job.phase === 'error' && !installed) {
+        const totalBytes = activeJob.total || activeJob.bytes;
+        sfJobNote.textContent = `${t.sfInstalling} ${sizeText(activeJob.done)} / ${sizeText(totalBytes)}${activeJob.detail ? ` · ${activeJob.detail}` : ''}`;
+      } else if ((job.phase === 'error' && !installed) || (portable.job.phase === 'error' && !portableInstalled)) {
         sfJobNote.hidden = false;
         sfJobNote.classList.add('gsv-bad');
-        sfJobNote.textContent = t.sfDownloadFailed(job.detail ?? '');
+        const err = job.phase === 'error' && !installed ? job.detail : portable.job.detail;
+        sfJobNote.textContent = t.sfDownloadFailed(err ?? '');
       } else {
         sfJobNote.hidden = true;
         sfJobNote.classList.remove('gsv-bad');
@@ -722,10 +734,11 @@ const voicePanel: WebUiPanel = {
       const busy = sf.switching || working;
       sfStartBtn.hidden = sv.phase === 'ready' || sv.phase === 'starting';
       sfStopBtn.hidden = sv.phase === 'stopped';
-      sfRestartBtn.hidden = sv.phase === 'stopped' && !installed;
+      sfRestartBtn.hidden = sv.phase === 'stopped' && !installed && !portableInstalled;
       sfStartBtn.disabled = busy || !sf.platformSupported;
       sfStopBtn.disabled = sf.switching;
       sfRestartBtn.disabled = busy || !sf.platformSupported;
+      sfInstallPortableBtn.disabled = busy || !sf.platformSupported;
       sfSwitchNote.hidden = !sf.lastSwitchError;
       if (sf.lastSwitchError) {
         sfSwitchNote.textContent = sf.lastSwitchError;
@@ -1719,8 +1732,9 @@ const voicesPanel: WebUiPanel = {
       if (!softvoice) return;
       const sf = s.softvoice;
       const busy = sf.switching || !sf.platformSupported;
+      const activePortable = sf.runtime?.speechOnly === true;
       const currentKey = sf.voiceKey || 'builtin';
-      sfVoiceCardNote.textContent = sf.switching ? t.sfSwitching : (sf.lastSwitchError ?? '');
+      sfVoiceCardNote.textContent = sf.switching ? t.sfSwitching : (sf.lastSwitchError ?? (activePortable ? t.sfPortableVoiceLimit : ''));
       sfVoiceCardNote.classList.toggle('gsv-bad', !!sf.lastSwitchError && !sf.switching);
       sfAddBtn.hidden = !sfForm.hidden;
       sfAddBtn.disabled = busy;
@@ -1750,7 +1764,7 @@ const voicesPanel: WebUiPanel = {
         else setPill(pill, current ? t.using : '', current ? 'on' : 'off');
         if (!current) {
           const useBtn = ui.button(t.use, { size: 'sm', onClick: () => { useBtn.disabled = true; confirmUse(key, name); } });
-          useBtn.disabled = busy || !valid;
+          useBtn.disabled = busy || !valid || (activePortable && key !== 'builtin');
           acts.append(useBtn);
         }
         if (removable) {

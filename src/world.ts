@@ -288,6 +288,7 @@ export class GptSovitsWorld implements World {
   private softvoice: SoftvoiceServer;
   /** SoftVoice 完整运行时的托管下载/安装任务。 */
   private readonly softvoiceJob: SoftvoiceJob;
+  private readonly softvoicePortableJob: SoftvoiceJob;
   /** SoftVoice 目录探测结果缓存（面板每秒轮询，5 秒内复用）。 */
   private softvoiceReportCache: { root: string; at: number; report: SoftvoiceRuntimeReport } | null = null;
   /** 正在切换 SoftVoice 音色：拒绝新句，避免排进旧/新音色。 */
@@ -406,6 +407,11 @@ export class GptSovitsWorld implements World {
     this.gsvJob = new GsvJob(() => opts.runtimesRoot(), async () => { this.hush(); await this.gsv.stop(); });
     this.softvoice = new SoftvoiceServer(this.log);
     this.softvoiceJob = new SoftvoiceJob(() => opts.runtimesRoot(), async () => { this.hush(); await this.softvoice.stop(); });
+    this.softvoicePortableJob = new SoftvoiceJob(
+      () => opts.runtimesRoot(),
+      async () => { this.hush(); await this.softvoice.stop(); },
+      'portable',
+    );
     this.player = new Player({
       device: () => opts.cfg.outputDevice,
       backend: () => opts.cfg.audioBackend ?? 'auto',
@@ -474,11 +480,24 @@ export class GptSovitsWorld implements World {
     return this.engine() === 'local' && this.localBackend() === 'softvoice';
   }
 
-  /** 生效的 SoftVoice 完整运行时目录：配置优先；留空时用托管下载的目录（若已装好）。 */
+  /** 生效的 SoftVoice 运行时目录：配置优先；否则托管完整版优先，其次托管便携版。 */
   private softvoiceRuntimeDir(): string {
     const configured = (this.cfg.softvoiceDir ?? '').trim();
     if (configured) return configured;
-    return this.softvoiceJob.status().phase === 'ready' ? this.softvoiceJob.dir() : '';
+    if (this.softvoiceJob.status().phase === 'ready') return this.softvoiceJob.dir();
+    return this.softvoicePortableJob.status().phase === 'ready' ? this.softvoicePortableJob.dir() : '';
+  }
+
+  /** 只检查托管完整目录（供面板区分「完整版已装」与「便携版已装」）。 */
+  private softvoiceFullReport(): SoftvoiceRuntimeReport | null {
+    const root = this.softvoiceJob.dir();
+    return existsSync(root) ? inspectSoftvoiceRuntime(root) : null;
+  }
+
+  /** 只检查托管便携目录。 */
+  private softvoicePortableReport(): SoftvoiceRuntimeReport | null {
+    const root = this.softvoicePortableJob.dir();
+    return existsSync(root) ? inspectSoftvoiceRuntime(root) : null;
   }
 
   /** SoftVoice 目录探测；缓存 5 秒，面板每秒轮询时不反复扫目录。 */
@@ -533,7 +552,9 @@ export class GptSovitsWorld implements World {
     if (process.platform !== 'win32') return false;
     const root = this.softvoiceRuntimeDir();
     if (!root) return false;
-    if (this.softvoiceReport()?.ok !== true) return false;
+    const report = this.softvoiceReport();
+    if (report?.ok !== true) return false;
+    if (report.speechOnly && this.softvoiceVoiceKey()) return false;
     return this.softvoicePackIssue() === null;
   }
 
@@ -576,6 +597,7 @@ export class GptSovitsWorld implements World {
     if (!root) return '还没有选择 SoftVoice 完整运行时目录，也没有安装托管运行时';
     const report = this.softvoiceReport();
     if (!report || !report.ok) return report?.problem ?? 'SoftVoice 完整运行时不可用';
+    if (report.speechOnly && this.softvoiceVoiceKey()) return '便携运行时只支持内置音色；请改用完整运行时，或切回内置音色';
     const packIssue = this.softvoicePackIssue();
     if (packIssue) return packIssue;
     return null;
@@ -1226,6 +1248,7 @@ export class GptSovitsWorld implements World {
       if (!root) return w.notInstalled;
       const report = this.softvoiceReport();
       if (!report || !report.ok) return w.error(report?.problem ?? 'SoftVoice 完整运行时不可用');
+      if (report.speechOnly && this.softvoiceVoiceKey()) return w.error('便携运行时只支持内置音色；请改用完整运行时，或切回内置音色');
       const packIssue = this.softvoicePackIssue();
       if (packIssue) return w.error(packIssue);
       if (this.url()) return w.available;
@@ -2093,6 +2116,7 @@ export class GptSovitsWorld implements World {
     this.weights.cancel();
     this.gsvJob.cancel();
     this.softvoiceJob.cancel();
+    this.softvoicePortableJob.cancel();
     const api = this.httpTts;
     this.httpTts = null;
     this.httpApiIssue = null;
@@ -2188,6 +2212,7 @@ export class GptSovitsWorld implements World {
     if (engine === 'none') return false;
     if (engine === 'cloud') return this.cloudReady();
     if (this.softvoiceActive()) return this.softvoiceIssue() === null && (!!this.url() || this.canStart());
+
     return !!this.url() || this.canStart();
   }
 
@@ -2382,8 +2407,10 @@ export class GptSovitsWorld implements World {
   /** 本地资源是否已装好（不看训练维护开关）；「已停止」和「未安装」的文案靠它区分。 */
   private localResourcesReady(): boolean {
     if (this.softvoiceActive()) {
+      const report = this.softvoiceReport();
       return process.platform === 'win32' && !!this.softvoiceRuntimeDir()
-        && this.softvoiceReport()?.ok === true && this.softvoicePackIssue() === null;
+        && report?.ok === true && this.softvoicePackIssue() === null
+        && !(report.speechOnly && this.softvoiceVoiceKey());
     }
     if (this.gsvActive()) return !!this.cfg.gsvCppUrl.trim() || this.gsvReport()?.ok === true;
     const b = this.backend();
@@ -2525,6 +2552,7 @@ export class GptSovitsWorld implements World {
     const report = inspectSoftvoiceRuntime(root);
     if (!report.ok) throw new Error(report.problem ?? 'SoftVoice 完整运行时不可用');
     this.softvoicePresets();
+    if (report.speechOnly && key) throw new Error('便携运行时只支持内置音色；请改用完整运行时，或切回内置音色');
     let voicePackDir: string | null = null;
     if (key) voicePackDir = readSoftvoicePack(this.opts.dataDir, key).dir;
     return {
@@ -2675,6 +2703,9 @@ export class GptSovitsWorld implements World {
     const trimmed = rawKey.trim();
     const key = trimmed === 'builtin' ? '' : trimmed;
     this.softvoicePresets();
+    if (key && this.softvoiceReport()?.speechOnly) {
+      throw new Error('便携运行时只支持内置音色；请改用完整运行时，或切回内置音色');
+    }
     if (key) readSoftvoicePack(this.opts.dataDir, key); // 不存在/损坏直接抛出
     const prevKey = this.softvoiceVoiceKey();
     if (key === prevKey && this.softvoice.state().phase === 'ready' && this.warmed) {
@@ -3576,6 +3607,22 @@ export class GptSovitsWorld implements World {
       }
       case 'softvoiceCancelInstall':
         this.softvoiceJob.cancel();
+        this.softvoicePortableJob.cancel();
+        return this.panelState();
+      case 'softvoiceInstallPortable': {
+        if (this.softvoiceSwitching) throw new Error('正在切换 SoftVoice 音色，请稍后');
+        if (process.platform !== 'win32') throw new Error('SoftVoice 便携运行时目前只有 Windows x64 版');
+        void this.softvoicePortableJob.install().then(() => {
+          if (this.softvoicePortableJob.status().phase === 'ready') {
+            this.softvoiceFailedSpec = null;
+            this.softvoiceLastSwitchError = null;
+            this.maybeAutoStartSoftvoice();
+          }
+        });
+        return this.panelState();
+      }
+      case 'softvoiceCancelInstallPortable':
+        this.softvoicePortableJob.cancel();
         return this.panelState();
       case 'softvoiceStart': {
         if (process.platform !== 'win32') throw new Error('SoftVoice 仅支持 Windows 10/11 x64 + Vulkan；当前平台不可用');
@@ -3819,7 +3866,13 @@ export class GptSovitsWorld implements World {
         configuredDir: this.cfg.softvoiceDir ?? '',
         managedDir: this.softvoiceJob.dir(),
         runtime: this.softvoiceReport(),
+        fullRuntime: this.softvoiceFullReport(),
         job: { ...this.softvoiceJob.status(), dir: this.softvoiceJob.dir(), bytes: this.softvoiceJob.bytes() },
+        portable: {
+          dir: this.softvoicePortableJob.dir(),
+          runtime: this.softvoicePortableReport(),
+          job: { ...this.softvoicePortableJob.status(), dir: this.softvoicePortableJob.dir(), bytes: this.softvoicePortableJob.bytes() },
+        },
         server: { ...this.softvoice.snapshot(), warming: this.warming, warmed: this.warmed },
         voiceKey: this.softvoiceVoiceKey() || 'builtin',
         activeVoiceKey: this.softvoice.state().phase === 'ready'
@@ -3921,7 +3974,7 @@ export class GptSovitsWorld implements World {
         items.push({ id: entry.name, kind: 'stale', dir: path, bytes: GSV_EXTRACT_BYTES, estimated: true });
       }
     }
-    // SoftVoice 托管完整运行时（用户自备的 softvoiceDir 不在托管目录，永不统计/删除）。
+    // SoftVoice 托管完整/便携运行时（用户自备的 softvoiceDir 不在托管目录，永不统计/删除）。
     const softRoot = join(this.opts.runtimesRoot(), 'softvoice');
     try { entries = readdirSync(softRoot, { withFileTypes: true }); } catch { entries = []; }
     for (const entry of entries) {
@@ -3932,6 +3985,12 @@ export class GptSovitsWorld implements World {
       } else if (entry.name === `${SOFTVOICE_VERSION}.partial`) {
         items.push({ id: entry.name, kind: 'softvoice-partial', dir: path, bytes: topLevelBytes(path), estimated: true });
       } else if (entry.name.startsWith(`${SOFTVOICE_VERSION}.old-`)) {
+        items.push({ id: entry.name, kind: 'stale', dir: path, bytes: SOFTVOICE_EXTRACT_BYTES, estimated: true });
+      } else if (entry.name === `${SOFTVOICE_VERSION}-portable`) {
+        items.push({ id: entry.name, kind: 'softvoice-portable', dir: path, bytes: SOFTVOICE_EXTRACT_BYTES, estimated: true });
+      } else if (entry.name === `${SOFTVOICE_VERSION}-portable.partial`) {
+        items.push({ id: entry.name, kind: 'softvoice-portable-partial', dir: path, bytes: topLevelBytes(path), estimated: true });
+      } else if (entry.name.startsWith(`${SOFTVOICE_VERSION}-portable.old-`)) {
         items.push({ id: entry.name, kind: 'stale', dir: path, bytes: SOFTVOICE_EXTRACT_BYTES, estimated: true });
       }
     }
@@ -3969,7 +4028,7 @@ export class GptSovitsWorld implements World {
 export type { GpuVendor } from './gpu.ts';
 
 /** 「已安装模型」里的一项：运行时档、没下完的运行时、旧运行时残留、GPT-SoVITS 权重，或 gsv.cpp 一键包。 */
-export type UsageKind = 'runtime' | 'partial' | 'stale' | 'weights' | 'gsv' | 'gsv-partial' | 'softvoice' | 'softvoice-partial';
+export type UsageKind = 'runtime' | 'partial' | 'stale' | 'weights' | 'gsv' | 'gsv-partial' | 'softvoice' | 'softvoice-partial' | 'softvoice-portable' | 'softvoice-portable-partial';
 
 export interface UsageItem {
   /** 目录名：`cuda` / `rocm` / `cpu` / `cuda.partial` / `cuda.old-…` / `weights`。 */
@@ -4057,7 +4116,15 @@ export interface PanelState {
     configuredDir: string;
     managedDir: string;
     runtime: SoftvoiceRuntimeReport | null;
+    /** 托管完整运行时目录的探测结果（即使当前生效的是便携版也单独给出）。 */
+    fullRuntime: SoftvoiceRuntimeReport | null;
     job: JobState & { dir: string; bytes: number };
+    /** 可选下载的便携运行时（固定音色，仅内置音色；独立目录，可单独删除）。 */
+    portable: {
+      dir: string;
+      runtime: SoftvoiceRuntimeReport | null;
+      job: JobState & { dir: string; bytes: number };
+    };
     server: SoftvoiceSnapshot & { warming: boolean; warmed: boolean };
     /** 配置里选中的音色 key（'' 以 builtin 表示）。 */
     voiceKey: string;

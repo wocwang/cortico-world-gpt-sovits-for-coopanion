@@ -541,11 +541,9 @@ worlds.qqbot.voice.tts       = true
 [SoftVoice / coopanion-soft-voice v0.5.8](https://github.com/scarlet20252025-cloud/coopanion-soft-voice/tree/v0.5.8)
 的 Qwen3-TTS 0.6B Base Q8 Vulkan 运行时（原生引擎为 qwentts.cpp `51512f1`）：
 
-- **完整运行时**：必须使用完整运行时（含 `spk_enc` / `tok_enc` 的完整 Q8 模型）；上游官方
-  v0.5.8 便携包是固定音色精简便携包，插件会明确拒绝并提示改用完整运行时。
-- **托管下载**：「下载并安装完整运行时（约 2.4 GB）」会下载上游 v0.5.8 便携包（GitHub + 加速前缀），
-  再从 hf-mirror 下载完整 talker / tokenizer Q8 GGUF（Hugging Face 兜底），替换精简模型并生成
-  `native-runtime.json` 到 `runtimes/softvoice/0.5.8/`；不修改用户自己选择的运行时目录。
+- **完整运行时 vs 便携版**：完整运行时含 `spk_enc` / `tok_enc` 完整 Q8 模型，支持内置音色、4 个预设与自建音色包；便携版（`speechOnly`）只保留固定内置音色，体积更小但不能用预设/自建音色。
+- **托管下载**：「下载完整运行时（推荐，约 1.3 GB）」首选从魔搭仓库 [`wocwang/softvoice-for-coopanion`](https://www.modelscope.cn/models/wocwang/softvoice-for-coopanion) 下载完整整包并解压到 `runtimes/softvoice/0.5.8/`；失败时自动退回「上游 v0.5.8 便携包（GitHub + 加速前缀）+ hf-mirror 完整 Q8 模型替换」旧流程。
+  另提供可选的「下载便携版（固定音色，约 1.1 GB）」，装到独立的 `runtimes/softvoice/0.5.8-portable/`；完整版与便携版可在「已安装模型」里分别删除，互不影响；不修改用户自己选择的运行时目录。
   也可以直接填写已有的完整运行时目录（含 `native-runtime.json`）；路径必须是纯英文/ASCII（上游 Windows 原生文件接口限制），含中文时会被拒绝并提示把运行时移到英文路径。
 - **全局路径提示**：「语音」页与「音色」页顶部会对所有本地模型/运行时目录做检查（托管 `runtimesRoot`/`modelsRoot`、GPT-SoVITS 自备目录、gsv.cpp 目录、SoftVoice 目录）；检测到中文或非 ASCII 字符时给出全局提示，SoftVoice 直接拒绝启动，GPT-SoVITS 与 gsv.cpp 仅提示不拦截。权重文件、参考音频与保存目录不在检查范围。
 - **音色包**：支持内置 `soft-child-design-2`、随包 4 个预设音色（复用 GPT-SoVITS 的中文参考音频：`xll`、`dfy`、`female`、`male`，随 npm 包分发、无需额外下载或魔搭）与自建音色包（3–15 秒、24 kHz 单声道 PCM16 WAV + 准确转录，

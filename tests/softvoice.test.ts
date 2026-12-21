@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import { afterAll, describe, expect, it } from 'vitest';
-import { SOFTVOICE_DOWNLOAD_BYTES } from '../src/catalog.ts';
-import { SoftvoiceJob, softvoiceFullRuntimeConfig } from '../src/softvoice-install.ts';
+import { SOFTVOICE_COMPLETE_RUNTIME, SOFTVOICE_DOWNLOAD_BYTES, SOFTVOICE_LEGACY_DOWNLOAD_BYTES, SOFTVOICE_PORTABLE_DOWNLOAD_BYTES } from '../src/catalog.ts';
+import { SoftvoiceJob, softvoiceFullRuntimeConfig, softvoicePortableRuntimeConfig } from '../src/softvoice-install.ts';
 import {
   SoftvoiceServer,
   SoftvoiceUnsupportedLanguage,
@@ -185,11 +185,12 @@ describe('SoftVoice 运行时检查', () => {
     expect(report.models).toBe(join(root, 'models'));
   });
 
-  it('固定音色精简运行时（speechOnly）明确拒绝', () => {
+  it('托管安装的便携运行时（speechOnly）可识别为固定音色运行时，不再是完整版', () => {
     const report = inspectSoftvoiceRuntime(runtimeDir({ speechOnly: true }), 'win32');
-    expect(report.ok).toBe(false);
+    expect(report.ok).toBe(true);
     expect(report.full).toBe(false);
-    expect(report.problem).toContain('精简');
+    expect(report.speechOnly).toBe(true);
+    expect(report.problem).toBeNull();
   });
 
   it('缺模型、缺 Python、dir 不存在、非 Windows 都给明确原因', () => {
@@ -205,7 +206,7 @@ describe('SoftVoice 运行时检查', () => {
     expect(inspectSoftvoiceRuntime('D:/中文目录/runtime', 'win32').problem).toContain('中文');
   });
 
-  it('portable-manifest 中未激活的 speechOnly 便携包也会被拒绝', () => {
+  it('上游原始便携包缺少 native-runtime.json 时拒绝，提示用插件下载便携版或完整运行时', () => {
     const root = tempDir('softvoice-portable-');
     writeFileSync(join(root, 'portable-manifest.json'), JSON.stringify({
       version: '0.5.8',
@@ -214,7 +215,8 @@ describe('SoftVoice 运行时检查', () => {
     const report = inspectSoftvoiceRuntime(root, 'win32');
     expect(report.ok).toBe(false);
     expect(report.full).toBe(false);
-    expect(report.problem).toContain('精简');
+    expect(report.speechOnly).toBe(true);
+    expect(report.problem).toContain('native-runtime.json');
     expect(report.version).toBe('0.5.8');
   });
 });
@@ -661,9 +663,9 @@ describe('SoftvoiceServer（伪 worker）', () => {
 
   it('无效运行时目录启动失败', async () => {
     const server = new SoftvoiceServer(log, () => {}, { pollMs: 10, readyTimeoutMs: 500 });
-    await server.start({ dir: runtimeDir({ speechOnly: true }) });
+    await server.start({ dir: runtimeDir({ missingModel: true }) });
     expect(server.state().phase).toBe('error');
-    expect(server.state().detail ?? '').toContain('精简');
+    expect(server.state().detail ?? '').toContain('缺文件');
   });
 });
 
@@ -697,11 +699,28 @@ describe('SoftVoice 托管下载配置', () => {
     expect(config.dllSha256).toBe('abc');
   });
 
-  it('下载清单包含便携包与两个完整 Q8 模型，路径越界会被拒绝', () => {
-    expect(SOFTVOICE_DOWNLOAD_BYTES).toBe(1_169_757_822 + 992_615_488 + 291_150_624);
+  it('下载清单首选完整整包，便携版与旧流程单独计量，路径越界会被拒绝', () => {
+    expect(SOFTVOICE_DOWNLOAD_BYTES).toBe(SOFTVOICE_COMPLETE_RUNTIME.bytes);
+    expect(SOFTVOICE_PORTABLE_DOWNLOAD_BYTES).toBe(1_169_757_822);
+    expect(SOFTVOICE_LEGACY_DOWNLOAD_BYTES).toBe(1_169_757_822 + 992_615_488 + 291_150_624);
     const job = new SoftvoiceJob(() => tempDir('softvoice-job-'));
     expect(job.dir()).toMatch(/softvoice[\\/]0\.5\.8$/);
     expect(job.bytes()).toBe(SOFTVOICE_DOWNLOAD_BYTES);
+    const portable = new SoftvoiceJob(() => tempDir('softvoice-job-'), async () => {}, 'portable');
+    expect(portable.dir()).toMatch(/softvoice[\\/]0\.5\.8-portable$/);
+    expect(portable.bytes()).toBe(SOFTVOICE_PORTABLE_DOWNLOAD_BYTES);
     expect(() => softvoiceFullRuntimeConfig('D:/runtime', { dll: '../evil.dll' })).toThrow(/越界/);
+  });
+
+  it('便携配置保留 speechOnly，完整配置去掉 speechOnly', () => {
+    const root = 'D:/rt';
+    const runtime = {
+      dll: 'native/libqwen.dll', model: 'models/model-speech-only-Q8.gguf', codec: 'models/codec-speech-only-Q8.gguf',
+      speechOnly: { format: 1, hashes: { model: 'a', codec: 'b' } },
+    };
+    const portable = softvoicePortableRuntimeConfig(root, runtime);
+    expect(portable.speechOnly).toEqual({ format: 1, hashes: { model: 'a', codec: 'b' } });
+    expect(portable.dll).toBe('D:\\rt\\native\\libqwen.dll');
+    expect(softvoiceFullRuntimeConfig(root, runtime)).not.toHaveProperty('speechOnly');
   });
 });

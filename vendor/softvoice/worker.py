@@ -315,6 +315,7 @@ class SoftvoiceEngine:
         self.reference_text = ""
         self.reference_path: Path | None = None
         self.config: dict = {}
+        self.speech_only = False
         self.device_name = None
         self.device_type = None
         self.dll = None
@@ -598,18 +599,26 @@ class SoftvoiceEngine:
             self.voice_info["name"] = VOICE_NAME_BUILTIN
             # 内置音色只读复用运行时现有缓存（若有），不往运行时目录写任何文件。
             features = None
-            try:
-                cache = reference_cache.cache_path(self.runtime, config, self.reference_path)
-                features = reference_cache.read(cache)
-            except Exception:
-                features = None
-            if features is None:
-                try:
-                    soundfile = importlib.import_module("soundfile")
-                except Exception as exc:  # noqa: BLE001
-                    raise RuntimeError(f"运行时缺少 soundfile，无法提取内置音色特征：{exc}") from exc
-                embedding, codes, frames = self._extract_features(abi, soundfile)
+            if config.get("speechOnly"):
+                # 便携运行时已裁掉音色编码器，只能读取随包的固定音色特征。
+                feature_path = self.runtime / "voice-features.json"
+                if feature_path.is_file():
+                    features = reference_cache.read(feature_path)
+                if features is None:
+                    raise RuntimeError("便携运行时缺少内置音色特征文件 voice-features.json；请重新安装便携运行时或改用完整运行时")
             else:
+                try:
+                    cache = reference_cache.cache_path(self.runtime, config, self.reference_path)
+                    features = reference_cache.read(cache)
+                except Exception:
+                    features = None
+                if features is None:
+                    try:
+                        soundfile = importlib.import_module("soundfile")
+                    except Exception as exc:  # noqa: BLE001
+                        raise RuntimeError(f"运行时缺少 soundfile，无法提取内置音色特征：{exc}") from exc
+                    embedding, codes, frames = self._extract_features(abi, soundfile)
+            if features is not None:
                 embedding, codes, frames = features
         raw_frames = int(frames)
         padded_codes, padded_frames, applied = self._apply_ref_pad(list(codes), raw_frames)
@@ -633,8 +642,10 @@ class SoftvoiceEngine:
             raise RuntimeError(f"native-runtime.json 无法读取：{exc}") from exc
         if not isinstance(raw_config, dict):
             raise RuntimeError("native-runtime.json 格式不正确")
-        if raw_config.get("speechOnly"):
-            raise RuntimeError("这是固定音色精简运行时（speechOnly），不能提取新音色；请改用完整运行时")
+        speech_only = bool(raw_config.get("speechOnly"))
+        if speech_only and self.voice_pack_dir:
+            raise RuntimeError("这是固定音色的便携运行时（speechOnly），只能使用内置音色；请改用完整运行时，或切回内置音色")
+        self.speech_only = speech_only
 
         stage("validating", "正在检查运行时与模型文件")
         pkg, native_engine, abi, runtime_config, reference_cache, voice_pack = _import_runtime_package(runtime)
@@ -651,8 +662,6 @@ class SoftvoiceEngine:
         stage("validating", "正在校验模型哈希与参考音频")
         # 不往只读运行时目录写缓存；指定 --verify-cache 时把校验回执放到插件数据目录。
         config = self._settings_with_verify_cache(native_engine, runtime, device_name=self.device_name)
-        if config.get("speechOnly"):
-            raise RuntimeError("这是固定音色精简运行时（speechOnly），不能提取新音色；请改用完整运行时")
         self.config = config
         self.device_name = str(config.get("deviceName", self.device_name))
         self.device_type = config.get("deviceType", self.device_type)

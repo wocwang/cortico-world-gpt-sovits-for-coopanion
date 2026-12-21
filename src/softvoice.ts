@@ -157,8 +157,8 @@ export function softvoicePathProblem(input: string): string | null {
 }
 
 /**
- * 只读检查完整运行时目录。识别 `native-runtime.json`，也识别未激活的便携包
- * `portable-manifest.json`（便携包自带 `speechOnly` 时明确拒绝）。
+ * 只读检查 SoftVoice 运行时目录：完整运行时（含音色编码器）或托管安装的便携运行时
+ * （`speechOnly`，仅内置音色）。上游原始便携包没有 native-runtime.json，不会被当作可用目录。
  */
 export function inspectSoftvoiceRuntime(input: string, platform: NodeJS.Platform = process.platform): SoftvoiceRuntimeReport {
   const root = input.trim();
@@ -215,9 +215,9 @@ export function inspectSoftvoiceRuntime(input: string, platform: NodeJS.Platform
   const codec = resolvePath(cfg.codec);
   const models = model ? dirname(model) : null;
 
-  if (speechOnly) {
+  if (speechOnly && !isFile(nativePath)) {
     return {
-      root, ok: false, problem: '这是固定音色精简运行时（speechOnly），不能导入或提取新音色；请改用完整运行时（需要含 spk_enc / tok_enc 的完整 Q8 模型）',
+      root, ok: false, problem: '检测到上游精简便携包，但缺少 native-runtime.json；请用面板「下载便携版」由插件生成配置，或改用完整运行时',
       version, full: false, python, models, config: configPath, model, codec, dll, speechOnly: true,
     };
   }
@@ -228,6 +228,13 @@ export function inspectSoftvoiceRuntime(input: string, platform: NodeJS.Platform
   if (!codec || !isFile(codec)) missing.push('Tokenizer/Codec 模型');
   if (!python) missing.push('Python（.runtime-native/venv/Scripts/python.exe 或 runtime/python/python.exe）');
   const problem = missing.length ? `运行时缺文件：${missing.join('、')}` : null;
+
+  if (speechOnly) {
+    return {
+      root, ok: problem === null, problem, version, full: false, python, models,
+      config: configPath, model, codec, dll, speechOnly: true,
+    };
+  }
 
   return {
     root, ok: problem === null, problem, version, full: true, python, models,

@@ -1,17 +1,17 @@
 /**
- * SoftVoice（轻核语音）完整运行时的托管下载与安装。
+ * SoftVoice（轻核语音）运行时的托管下载与安装。
  *
- * 上游 v0.5.8 官方 Release 是固定音色 speechOnly 精简便携包；这里按上游
- * `scripts/setup_native.py` 钉住的同一组完整 Q8 GGUF 模型替换掉精简模型，
- * 生成去掉 `speechOnly` 的完整 `native-runtime.json`，从而无需在本机安装
- * LLVM MinGW / CMake / Vulkan SDK 编译 qwentts.cpp，也能支持自建音色包。
+ * - 首选「完整运行时整包」（ModelScope，约 1.27 GB）：解压即包含完整 Q8 模型与
+ *   可提取音色特征的编码器（spk_enc / tok_enc），支持内置/预设/自建音色；
+ * - 可选「上游便携包」（固定音色 speechOnly，约 1.17 GB）：装到独立目录，仅内置音色；
+ * - 兜底：完整整包失败时，按旧流程下载上游便携包并从 hf-mirror 拉完整 Q8 模型替换。
  *
  * 与 gsv.cpp 安装器同一套规矩：下到 `<目录>.partial/`、校验 SHA-256、解压、
  * 检查布局，最后整体改名到位；只写插件托管的运行时目录，不碰用户自备目录。
  */
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { SOFTVOICE_DOWNLOAD_BYTES, SOFTVOICE_FULL_MODELS, SOFTVOICE_PORTABLE, SOFTVOICE_VERSION } from './catalog.ts';
+import { SOFTVOICE_COMPLETE_RUNTIME, SOFTVOICE_DOWNLOAD_BYTES, SOFTVOICE_FULL_MODELS, SOFTVOICE_LEGACY_DOWNLOAD_BYTES, SOFTVOICE_PORTABLE, SOFTVOICE_PORTABLE_DOWNLOAD_BYTES, SOFTVOICE_VERSION, type PinnedFile } from './catalog.ts';
 import { assertFreeSpace, extract, fetchVerified, Job, removeTreeSafely, sourceLabel } from './install.ts';
 import { inspectSoftvoiceRuntime, softvoicePathProblem } from './softvoice.ts';
 
@@ -29,16 +29,18 @@ function runtimeRelative(root: string, value: unknown, fallback: string): string
 }
 
 /**
- * 生成托管完整运行时的 `native-runtime.json`（纯函数，便于单测）：
- * 去掉 `speechOnly`、切到完整模型与绝对路径、补齐 DLL 目录，清掉便携包的设备字段。
+ * 生成托管运行时的 `native-runtime.json`（纯函数，便于单测）：
+ * 切到绝对路径、补齐 DLL 目录，清掉便携包的设备字段。
+ * `keepSpeechOnly=false`（默认，完整版）时去掉 `speechOnly`；便携版保留该段。
  */
 export function softvoiceFullRuntimeConfig(
   targetRoot: string,
   portableRuntime: Record<string, unknown>,
+  keepSpeechOnly = false,
 ): Record<string, unknown> {
   const root = resolve(targetRoot);
   const cfg: Record<string, unknown> = { ...portableRuntime };
-  delete cfg.speechOnly;
+  if (!keepSpeechOnly) delete cfg.speechOnly;
   delete cfg.deviceIndex;
   delete cfg.deviceName;
   delete cfg.deviceType;
@@ -65,6 +67,18 @@ export function softvoiceFullRuntimeConfig(
   return cfg;
 }
 
+/** 便携运行时配置：保留 `speechOnly` 段（固定内置音色、不可提取新音色）。 */
+export function softvoicePortableRuntimeConfig(
+  targetRoot: string,
+  portableRuntime: Record<string, unknown>,
+): Record<string, unknown> {
+  const cfg = softvoiceFullRuntimeConfig(targetRoot, portableRuntime, true);
+  if (!cfg.speechOnly || typeof cfg.speechOnly !== 'object' || Array.isArray(cfg.speechOnly)) {
+    throw new Error('便携清单缺少 speechOnly 配置');
+  }
+  return cfg;
+}
+
 function moveFile(source: string, target: string): void {
   mkdirSync(dirname(target), { recursive: true });
   rmSync(target, { force: true });
@@ -77,21 +91,26 @@ function moveFile(source: string, target: string): void {
   }
 }
 
+export type SoftvoiceInstallKind = 'full' | 'portable';
+
 export class SoftvoiceJob extends Job {
   constructor(
     private readonly root: () => string,
     /** 替换目录前调用：Windows 上 worker 开着会锁住 DLL/模型文件。 */
     private readonly beforeReplace: () => Promise<void> = async () => {},
+    private readonly kind: SoftvoiceInstallKind = 'full',
   ) {
     super();
   }
 
+  /** 完整版与便携版装在不同目录，可在「已安装模型」里分别删除。 */
   dir(): string {
-    return join(this.root(), 'softvoice', SOFTVOICE_VERSION);
+    const base = join(this.root(), 'softvoice', SOFTVOICE_VERSION);
+    return this.kind === 'portable' ? `${base}-portable` : base;
   }
 
   bytes(): number {
-    return SOFTVOICE_DOWNLOAD_BYTES;
+    return this.kind === 'portable' ? SOFTVOICE_PORTABLE_DOWNLOAD_BYTES : SOFTVOICE_DOWNLOAD_BYTES;
   }
 
   protected present(): boolean {
@@ -99,111 +118,32 @@ export class SoftvoiceJob extends Job {
   }
 
   protected async work(signal: AbortSignal): Promise<void> {
-    if (process.platform !== 'win32') throw new Error('SoftVoice 完整运行时目前只有 Windows x64 版');
-    const dir = this.dir();
-    const pathIssue = softvoicePathProblem(dir);
-    if (pathIssue) throw new Error(pathIssue);
-    const partial = `${dir}.partial`;
-    rmSync(partial, { recursive: true, force: true });
-    mkdirSync(partial, { recursive: true });
-    assertFreeSpace(dir, SOFTVOICE_DOWNLOAD_BYTES);
+    if (this.kind === 'portable') return this.workPortable(signal);
+    return this.workFull(signal);
+  }
 
-    const total = SOFTVOICE_DOWNLOAD_BYTES;
-    this.state.total = total;
-    this.state.done = 0;
-    let completed = 0;
+  private async fetchAsset(asset: PinnedFile, partial: string, signal: AbortSignal, before: number): Promise<string> {
+    const dest = join(partial, '.downloads', asset.path);
+    mkdirSync(dirname(dest), { recursive: true });
+    this.state.detail = asset.path;
+    await fetchVerified(
+      asset.sources,
+      dest,
+      asset.bytes,
+      asset.sha256,
+      (n) => { this.state.done = Math.min(this.state.total, this.state.done + n); },
+      signal,
+      {
+        resume: true,
+        onStart: (size) => { this.state.done = Math.min(this.state.total, before + size); },
+        onSource: (url) => { this.state.detail = `${asset.path} · 来源 ${sourceLabel(url)}`; },
+      },
+    );
+    this.state.done = Math.min(this.state.total, before + asset.bytes);
+    return dest;
+  }
 
-    const download = async (asset: typeof SOFTVOICE_PORTABLE): Promise<string> => {
-      const dest = join(partial, '.downloads', asset.path);
-      mkdirSync(dirname(dest), { recursive: true });
-      this.state.detail = `${asset.path}`;
-      await fetchVerified(
-        asset.sources,
-        dest,
-        asset.bytes,
-        asset.sha256,
-        (n) => { this.state.done = Math.min(total, this.state.done + n); },
-        signal,
-        {
-          resume: true,
-          onStart: (size) => { this.state.done = Math.min(total, completed + size); },
-          onSource: (url) => { this.state.detail = `${asset.path} · 来源 ${sourceLabel(url)}`; },
-        },
-      );
-      completed += asset.bytes;
-      this.state.done = Math.min(total, completed);
-      return dest;
-    };
-
-    const archive = await download(SOFTVOICE_PORTABLE);
-    this.state.detail = '正在解压上游便携包';
-    await extract(archive, partial);
-    rmSync(archive, { force: true });
-
-    const portableManifestPath = join(partial, 'portable-manifest.json');
-    if (!existsSync(portableManifestPath)) {
-      throw new Error('上游便携包缺少 portable-manifest.json，无法生成完整运行时配置');
-    }
-    let portable: { runtime?: unknown };
-    try {
-      portable = JSON.parse(readFileSync(portableManifestPath, 'utf8')) as { runtime?: unknown };
-    } catch {
-      throw new Error('上游便携包的 portable-manifest.json 无法解析');
-    }
-    const portableRuntime = portable.runtime;
-    if (!portableRuntime || typeof portableRuntime !== 'object' || Array.isArray(portableRuntime)) {
-      throw new Error('上游便携包缺少 runtime 配置');
-    }
-    const runtime = portableRuntime as Record<string, unknown>;
-
-    const relDll = runtimeRelative(partial, runtime.dll, 'native/libqwen.dll');
-    const relModel = runtimeRelative(partial, runtime.model, 'models/model-speech-only-Q8.gguf');
-    const relCodec = runtimeRelative(partial, runtime.codec, 'models/codec-speech-only-Q8.gguf');
-    if (!existsSync(join(partial, relDll))) throw new Error('上游便携包缺少推理引擎 DLL');
-    if (!existsSync(join(partial, relModel)) || !existsSync(join(partial, relCodec))) {
-      throw new Error('上游便携包缺少语音模型文件');
-    }
-
-    // 下载完整 Q8 模型并按上游便携包原本引用的模型路径替换掉 speechOnly 文件。
-    const downloadedModels: string[] = [];
-    for (const asset of SOFTVOICE_FULL_MODELS) {
-      const path = await download(asset);
-      downloadedModels.push(path);
-    }
-    const talker = downloadedModels.find((p) => p.toLowerCase().includes('talker'));
-    const tokenizer = downloadedModels.find((p) => p.toLowerCase().includes('tokenizer'));
-    if (!talker || !tokenizer) throw new Error('缺少完整 Q8 模型文件');
-    this.state.detail = '正在用完整 Q8 模型替换精简模型';
-    moveFile(talker, join(partial, relModel));
-    moveFile(tokenizer, join(partial, relCodec));
-    rmSync(join(partial, '.downloads'), { recursive: true, force: true });
-
-    // native-runtime.json 写最终托管目录的绝对路径（改名后即生效）。
-    const fullRuntime = {
-      ...runtime,
-      dll: relDll,
-      model: relModel,
-      codec: relCodec,
-      speechOnly: undefined,
-    };
-    const config = softvoiceFullRuntimeConfig(dir, fullRuntime);
-    writeFileSync(join(partial, 'native-runtime.json'), `${JSON.stringify(config, null, 2)}\n`, 'utf8');
-    writeFileSync(join(partial, 'cortico-softvoice.json'), JSON.stringify({
-      id: 'softvoice',
-      version: SOFTVOICE_VERSION,
-      upstream: 'scarlet20252025-cloud/coopanion-soft-voice',
-      models: SOFTVOICE_FULL_MODELS.map((m) => ({ file: m.path, bytes: m.bytes, sha256: m.sha256 })),
-    }, null, 2));
-
-    // 基础布局检查：最终配置里的 dll/model/codec 在 partial 里必须已经存在。
-    for (const key of ['dll', 'model', 'codec'] as const) {
-      const target = resolve(String(config[key]));
-      const relTarget = runtimeRelative(dir, target, '');
-      if (!relTarget || !existsSync(join(partial, relTarget))) {
-        throw new Error(`安装后的完整运行时缺少 ${key}：${target}`);
-      }
-    }
-
+  private async replaceDir(dir: string, partial: string): Promise<void> {
     this.state.detail = '正在替换 SoftVoice 运行时目录';
     await this.beforeReplace();
     let stale: string | null = null;
@@ -227,5 +167,191 @@ export class SoftvoiceJob extends Job {
     if (stale) {
       try { removeTreeSafely(stale); } catch { /* 清不掉就留着，不影响这次安装 */ }
     }
+  }
+
+  private async workFull(signal: AbortSignal): Promise<void> {
+    if (process.platform !== 'win32') throw new Error('SoftVoice 完整运行时目前只有 Windows x64 版');
+    const dir = this.dir();
+    const pathIssue = softvoicePathProblem(dir);
+    if (pathIssue) throw new Error(pathIssue);
+    const partial = `${dir}.partial`;
+    rmSync(partial, { recursive: true, force: true });
+    mkdirSync(partial, { recursive: true });
+    // 完整整包 + 解压峰值，以及旧流程下载两段；按较大的需求预先检查磁盘。
+    assertFreeSpace(dir, SOFTVOICE_LEGACY_DOWNLOAD_BYTES);
+    this.state.total = SOFTVOICE_COMPLETE_RUNTIME.bytes;
+    this.state.done = 0;
+
+    let completeError = '';
+    try {
+      // 首选：本仓整理的完整运行时整包（ModelScope）。
+      const archive = await this.fetchAsset(SOFTVOICE_COMPLETE_RUNTIME, partial, signal, 0);
+      this.state.detail = '正在解压完整运行时';
+      await extract(archive, partial);
+      rmSync(archive, { force: true });
+      const configPath = join(partial, 'native-runtime.json');
+      if (!existsSync(configPath)) throw new Error('完整运行时包缺少 native-runtime.json');
+      let raw: unknown;
+      try {
+        raw = JSON.parse(readFileSync(configPath, 'utf8'));
+      } catch {
+        throw new Error('完整运行时包的 native-runtime.json 无法解析');
+      }
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('完整运行时包的 native-runtime.json 格式不正确');
+      if ((raw as Record<string, unknown>).speechOnly) throw new Error('完整运行时包里仍是固定音色精简模型');
+      const config = softvoiceFullRuntimeConfig(dir, raw as Record<string, unknown>);
+      for (const key of ['dll', 'model', 'codec'] as const) {
+        const rel = runtimeRelative(dir, config[key], '');
+        if (!rel || !existsSync(join(partial, rel))) throw new Error(`完整运行时包缺少 ${key}：${String(config[key])}`);
+      }
+      writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+      writeFileSync(join(partial, 'cortico-softvoice.json'), JSON.stringify({
+        id: 'softvoice',
+        version: SOFTVOICE_VERSION,
+        upstream: 'scarlet20252025-cloud/coopanion-soft-voice',
+        source: 'full-archive',
+        archive: {
+          file: SOFTVOICE_COMPLETE_RUNTIME.path,
+          bytes: SOFTVOICE_COMPLETE_RUNTIME.bytes,
+          sha256: SOFTVOICE_COMPLETE_RUNTIME.sha256,
+        },
+      }, null, 2));
+      await this.replaceDir(dir, partial);
+      return;
+    } catch (err) {
+      if (signal.aborted) throw err;
+      completeError = err instanceof Error ? err.message : String(err);
+      // 完整包失败（还没上传/网络不通/校验不符）：清掉半成品，退回旧流程。
+      removeTreeSafely(partial);
+      mkdirSync(partial, { recursive: true });
+      this.state.done = 0;
+      this.state.total = SOFTVOICE_LEGACY_DOWNLOAD_BYTES;
+    }
+
+    try {
+      let completed = 0;
+      const archive = await this.fetchAsset(SOFTVOICE_PORTABLE, partial, signal, completed);
+      completed += SOFTVOICE_PORTABLE.bytes;
+      this.state.detail = '正在解压上游便携包';
+      await extract(archive, partial);
+      rmSync(archive, { force: true });
+
+      const portableManifestPath = join(partial, 'portable-manifest.json');
+      if (!existsSync(portableManifestPath)) {
+        throw new Error('上游便携包缺少 portable-manifest.json，无法生成完整运行时配置');
+      }
+      let portable: { runtime?: unknown };
+      try {
+        portable = JSON.parse(readFileSync(portableManifestPath, 'utf8')) as { runtime?: unknown };
+      } catch {
+        throw new Error('上游便携包的 portable-manifest.json 无法解析');
+      }
+      const portableRuntime = portable.runtime;
+      if (!portableRuntime || typeof portableRuntime !== 'object' || Array.isArray(portableRuntime)) {
+        throw new Error('上游便携包缺少 runtime 配置');
+      }
+      const runtime = portableRuntime as Record<string, unknown>;
+
+      const relDll = runtimeRelative(partial, runtime.dll, 'native/libqwen.dll');
+      const relModel = runtimeRelative(partial, runtime.model, 'models/model-speech-only-Q8.gguf');
+      const relCodec = runtimeRelative(partial, runtime.codec, 'models/codec-speech-only-Q8.gguf');
+      if (!existsSync(join(partial, relDll))) throw new Error('上游便携包缺少推理引擎 DLL');
+      if (!existsSync(join(partial, relModel)) || !existsSync(join(partial, relCodec))) {
+        throw new Error('上游便携包缺少语音模型文件');
+      }
+
+      // 下载完整 Q8 模型并按上游便携包原本引用的模型路径替换掉 speechOnly 文件。
+      const downloadedModels: string[] = [];
+      for (const asset of SOFTVOICE_FULL_MODELS) {
+        const path = await this.fetchAsset(asset, partial, signal, completed);
+        completed += asset.bytes;
+        downloadedModels.push(path);
+      }
+      const talker = downloadedModels.find((p) => p.toLowerCase().includes('talker'));
+      const tokenizer = downloadedModels.find((p) => p.toLowerCase().includes('tokenizer'));
+      if (!talker || !tokenizer) throw new Error('缺少完整 Q8 模型文件');
+      this.state.detail = '正在用完整 Q8 模型替换精简模型';
+      moveFile(talker, join(partial, relModel));
+      moveFile(tokenizer, join(partial, relCodec));
+      rmSync(join(partial, '.downloads'), { recursive: true, force: true });
+
+      // native-runtime.json 写最终托管目录的绝对路径（改名后即生效）。
+      const fullRuntime = {
+        ...runtime,
+        dll: relDll,
+        model: relModel,
+        codec: relCodec,
+        speechOnly: undefined,
+      };
+      const config = softvoiceFullRuntimeConfig(dir, fullRuntime);
+      writeFileSync(join(partial, 'native-runtime.json'), `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+      writeFileSync(join(partial, 'cortico-softvoice.json'), JSON.stringify({
+        id: 'softvoice',
+        version: SOFTVOICE_VERSION,
+        upstream: 'scarlet20252025-cloud/coopanion-soft-voice',
+        source: 'portable+full-models',
+        models: SOFTVOICE_FULL_MODELS.map((m) => ({ file: m.path, bytes: m.bytes, sha256: m.sha256 })),
+      }, null, 2));
+
+      // 基础布局检查：最终配置里的 dll/model/codec 在 partial 里必须已经存在。
+      for (const key of ['dll', 'model', 'codec'] as const) {
+        const target = resolve(String(config[key]));
+        const relTarget = runtimeRelative(dir, target, '');
+        if (!relTarget || !existsSync(join(partial, relTarget))) {
+          throw new Error(`安装后的完整运行时缺少 ${key}：${target}`);
+        }
+      }
+      await this.replaceDir(dir, partial);
+    } catch (err) {
+      if (signal.aborted) throw err;
+      const message = err instanceof Error ? err.message : String(err);
+      throw new Error(`完整运行时下载失败（${completeError || '未知原因'}），备用流程也失败：${message}`);
+    }
+  }
+
+  private async workPortable(signal: AbortSignal): Promise<void> {
+    if (process.platform !== 'win32') throw new Error('SoftVoice 便携运行时目前只有 Windows x64 版');
+    const dir = this.dir();
+    const pathIssue = softvoicePathProblem(dir);
+    if (pathIssue) throw new Error(pathIssue);
+    const partial = `${dir}.partial`;
+    rmSync(partial, { recursive: true, force: true });
+    mkdirSync(partial, { recursive: true });
+    assertFreeSpace(dir, SOFTVOICE_PORTABLE_DOWNLOAD_BYTES);
+    this.state.total = SOFTVOICE_PORTABLE_DOWNLOAD_BYTES;
+    this.state.done = 0;
+
+    const archive = await this.fetchAsset(SOFTVOICE_PORTABLE, partial, signal, 0);
+    this.state.detail = '正在解压便携运行时';
+    await extract(archive, partial);
+    rmSync(archive, { force: true });
+
+    const manifestPath = join(partial, 'portable-manifest.json');
+    if (!existsSync(manifestPath)) throw new Error('上游便携包缺少 portable-manifest.json');
+    let portable: { runtime?: unknown };
+    try {
+      portable = JSON.parse(readFileSync(manifestPath, 'utf8')) as { runtime?: unknown };
+    } catch {
+      throw new Error('上游便携包的 portable-manifest.json 无法解析');
+    }
+    const portableRuntime = portable.runtime;
+    if (!portableRuntime || typeof portableRuntime !== 'object' || Array.isArray(portableRuntime)) {
+      throw new Error('上游便携包缺少 runtime 配置');
+    }
+    const runtime = portableRuntime as Record<string, unknown>;
+    const config = softvoicePortableRuntimeConfig(dir, runtime);
+    for (const key of ['dll', 'model', 'codec'] as const) {
+      const rel = runtimeRelative(dir, config[key], '');
+      if (!rel || !existsSync(join(partial, rel))) throw new Error(`便携运行时缺少 ${key}：${String(config[key])}`);
+    }
+    writeFileSync(join(partial, 'native-runtime.json'), `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+    writeFileSync(join(partial, 'cortico-softvoice.json'), JSON.stringify({
+      id: 'softvoice',
+      version: SOFTVOICE_VERSION,
+      upstream: 'scarlet20252025-cloud/coopanion-soft-voice',
+      source: 'portable',
+      fixedVoice: true,
+    }, null, 2));
+    await this.replaceDir(dir, partial);
   }
 }

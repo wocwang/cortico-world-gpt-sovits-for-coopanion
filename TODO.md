@@ -26,6 +26,8 @@
 - [x] P3 上游优化移植：`complete_native_piece` 混语悬空标点补句号；worker `BELOW_NORMAL_PRIORITY_CLASS`；模型/DLL SHA256 回执缓存到 `dataDir/softvoice/verify-cache`；长回复 24/32 字自然分段；`pnpm bench:softvoice` 支持 `--lang` 与 `--rounds` 配对顺序。
 - [ ] P3 评估后暂不默认启用：低功耗休眠只卸载模型（保留停进程休眠兜底）、自适应播放缓冲（保留 gate fast / `stable`）；如需再单独做真机 A/B。
 - [ ] P3 真机验收（重启宿主）：面板先验 SoftVoice、日/英显式与 auto 混排、yue/ko 拒绝、译文送入、32 字分段、缓存/RTF 统计、A/B 基准。
+- [x] 魔搭镜像与双包安装：上传完整整包与上游便携包到 `wocwang/softvoice-for-coopanion`；安装器首选完整整包（失败退回旧流程）；新增可选便携版下载与独立目录 `0.5.8-portable/`；完整/便携两包可在「已安装模型」分别删除；语音页鸣谢上游 SoftVoice Stream。
+- [ ] 真机验证便携版下载/使用/单独删除与完整整包下载（需重启宿主/空闲时实测）。
 
 
 

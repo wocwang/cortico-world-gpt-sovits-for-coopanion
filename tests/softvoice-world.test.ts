@@ -162,13 +162,18 @@ const waitFor = async (check: () => boolean, ms = 1000): Promise<void> => {
 };
 
 describe('SoftVoice world 状态与生命周期', () => {
-  it('未配置运行时是未安装；精简运行时给明确错误；完整运行时是已停止', () => {
+  it('未配置运行时是未安装；便携运行时仅内置音色；完整运行时是已停止', () => {
     const { w, cfg } = world();
     expect(w.envPromptVars()['sovits.state']).toBe(stateWords('zh').notInstalled);
 
     cfg.softvoiceDir = runtimeDir({ speechOnly: true });
-    expect(w.envPromptVars()['sovits.state']).toContain('精简');
+    expect(w.envPromptVars()['sovits.state']).toBe(stateWords('zh').stopped);
+    expect(w.panelState().softvoice.runtime).toMatchObject({ ok: true, full: false, speechOnly: true });
+    cfg.softvoiceVoiceId = 'xll-000000000000';
+    expect(w.panelState().softvoice.languageUnsupported).toBeNull();
+    expect(w.envPromptVars()['sovits.state']).toContain('便携');
 
+    cfg.softvoiceVoiceId = '';
     cfg.softvoiceDir = runtimeDir();
     expect(w.envPromptVars()['sovits.state']).toBe(stateWords('zh').stopped);
   });

@@ -1,6 +1,6 @@
 # 当前状态快照
 
-生成时间：2026-12-21T11:29:23.428Z
+生成时间：2026-12-21T12:45:37.829Z
 仓库：D:\Users\HW W\Documents\pr-gpt-sovits\repo
 
 ## 版本
@@ -11,6 +11,7 @@
 ## 提交
 
 ```
+f500772 feat(ui): credit SoftVoice Stream upstream in SoftVoice panel
 e7d6250 feat(softvoice): add bundled preset voices from GPT-SoVITS references
 c85e63a feat(ui): make engine options and hint concise
 1bf7eb7 feat(ui): describe SoftVoice benefits in engine hint and option
@@ -18,14 +19,22 @@ d0c0ad7 chore(release): fold SoftVoice P1-P3 into 0.16.0
 5249fd0 docs(state): refresh snapshot after 0.18.0 install
 c7e839a chore(release): 0.18.0 SoftVoice P3 metadata
 4713828 feat(softvoice): add P3 languages, recommendation and upstream optimizations
-808fa62 docs(softvoice): add upstream optimization candidates to P3
 ```
 
 ## 工作树
 
 - `M CHANGELOG.md`
+- ` M README.md`
+- ` M TODO.md`
+- ` M src/catalog.ts`
 - ` M src/i18n.ts`
+- ` M src/softvoice-install.ts`
+- ` M src/softvoice.ts`
 - ` M src/webui/client.ts`
+- ` M src/world.ts`
+- ` M tests/softvoice-world.test.ts`
+- ` M tests/softvoice.test.ts`
+- ` M vendor/softvoice/worker.py`
 - `?? AGENTS.md`（别的工具生成的，未跟踪）
 - `?? CLAUDE.md`（别的工具生成的，未跟踪）
 - `?? scripts/tmp-breeze-check.ts`
@@ -33,7 +42,7 @@ c7e839a chore(release): 0.18.0 SoftVoice P3 metadata
 ## 本机安装
 
 - 已装版本：**0.16.0**（与工作区一致）
-- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-21T11:21:02.130Z）
+- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-21T12:23:09.758Z）
 
 ## 宿主配置（gpt-sovits）
 

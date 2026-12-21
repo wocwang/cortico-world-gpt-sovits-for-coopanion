@@ -107,17 +107,29 @@ export const GSV_ASSET: PinnedFile = {
 export const GSV_EXTRACT_BYTES = 4_180_000_000;
 
 /**
- * SoftVoice（轻核语音）第四种本机引擎：上游 v0.5.8 便携包是固定音色 speechOnly
- * 精简模型；为了支持自建音色包，下载后要用上游 setup_native.py 钉住的同一组完整
- * Q8 GGUF 模型替换掉精简模型。国内优先 hf-mirror，Hugging Face 兜底。
+ * SoftVoice（轻核语音）第四种本机引擎（上游 v0.5.8）：
+ * - 首选下载：本仓整理好的「完整运行时整包」（ModelScope，含完整 Q8 模型与
+ *   可提取音色特征的编码器，安装即完整版，约 1.27 GB）；
+ * - 可选：上游便携包（固定音色 speechOnly，约 1.17 GB），装到独立目录，仅内置音色；
+ * - 兜底：若完整整包下载失败，仍可按旧流程下载上游便携包 + hf-mirror 完整 Q8 模型替换。
  */
 export const SOFTVOICE_VERSION = '0.5.8';
+const SOFTVOICE_MS = 'https://www.modelscope.cn/models/wocwang/softvoice-for-coopanion/resolve/master';
 const SOFTVOICE_GH = `https://github.com/scarlet20252025-cloud/coopanion-soft-voice/releases/download/v${SOFTVOICE_VERSION}`;
+export const SOFTVOICE_COMPLETE_RUNTIME: PinnedFile = {
+  path: `softvoice-${SOFTVOICE_VERSION}-full-win-x64.zip`,
+  bytes: 1_271_768_107,
+  sha256: 'eec3024da3d4dca833302e3821325dbcf601bbffb02ed3c38afae985aebbe9cc',
+  sources: [`${SOFTVOICE_MS}/${`softvoice-${SOFTVOICE_VERSION}-full-win-x64.zip`}`],
+};
 export const SOFTVOICE_PORTABLE: PinnedFile = {
   path: `coopanion-local-voice-${SOFTVOICE_VERSION}-windows-x64.zip`,
   bytes: 1_169_757_822,
   sha256: '1fdc5b3d57c4ddf0cfffcd57b02baf4b54cbd9a02f525bf971758f23f40ce4d8',
-  sources: ghParts(`${SOFTVOICE_GH}/${`coopanion-local-voice-${SOFTVOICE_VERSION}-windows-x64.zip`}`),
+  sources: [
+    `${SOFTVOICE_MS}/${`coopanion-local-voice-${SOFTVOICE_VERSION}-windows-x64.zip`}`,
+    ...ghParts(`${SOFTVOICE_GH}/${`coopanion-local-voice-${SOFTVOICE_VERSION}-windows-x64.zip`}`),
+  ],
 };
 
 const SOFTVOICE_MODEL_REV = 'b7ee2e8c7459c3bea99da23e3d178125a7d1713c';
@@ -145,8 +157,11 @@ export const SOFTVOICE_FULL_MODELS: readonly PinnedFile[] = [
   ),
 ];
 
-export const SOFTVOICE_DOWNLOAD_BYTES: number =
+/** 首选完整包下载大小（旧流程 = 便携包 + 两模型，仅作兜底）。 */
+export const SOFTVOICE_DOWNLOAD_BYTES: number = SOFTVOICE_COMPLETE_RUNTIME.bytes;
+export const SOFTVOICE_LEGACY_DOWNLOAD_BYTES: number =
   SOFTVOICE_PORTABLE.bytes + SOFTVOICE_FULL_MODELS.reduce((sum, asset) => sum + asset.bytes, 0);
+export const SOFTVOICE_PORTABLE_DOWNLOAD_BYTES: number = SOFTVOICE_PORTABLE.bytes;
 /** 解压后完整运行时约占多少字节（面板估算可释放空间用）。 */
 export const SOFTVOICE_EXTRACT_BYTES = 2_000_000_000;
 
