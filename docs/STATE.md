@@ -1,50 +1,38 @@
 # 当前状态快照
 
-生成时间：2026-12-21T09:48:04.471Z
+生成时间：2026-12-21T09:56:46.583Z
 仓库：D:\Users\HW W\Documents\pr-gpt-sovits\repo
 
 ## 版本
 
-- 工作区：**0.18.0**（package.json）
+- 工作区：**0.16.0**（package.json）
 - npm latest：**0.15.1**（与工作区不同）
 
 ## 提交
 
 ```
+5249fd0 docs(state): refresh snapshot after 0.18.0 install
+c7e839a chore(release): 0.18.0 SoftVoice P3 metadata
+4713828 feat(softvoice): add P3 languages, recommendation and upstream optimizations
 808fa62 docs(softvoice): add upstream optimization candidates to P3
 3b13576 docs(state): refresh snapshot after 0.17.0 install
 85c6efe chore(release): 0.17.0 SoftVoice P2 metadata
 a9b6cc5 feat(softvoice): add P2 low-latency pipeline
 ffa4642 docs(state): refresh snapshot after warm-up and service filter
-314e99b fix(softvoice): warm up worker and filter service settings by engine
-ffb0e97 docs(state): refresh snapshot after path warning and voice tab update
-614b37e feat(webui): add global local-path warnings and SoftVoice voice tab
 ```
 
 ## 工作树
 
 - `M CHANGELOG.md`
-- ` M README.md`
 - ` M TODO.md`
 - ` M package.json`
-- ` M scripts/softvoice-bench.mjs`
-- ` M src/config.ts`
-- ` M src/i18n.ts`
-- ` M src/recommend.ts`
-- ` M src/softvoice.ts`
-- ` M src/webui/client.ts`
-- ` M src/world.ts`
-- ` M tests/recommend.test.ts`
-- ` M tests/softvoice-world.test.ts`
-- ` M tests/softvoice.test.ts`
-- ` M vendor/softvoice/worker.py`
 - `?? AGENTS.md`（别的工具生成的，未跟踪）
 - `?? CLAUDE.md`（别的工具生成的，未跟踪）
 - `?? scripts/tmp-breeze-check.ts`
 
 ## 本机安装
 
-- 已装版本：**0.18.0**（与工作区一致）
+- 已装版本：**0.16.0**（与工作区一致）
 - 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-21T09:30:23.444Z）
 
 ## 宿主配置（gpt-sovits）

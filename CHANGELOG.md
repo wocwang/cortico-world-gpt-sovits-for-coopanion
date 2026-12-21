@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.18.0
+## 0.16.0
 
 - **SoftVoice P3 语言与推荐整合**：
   - 语言：worker 支持 `Chinese / English / Japanese`（`zh/en/ja`）；`softvoiceLangFor` 实现全量规则——显式 zh/en/ja 透传；`auto` 按片段压平（假名→ja、汉字→zh、拉丁→en、其余 zh，韩文拒绝）；显式 `yue`/`ko` 明确拒绝并提示改用 zh/en/ja 或切回 PyTorch；`sovits_speak` 与 HTTP `/tts` 都在入队/拉服务前逐段早校验，翻译后的英/日文本照常送入 SoftVoice。
@@ -10,9 +10,6 @@
   - 基准脚本 `pnpm bench:softvoice` 支持 `--lang zh|en|ja` 与 `--rounds`（第二轮倒序抵消顺序偏差），输出 firstMs/onsetMs 中位数与缓存命中。
   - 评估后暂不启用：低功耗休眠只卸载模型（现有停进程休眠释放更彻底，保留为兜底）；自适应播放缓冲（默认仍走 gate fast / 零预缓冲，`stable` 可按需抗欠载）。
 - 单测 588 例通过；`pnpm typecheck`、`pnpm build`、`check:audio`、`describe:extension`、`check:extension` 通过。
-
-## 0.17.0
-
 - **SoftVoice P2 低延迟三件（fast 预设）**：
   - 参考尾垫与 Flash Attention：默认 `softvoiceRefPadFrames=8`（内置 55→63 帧，`T+pad>187` 自动降级并写日志）、`softvoiceFlashAttention=true`；关闭两项回到 baseline；FA 不受支持会明确启动失败并提示关闭配置，不静默降级。
   - fast 采样口径固定为 softvoice-stream 组合（seed 21 / temperature 0.81 / sub-talker 0.68），其余 top-k/top-p 保持一致；启动预热同样使用该口径。
@@ -20,22 +17,16 @@
   - 起播 gate 与开头静音裁剪：移植 softvoice-stream 的 `Gate`（`fast`/`stable` 两档，默认 `fast`），开头静音按阈值 0.0005 裁剪并保留 `softvoiceHeadTrimMs`（默认 8 ms，0 不留预卷）；生成结束 `flush` 完整输出，中止时取消定时器不泄漏。
   - 面板：SoftVoice 服务状态下方显示引擎实际参考帧数、尾垫、Flash Attention、缓存容量与 gate 档位；配置页 SoftVoice 设置显示 P2 默认值（8 / 开 / 开 / fast / 8 ms）。
   - 基准：新增 `pnpm bench:softvoice -- --runtime <完整运行时目录>`，同机对比 baseline(0/FA off/无缓存) 与 fast(8/FA on/缓存) 的 firstMs/onsetMs 及缓存命中；需在宿主 SoftVoice 空闲时运行。
-- P2 未包含 P3 的日英语言适配与推荐整合；`softvoiceLangFor` 仍只接受 `zh`。
-
-## 0.16.0
-
-- **新增第四种本机引擎 SoftVoice（轻核语音，实验，Windows + Vulkan）**：
+- **SoftVoice 基础接入（P1，轻核语音，实验，Windows + Vulkan）**：
   - 在「语音」页引擎下拉选择「本地 · SoftVoice（轻核语音，实验）」后使用 Qwen3-TTS 0.6B Base Q8 Vulkan 运行时（上游 `coopanion-soft-voice` v0.5.8 / qwentts.cpp `51512f1`）；macOS 不暴露该选项，配置不符时明确报错不自动回退。
   - 支持内置 `soft-child-design-2` 与自建音色包（3–15 秒、24 kHz 单声道 PCM16 WAV + 准确转录，零样本参考克隆，不训练）；面板支持导入上游格式 ZIP、从 WAV 创建、使用/删除，切换前确认并中断当前播放/队列；切换失败自动回退旧音色，配置保持不变。
   - 支持托管下载完整运行时（约 2.4 GB）：下载上游 v0.5.8 便携包（GitHub + 加速前缀），从 hf-mirror 下载完整 talker/tokenizer Q8 GGUF（Hugging Face 兜底）替换 speechOnly 精简模型并生成完整 `native-runtime.json`；也支持填写已有完整运行时目录，固定音色精简便携包会被明确拒绝；运行时路径含中文/非 ASCII 字符时会明确提示移到纯英文路径。
-  - 复用现有 `sovits_speak`、面板试听、本机 HTTP `/tts` 与 `playLine` 播放/保存/附件链路；不要求 GPT-SoVITS voice/权重，不调用权重热换；固定增益 1.0、不使用 gsv 提前量。
-  - P1 仅支持中文 `zh`；非中文在工具/API 提前拒绝；HTTP `/tts` 的 `voice` / `speed` / `seed` 忽略并记录日志。P1 worker 为 baseline，不启用参考尾垫、Flash Attention、整句缓存、起播 gate / 开头静音裁剪（配置字段已预留，P2 再启用），推荐整合留 P3。
+  - 复用现有 `sovits_speak`、面板试听、本机 HTTP `/tts` 与 `playLine` 播放/保存/附件链路；不要求 GPT-SoVITS voice/权重，不调用权重热换；固定增益 1.0、不使用 gsv 提前量。HTTP `/tts` 的 `voice` / `speed` / `seed` 忽略并记录日志。
   - 许可：worker 为独立 MIT 适配层，登记上游 `coopanion-soft-voice` / `softvoice-stream` MIT 声明（`LICENSES/` 与 `THIRD_PARTY_NOTICES.md`）；运行时权重遵循 Qwen3-TTS Apache-2.0，不随插件包分发。
 - **全局路径提示**：检查所有本地模型/运行时目录（托管运行时/模型根目录、GPT-SoVITS 自备运行时、gsv.cpp、SoftVoice），路径含中文/非 ASCII 时在「语音」「音色」页顶部给出全局提示；SoftVoice 仍硬拒绝启动，GPT-SoVITS / gsv.cpp 仅提示不拦截。权重文件、参考音频、保存目录不检查。
 - **SoftVoice 音色管理**：移到「音色」页，沿用 GPT-SoVITS 本地音色卡的列表 + 使用/删除 + 添加表单交互；支持内置音色、上游 ZIP 导入、从 WAV 创建和切换确认；「语音」页只保留当前音色摘要。
 - **推理服务配置按引擎过滤**：配置页「推理服务」只显示「语音」页当前所选引擎对应的设置项（PyTorch / gsv.cpp / SoftVoice 各自字段），隐藏无关字段与 `localBackend` 切换，云端/未选本地引擎时给出说明。
-- **SoftVoice 首句延迟修复**：worker 在启动加载完成后先做一次短句预热再报告 ready，避免第一句真正台词才触发首次 Vulkan 内核/管线编译而等待十几秒（诊断参考本机 `cortico-world-softvoice-stream`）；配置好目录或托管安装完成且 `autoStart` 开启时自动拉起常驻 worker。扩展的 fast 模式、起播 gate 与整句缓存仍按 P2 计划保留。
-- 更新 README、中英文案、`describe.json` 与扩展元数据；新增 SoftVoice 相关单测与伪 worker 播放/切换/回退测试；`pnpm typecheck`、`pnpm test`、`pnpm build`、`check:audio`、`check:extension` 通过。
+- **SoftVoice 首句延迟修复**：worker 在启动加载完成后先做一次短句预热再报告 ready，避免第一句真正台词才触发首次 Vulkan 内核/管线编译而等待十几秒（诊断参考本机 `cortico-world-softvoice-stream`）；配置好目录或托管安装完成且 `autoStart` 开启时自动拉起常驻 worker。
 
 ## 0.15.1
 
