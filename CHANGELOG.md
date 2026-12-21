@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.16.2
+
+- **SoftVoice 多情绪参考音色**：
+  - 复用 GPT-SoVITS 的情绪配置与 `sovits_speak` / HTTP `emotion` 语义：SoftVoice 内置、预设和自建音色包都可添加多条情绪参考（每条 3–10 秒、24 kHz 单声道 PCM16 WAV，最多与 GPT 相同的 6 条）；手动选择、模型自主判断（自动模式把可用情绪暴露给工具 enum）与试听均可用。
+  - worker 启动时按清单预加载基础参考与各情绪参考特征（`dataDir/softvoice/emotions/<voice>/manifest.json`，特征缓存在 `<id>.features.json`），HTTP 请求带 `emotion` 逐句切换参考，不重启 worker；缓存 key 包含情绪 id。修改/增删情绪会写清单并由指纹防抖重载 worker；便携运行时（speechOnly）不支持情绪参考并明确拒绝。
+  - 音色页情绪卡从「本地音色」卡移到独立卡片，在 PyTorch 与 SoftVoice 下都显示，沿用 GPT-SoVITS 的列表/添加/编辑/删除/使用/试听/自动开关交互；删除 SoftVoice 音色包时一并清理它的情绪音频与特征缓存。
+  - 单测 593 例通过；`pnpm typecheck`、`pnpm build`、`check:audio`、`describe:extension`、`check:extension` 通过。
+
 ## 0.16.1
 
 - **SoftVoice 预设音色与魔搭镜像**：

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -54,7 +54,7 @@ interface FakeSoftvoice {
   st: FakeSoftvoiceState;
   startCalls: number;
   stopCalls: number;
-  synthCalls: Array<{ text: string; setting: string }>;
+  synthCalls: Array<{ text: string; setting: string; emotion?: string }>;
   synthChunks: Buffer[];
   synthErrors: Array<Error | null>;
   synthRetried: boolean;
@@ -66,7 +66,7 @@ interface FakeSoftvoice {
   start(spec: Record<string, unknown>): Promise<void>;
   stop(): Promise<void>;
   reload(spec: Record<string, unknown>): Promise<void>;
-  synthesize(text: string, setting: string, signal?: AbortSignal): AsyncGenerator<{ sampleRate: number; pcm: Buffer; retried?: boolean }>;
+  synthesize(text: string, setting: string, signal?: AbortSignal, emotion?: string): AsyncGenerator<{ sampleRate: number; pcm: Buffer; retried?: boolean; cacheHit?: boolean }>;
   fails?: boolean;
   readyState?: Partial<FakeSoftvoiceState>;
   stateValue?: FakeSoftvoiceState['phase'];
@@ -102,8 +102,8 @@ function makeFake(): FakeSoftvoice {
       fake.st = { ...fake.st, phase: 'stopped', url: null, pid: null };
     },
     async reload() {},
-    async *synthesize(text, setting, signal) {
-      fake.synthCalls.push({ text, setting });
+    async *synthesize(text, setting, signal, emotion) {
+      fake.synthCalls.push({ text, setting, emotion });
       const err = fake.synthErrors[fake.synthCalls.length - 1] ?? null;
       if (err) throw err;
       for (const pcm of fake.synthChunks) {
@@ -573,5 +573,52 @@ describe('SoftVoice 音色包、切换事务与配置重载', () => {
     await w.invoke('voice', 'softvoiceCancelInstall', []);
     await w.invoke('voice', 'softvoiceReinstall', []);
     expect(calls).toEqual(['install', 'cancel', 'reinstall']);
+  });
+
+  it('SoftVoice 多情绪：添加/手动/自动/逐句传 emotion/清单与指纹/删除清理', async () => {
+    const { w, cfg, fake, dataDir } = readyWorld();
+    await w.invoke('voice', 'start', []);
+    await waitFor(() => fake.startCalls === 1 && w.panelState().softvoice.server.phase === 'ready');
+    const b64 = voiceWav(4).toString('base64');
+    const added = await w.invoke('voices', 'emotionAdd', ['builtin', '开心', b64, '今天真开心！']) as {
+      emotions: Array<{ id: string; name: string; audio: string; text: string; editable: boolean }>;
+    };
+    expect(added.emotions).toHaveLength(1);
+    const emo = added.emotions[0]!;
+    expect(emo).toMatchObject({ name: '开心', text: '今天真开心！', editable: true });
+    expect(existsSync(emo.audio)).toBe(true);
+    const manifestPath = join(dataDir, 'softvoice', 'emotions', 'builtin', 'manifest.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { emotions: Array<{ id: string; name: string; wav: string }> };
+    expect(manifest.emotions[0]).toMatchObject({ id: emo.id, name: '开心', wav: emo.audio });
+    const spec = (w as unknown as { softvoiceSpecFor: () => { emotionsManifest?: string | null; emotionsDigest?: string } }).softvoiceSpecFor();
+    expect(spec.emotionsManifest).toBe(manifestPath);
+    expect(spec.emotionsDigest).toBeTruthy();
+    w.panelState();
+    await waitFor(() => fake.startCalls === 2, 2000);
+    expect(fake.spec.at(-1)).toMatchObject({ emotionsManifest: manifestPath, emotionsDigest: spec.emotionsDigest });
+
+    await w.invoke('voices', 'useEmotion', [emo.id]);
+    expect(w.panelState().softvoice.emotion).toBe(emo.id);
+    await w.invoke('voices', 'setEmotionAuto', [true]);
+    expect(w.panelState().softvoice.emotion).toBe('');
+    expect((w as unknown as { emotionAutoNames: () => string[] }).emotionAutoNames()).toEqual(['开心']);
+
+    fake.synthCalls = [];
+    await (w as unknown as {
+      synthesizeForApi: (job: { text: string; emotion?: string }, signal: AbortSignal) => Promise<unknown>;
+    }).synthesizeForApi({ text: '你好。', emotion: '开心' }, new AbortController().signal);
+    expect(fake.synthCalls.at(-1)?.emotion).toBe(emo.id);
+
+    await w.invoke('voices', 'emotionRemove', [emo.id]);
+    expect(w.panelState().emotions).toHaveLength(0);
+    expect(existsSync(emo.audio)).toBe(false);
+    expect((JSON.parse(readFileSync(manifestPath, 'utf8')) as { emotions: unknown[] }).emotions).toHaveLength(0);
+  });
+
+  it('便携运行时会拒绝 SoftVoice 情绪参考', async () => {
+    const { w, cfg } = world((c) => { c.softvoiceDir = runtimeDir({ speechOnly: true }); });
+    await expect(w.invoke('voices', 'emotionAdd', ['builtin', '开心', voiceWav(4).toString('base64'), '今天真开心！']))
+      .rejects.toThrow(/便携运行时/);
+    cfg.softvoiceDir = runtimeDir();
   });
 });

@@ -430,6 +430,8 @@ describe('SoftVoice worker 参数与指纹', () => {
     expect(softvoiceSpecFingerprint({ ...base, cache: false })).not.toBe(fp);
     expect(softvoiceSpecFingerprint({ ...base, gateMode: 'stable' })).not.toBe(fp);
     expect(softvoiceSpecFingerprint({ ...base, headTrimMs: 0 })).not.toBe(fp);
+    expect(softvoiceSpecFingerprint({ ...base, emotionsDigest: 'a' })).not.toBe(fp);
+    expect(softvoiceSpecFingerprint({ ...base, emotionsManifest: 'D:/rt/manifest.json' })).not.toBe(fp);
   });
 });
 
@@ -563,6 +565,24 @@ describe('SoftvoiceServer（伪 worker）', () => {
     for await (const c of server.synthesize('你好。', 'zh')) chunks.push(c);
     expect(chunks.length).toBeGreaterThan(0);
     expect(chunks.every((c) => c.cacheHit === true)).toBe(true);
+    await server.stop();
+  });
+
+  it('synthesize 的 emotion 会原样带入请求体，分片沿用同一情绪', async () => {
+    const runtime = runtimeDir();
+    const fake = fakeWorkerDir({ pcmHex: '0100020003000400' });
+    let token = '';
+    let base = '';
+    const server = new SoftvoiceServer(log, () => {}, {
+      launch: launchFrom(fake.script, (t, u) => { token = t; base = u; }),
+      pollMs: 10,
+      readyTimeoutMs: 3000,
+    });
+    await server.start({ dir: runtime, workerEntry: fake.script, emotionsManifest: join(runtime, 'manifest.json') });
+    await collect(server.synthesize('你好，今天真开心，我们出去玩吧。', 'zh', undefined, 'em-abc'));
+    const stats = await (await fetch(`${base}/stats`, { headers: { authorization: `Bearer ${token}` } })).json() as { inputs: Array<{ input: string; emotion?: string }> };
+    expect(stats.inputs.length).toBeGreaterThan(0);
+    expect(stats.inputs.every((i) => i.emotion === 'em-abc')).toBe(true);
     await server.stop();
   });
 

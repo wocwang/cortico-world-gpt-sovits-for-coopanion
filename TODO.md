@@ -1,7 +1,7 @@
 # TODO — 更好的GPTSovits 语音（Coopanion 插件）
 
 > 最后更新：2026-12-21（Asia/Shanghai）
-> 工作区版本：**0.16.1（未发布）**；本机 `data\extensions` 已安装 **0.16.1**（SoftVoice P1–P3 + 预设/魔搭镜像/便携可选）供验收
+> 工作区版本：**0.16.2（未发布）**；本机 `data\extensions` 已安装 **0.16.2**（SoftVoice P1–P3 + 预设/魔搭镜像/便携可选 + 多情绪参考）供验收
 > 详细交接见 [HANDOFF.md](HANDOFF.md)；机器可读的状态见 [docs/STATE.md](docs/STATE.md)（`node scripts/handoff.mjs --write` 重新生成）；
 > 开新会话的提示词见 [docs/handoff-prompt.md](docs/handoff-prompt.md)；ROCm 代验清单见 [docs/rocm-acceptance.md](docs/rocm-acceptance.md)。
 > 本机训练产物（「祀」音色）在 `D:/Program Files/Coopanion/data/home/companion/data/trainers/shi`，训练记录 `D:/Program Files/Coopanion/data/shi-training.md`。
@@ -28,6 +28,8 @@
 - [ ] P3 真机验收（重启宿主）：面板先验 SoftVoice、日/英显式与 auto 混排、yue/ko 拒绝、译文送入、32 字分段、缓存/RTF 统计、A/B 基准。
 - [x] 魔搭镜像与双包安装：上传完整整包与上游便携包到 `wocwang/softvoice-for-coopanion`；安装器首选完整整包（失败退回旧流程）；新增可选便携版下载与独立目录 `0.5.8-portable/`；完整/便携两包可在「已安装模型」分别删除；语音页鸣谢上游 SoftVoice Stream。
 - [ ] 真机验证便携版下载/使用/单独删除与完整整包下载（需重启宿主/空闲时实测）。
+- [x] SoftVoice 多情绪参考：复用 `config.emotions` 与情绪面板/工具 emotion/自动判断；worker 清单预加载与逐句切换不重启；增删改触发防抖重载；便携运行时拒绝；删除音色包清理情绪与特征缓存；593 单测通过。
+- [ ] 真机验收 SoftVoice 多情绪：添加/编辑/删除/试听、手动与自动情绪逐句切换、无重启、缓存与统计正常。
 
 
 

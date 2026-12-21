@@ -332,6 +332,11 @@ function validatePackWav(buf: Buffer): { duration: number; peak: number } {
   return { duration, peak };
 }
 
+/** 校验 SoftVoice 参考/情绪 WAV（24 kHz 单声道 PCM16、3–15 秒、非静音）。 */
+export function validateSoftvoiceWav(bytes: Uint8Array): { duration: number; peak: number } {
+  return validatePackWav(Buffer.from(bytes));
+}
+
 /** 与 Python `json.dumps(..., sort_keys=True, ensure_ascii=False)` 对齐的序列化，保证包 key 和上游一致。 */
 function canonicalPackJson(manifest: SoftvoicePackManifest): string {
   const entries: Array<[string, string]> = [
@@ -769,6 +774,10 @@ export interface SoftvoiceStartSpec {
   headTrimMs?: number;
   /** 模型/DLL 校验回执缓存目录（插件数据目录，不写只读运行时目录）；空 = 不缓存。 */
   verifyCacheDir?: string;
+  /** 当前音色的情绪参考清单（manifest.json）；空 = 没有情绪参考。 */
+  emotionsManifest?: string | null;
+  /** 情绪清单指纹（仅用于判断是否该重载 worker）。 */
+  emotionsDigest?: string;
   /** 覆盖 worker 入口；测试时可指向假 worker。 */
   workerEntry?: string;
 }
@@ -776,7 +785,10 @@ export interface SoftvoiceStartSpec {
 export interface SoftvoiceHealth {
   ready?: boolean;
   phase?: string;
-  voice?: { key?: string; name?: string; sha256?: string; frames?: number };
+  voice?: {
+    key?: string; name?: string; sha256?: string; frames?: number;
+    emotions?: Array<{ id?: string; name?: string; frames?: number }>;
+  };
   sampleRate?: number;
   language?: string[];
   backend?: string;
@@ -856,6 +868,7 @@ export function softvoiceWorkerArgs(
     '--head-trim-ms', String(headTrim),
   ];
   if (spec.verifyCacheDir?.trim()) args.push('--verify-cache', spec.verifyCacheDir.trim());
+  if (spec.emotionsManifest?.trim()) args.push('--emotions-manifest', spec.emotionsManifest.trim());
   if (spec.device?.trim()) args.push('--device', spec.device.trim());
   return args;
 }
@@ -866,6 +879,8 @@ export function softvoiceSpecFingerprint(spec: SoftvoiceStartSpec): string {
     cache: spec.cache === true,
     device: (spec.device ?? '').trim(),
     dir: resolve(spec.dir.trim()),
+    emotionsDigest: spec.emotionsDigest ?? '',
+    emotionsManifest: spec.emotionsManifest ? resolve(spec.emotionsManifest) : '',
     flashAttention: spec.flashAttention === true,
     gateMode: spec.gateMode === 'stable' ? 'stable' : 'fast',
     headTrimMs: clampNumber(spec.headTrimMs, 0, 40, 8),
@@ -1194,11 +1209,14 @@ export class SoftvoiceServer {
     };
   }
 
-  private async *requestPiece(piece: string, lang: SoftvoiceLang, signal?: AbortSignal): AsyncGenerator<SoftvoiceChunk> {
+  private async *requestPiece(piece: string, lang: SoftvoiceLang, signal?: AbortSignal, emotion?: string): AsyncGenerator<SoftvoiceChunk> {
     const url = this.st.url;
     const token = this.token;
     if (!url || this.st.phase !== 'ready') throw new SoftvoiceError('SoftVoice 服务尚未就绪', { code: 'unavailable' });
-    const body = JSON.stringify({ input: piece, language: lang, stream: true, response_format: 'pcm' });
+    const body = JSON.stringify({
+      input: piece, language: lang, stream: true, response_format: 'pcm',
+      ...(emotion?.trim() ? { emotion: emotion.trim() } : {}),
+    });
     let retried = false;
     for (let attempt = 0; ; attempt++) {
       const { signal: linked, cleanup } = this.combinedSignal(signal);
@@ -1267,13 +1285,13 @@ export class SoftvoiceServer {
    * 分句后逐段串行请求 worker；每段响应为裸 s16le/24k/mono PCM。
    * 同一时间整个 server 只发一个 `/v1/audio/speech`；429 自动重试并标记。
    */
-  async *synthesize(text: string, setting: SpeechLang | string = 'zh', signal?: AbortSignal): AsyncGenerator<SoftvoiceChunk> {
+  async *synthesize(text: string, setting: SpeechLang | string = 'zh', signal?: AbortSignal, emotion?: string): AsyncGenerator<SoftvoiceChunk> {
     const pieces = splitSoftvoiceText(text);
     for (const piece of pieces) {
       const lang = softvoiceLangFor(piece, setting);
       const release = await this.acquire(signal);
       try {
-        yield* this.requestPiece(piece, lang, signal);
+        yield* this.requestPiece(piece, lang, signal, emotion);
       } finally {
         release();
       }

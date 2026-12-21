@@ -297,11 +297,14 @@ class SoftvoiceEngine:
 
     def __init__(self, runtime: Path, voice_pack_dir: str = "", device: str = "", *,
                  ref_pad_frames: int = 0, flash_attention: bool = False,
-                 verify_cache_dir: str = ""):
+                 verify_cache_dir: str = "", emotions_manifest: str = ""):
         self.runtime = runtime.resolve()
         self.voice_pack_dir = Path(voice_pack_dir).resolve() if voice_pack_dir else None
         self.requested_device = (device or "").strip() or None
         self.verify_cache_dir = Path(verify_cache_dir).resolve() if verify_cache_dir else None
+        self.emotions_manifest = Path(emotions_manifest).resolve() if emotions_manifest else None
+        self._voice_states: dict[str, dict] = {}
+        self._emotions_info: list[dict] = []
         self.ref_pad_frames = max(0, min(16, int(ref_pad_frames)))
         self.flash_attention = bool(flash_attention)
         self.applied_pad = 0
@@ -511,10 +514,11 @@ class SoftvoiceEngine:
             "sha256": str(manifest.get("sha256", "")),
         })
 
-    def _extract_features(self, abi, soundfile_module):
+    def _extract_features(self, abi, soundfile_module, wav_path: Path | None = None):
         dll, ctx = self.dll, self.ctx
+        source = Path(wav_path) if wav_path is not None else self.reference_path
         try:
-            ref, rate = soundfile_module.read(str(self.reference_path), dtype="float32")
+            ref, rate = soundfile_module.read(str(source), dtype="float32")
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError(f"无法读取参考音频：{exc}") from exc
         if int(rate) != SR or getattr(ref, "ndim", 1) != 1:
@@ -549,6 +553,11 @@ class SoftvoiceEngine:
         self._python_arrays = (emb, codes_arr)
         self.voice = abi.Voice(emb, len(embedding), codes_arr, int(frames), 16)
         self._voice_from_dll = False
+        return self.voice
+
+    def resolve_emotion(self, emotion: str | None) -> str:
+        key = (emotion or "").strip()
+        return key if key in self._voice_states and key else ""
 
     def _apply_ref_pad(self, codes: list[int], frames: int) -> tuple[list[int], int, int]:
         """参考 codes 尾部按最后一帧重复 padFrames 帧（mode='edge'），总帧数上限 187。"""
@@ -563,7 +572,45 @@ class SoftvoiceEngine:
         padded = np.pad(arr, ((0, 0), (0, pad)), mode="edge")
         return padded.reshape(-1).tolist(), frames + pad, pad
 
+    def _load_emotion_manifest(self) -> list[dict]:
+        if not self.emotions_manifest or not self.emotions_manifest.is_file():
+            return []
+        try:
+            doc = json.loads(self.emotions_manifest.read_text(encoding="utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"情绪参考清单无法读取：{exc}") from exc
+        items = doc.get("emotions") if isinstance(doc, dict) else None
+        if not isinstance(items, list):
+            raise RuntimeError("情绪参考清单格式不正确")
+        out: list[dict] = []
+        seen: set[str] = set()
+        for raw in items:
+            if not isinstance(raw, dict):
+                continue
+            eid = str(raw.get("id") or "").strip()
+            if not eid or eid in seen:
+                continue
+            seen.add(eid)
+            name = str(raw.get("name") or eid)
+            text = str(raw.get("text") or "").strip()
+            wav = raw.get("wav")
+            if not isinstance(wav, str) or not wav.strip():
+                raise RuntimeError(f"情绪「{name}」缺少参考音频")
+            if not text:
+                raise RuntimeError(f"情绪「{name}」缺少台本")
+            path = Path(wav)
+            if not path.is_file():
+                raise RuntimeError(f"情绪「{name}」的参考音频不见了：{path}")
+            out.append({"id": eid, "name": name, "wav": path, "text": text})
+        return out
+
     def _prepare_voice_features(self, native_engine, abi, config, reference_cache, voice_pack_module) -> None:
+        def soundfile_module():
+            try:
+                return importlib.import_module("soundfile")
+            except Exception as exc:  # noqa: BLE001
+                raise RuntimeError(f"运行时缺少 soundfile，无法提取音色特征：{exc}") from exc
+
         if self.voice_pack_dir:
             self.voice_pack_dir.mkdir(parents=True, exist_ok=True)
             self._load_voice_pack(voice_pack_module)
@@ -577,11 +624,7 @@ class SoftvoiceEngine:
                     except OSError:
                         pass
             if features is None:
-                try:
-                    soundfile = importlib.import_module("soundfile")
-                except Exception as exc:  # noqa: BLE001
-                    raise RuntimeError(f"运行时缺少 soundfile，无法提取音色特征：{exc}") from exc
-                embedding, codes, frames = self._extract_features(abi, soundfile)
+                embedding, codes, frames = self._extract_features(abi, soundfile_module())
                 try:
                     reference_cache.write(features_path, embedding, codes, frames)
                 except (OSError, ValueError):
@@ -613,22 +656,65 @@ class SoftvoiceEngine:
                 except Exception:
                     features = None
                 if features is None:
-                    try:
-                        soundfile = importlib.import_module("soundfile")
-                    except Exception as exc:  # noqa: BLE001
-                        raise RuntimeError(f"运行时缺少 soundfile，无法提取内置音色特征：{exc}") from exc
-                    embedding, codes, frames = self._extract_features(abi, soundfile)
+                    embedding, codes, frames = self._extract_features(abi, soundfile_module())
             if features is not None:
                 embedding, codes, frames = features
-        raw_frames = int(frames)
-        padded_codes, padded_frames, applied = self._apply_ref_pad(list(codes), raw_frames)
-        self.raw_frames = raw_frames
-        self.applied_pad = applied
-        self._build_voice_from_features(abi, embedding, padded_codes, padded_frames)
-        if self.voice is None or not self.voice.ref_spk_emb or self.voice.ref_spk_dim != 1024 or not self.voice.ref_codes:
-            raise RuntimeError("没有可用的参考音色特征")
+
+        emotion_items = self._load_emotion_manifest()
+        if config.get("speechOnly") and emotion_items:
+            raise RuntimeError("便携运行时（speechOnly）不能加载情绪参考；请改用完整运行时，或移除该音色的情绪参考")
+        emotion_features: list[tuple[str, str, str, list[float], list[int], int]] = []
+        for item in emotion_items:
+            wav_path: Path = item["wav"]
+            cache_path = wav_path.with_name(wav_path.stem + ".features.json")
+            features = None
+            if cache_path.is_file():
+                features = reference_cache.read(cache_path)
+            if features is None:
+                try:
+                    e_embedding, e_codes, e_frames = self._extract_features(abi, soundfile_module(), wav_path)
+                except Exception as exc:  # noqa: BLE001
+                    raise RuntimeError(f"提取情绪「{item['name']}」的参考特征失败：{exc}") from exc
+                try:
+                    reference_cache.write(cache_path, e_embedding, e_codes, e_frames)
+                except (OSError, ValueError):
+                    pass
+            else:
+                e_embedding, e_codes, e_frames = features
+            emotion_features.append((item["id"], item["name"], item["text"], e_embedding, e_codes, int(e_frames)))
+
+        self._voice_states = {}
+        self._emotions_info = []
+
+        def build_state(voice_id: str, text: str, emb_values, code_values, frame_count: int) -> dict:
+            raw_frames = int(frame_count)
+            padded_codes, padded_frames, applied = self._apply_ref_pad(list(code_values), raw_frames)
+            voice = self._build_voice_from_features(abi, emb_values, padded_codes, padded_frames)
+            if voice is None or not voice.ref_spk_emb or voice.ref_spk_dim != 1024 or not voice.ref_codes:
+                raise RuntimeError(f"参考特征无效：{voice_id or 'base'}")
+            state = {
+                "voice": voice,
+                "arrays": self._python_arrays,
+                "text": text,
+                "raw_frames": raw_frames,
+                "pad": applied,
+            }
+            self._voice_states[voice_id] = state
+            return state
+
+        base_state = build_state("", self.reference_text, embedding, codes, int(frames))
+        self.voice = base_state["voice"]
+        self._python_arrays = base_state["arrays"]
+        self._voice_from_dll = False
+        self.raw_frames = base_state["raw_frames"]
+        self.applied_pad = base_state["pad"]
         self.voice_info["frames"] = int(self.voice.ref_T)
-        print(f"[softvoice] 参考帧 {raw_frames} -> {int(self.voice.ref_T)}（尾垫 {applied}），Flash Attention={'on' if self.flash_attention else 'off'}", file=sys.stderr, flush=True)
+        print(f"[softvoice] 参考帧 {self.raw_frames} -> {int(self.voice.ref_T)}（尾垫 {self.applied_pad}），Flash Attention={'on' if self.flash_attention else 'off'}", file=sys.stderr, flush=True)
+        for eid, name, text, e_emb, e_codes, e_frames in emotion_features:
+            state = build_state(eid, text, e_emb, e_codes, e_frames)
+            self._emotions_info.append({"id": eid, "name": name, "frames": int(state["voice"].ref_T)})
+        if emotion_features:
+            print(f"[softvoice] 已加载 {len(emotion_features)} 条情绪参考：{'、'.join(str(x['name']) for x in self._emotions_info)}", file=sys.stderr, flush=True)
 
     def load(self, on_stage=None) -> None:
         stage = on_stage or (lambda phase, detail: None)
@@ -698,31 +784,37 @@ class SoftvoiceEngine:
             "name": self.voice_info.get("name"),
             "sha256": self.voice_info.get("sha256"),
             "frames": self.voice_info.get("frames"),
+            "emotions": list(self._emotions_info),
         }
 
     def warm(self) -> None:
         """启动时常驻预热：跑一小段短句编译 Vulkan 管线/内核，避免第一句真正台词卡十几秒。"""
         self.synthesize("你好。", "zh", lambda _samples: None, warming=True)
 
-    def synthesize(self, text: str, language: str, on_samples, cancel_event=None, *, warming: bool = False) -> dict:
-        if not self.ctx or self.voice is None or (not warming and not self._ready):
+    def synthesize(self, text: str, language: str, on_samples, cancel_event=None, *, warming: bool = False, emotion: str | None = None) -> dict:
+        if not self.ctx or not self._voice_states or (not warming and not self._ready):
             raise RuntimeError("SoftVoice 引擎尚未就绪")
         if language not in LANG_MAP:
             raise ValueError("unsupported language")
         if not self.dll or not self._abi:
             raise RuntimeError("原生引擎尚未加载")
+        resolved_emotion = self.resolve_emotion(emotion)
+        state = self._voice_states.get(resolved_emotion) or self._voice_states.get("")
+        if state is None:
+            raise RuntimeError("SoftVoice 引擎尚未就绪")
+        voice = state["voice"]
         abi = self._abi
         dll = self.dll
         p = abi.Params()
         dll.qt_tts_default_params(C.byref(p))
         p.text = complete_native_piece(text).encode("utf-8")
         p.lang = LANG_MAP[language].encode("utf-8")
-        p.ref_text = self.reference_text.encode("utf-8")
+        p.ref_text = str(state["text"]).encode("utf-8")
         p.speaker = None
-        p.ref_spk_emb = self.voice.ref_spk_emb
-        p.ref_spk_dim = self.voice.ref_spk_dim
-        p.ref_codes = self.voice.ref_codes
-        p.ref_T = self.voice.ref_T
+        p.ref_spk_emb = voice.ref_spk_emb
+        p.ref_spk_dim = voice.ref_spk_dim
+        p.ref_codes = voice.ref_codes
+        p.ref_T = voice.ref_T
         # P2 fast 预设：沿用 softvoice-stream 的采样口径（seed 21 / 0.81 / 0.68）。
         p.seed = 21
         p.max_new_tokens = 9 if warming else MAX_NEW_TOKENS
@@ -810,6 +902,8 @@ class SoftvoiceEngine:
         self.voice = None
         self._python_arrays = None
         self._voice_from_dll = False
+        self._voice_states = {}
+        self._emotions_info = []
         for handle in self._dll_dirs:
             try:
                 handle.close()
@@ -832,23 +926,25 @@ class SoftvoiceWorker:
         self.lock = threading.Lock()
         self.recent = 0.0
 
-    def cache_key(self, line: str, language: str):
+    def cache_key(self, line: str, language: str, emotion: str = ""):
         info = self.engine.voice_info
         return (
             str(info.get("key") or VOICE_KEY_BUILTIN),
             str(info.get("sha256") or ""),
+            emotion,
             language,
             line.strip(),
         )
 
-    def synth(self, line: str, language: str, send, on_meta=None) -> dict:
+    def synth(self, line: str, language: str, send, on_meta=None, emotion: str | None = None) -> dict:
         if not isinstance(line, str) or not (1 <= len(line.strip()) <= MAX_CHARS) or "\0" in line:
             raise ValueError("Expected 1-60 characters")
         if language not in LANG_MAP:
             raise ValueError("unsupported language")
         line = line.strip()
+        resolved_emotion = self.engine.resolve_emotion(emotion)
         with self.lock:
-            key = self.cache_key(line, language)
+            key = self.cache_key(line, language, resolved_emotion)
             hit = self.cache.get(key) if self.cache_enabled else None
             if hit is not None:
                 if on_meta is not None:
@@ -886,7 +982,7 @@ class SoftvoiceWorker:
                 gate.push(arr)
 
             try:
-                trace = self.engine.synthesize(line, language, receive)["trace"]
+                trace = self.engine.synthesize(line, language, receive, emotion=resolved_emotion)["trace"]
                 if peak <= 0.002:
                     raise RuntimeError("模型输出静音")
                 gate.flush()
@@ -1000,6 +1096,10 @@ class SoftvoiceHTTPServer:
                     if not isinstance(language, str) or language not in LANG_MAP:
                         self._json(400, {"error": "unsupported language"})
                         return
+                    emotion = request.get("emotion", "")
+                    if emotion is not None and not isinstance(emotion, str):
+                        raise ValueError("emotion must be a string")
+                    emotion = emotion or ""
                     stream = request.get("stream", True)
                     if type(stream) is not bool or stream is not True:
                         raise ValueError("stream must be true")
@@ -1035,7 +1135,7 @@ class SoftvoiceHTTPServer:
                             self.wfile.write(f"{len(block):x}\r\n".encode("ascii") + block + b"\r\n")
                         self.wfile.flush()
 
-                    outer.worker.synth(text, language, on_pcm, on_meta)
+                    outer.worker.synth(text, language, on_pcm, on_meta, emotion=emotion)
                     if not begun:
                         raise RuntimeError("模型没有返回声音")
                     self.wfile.write(b"0\r\n\r\n")
@@ -1134,6 +1234,7 @@ def parse_args(argv=None):
     ap.add_argument("--gate", choices=["fast", "stable", "flush"], default="fast")
     ap.add_argument("--head-trim-ms", type=int, default=8)
     ap.add_argument("--verify-cache", default="")
+    ap.add_argument("--emotions-manifest", default="")
     args = ap.parse_args(argv)
     if not (1 <= args.port <= 65535):
         ap.error("--port 必须在 1..65535")
@@ -1162,6 +1263,7 @@ def main(argv=None) -> int:
         ref_pad_frames=args.ref_pad_frames,
         flash_attention=args.flash_attention == 1,
         verify_cache_dir=args.verify_cache,
+        emotions_manifest=args.emotions_manifest,
     )
     worker = SoftvoiceWorker(
         engine,

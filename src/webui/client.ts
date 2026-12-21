@@ -1217,8 +1217,6 @@ const voicesPanel: WebUiPanel = {
     const emotionAuto = ui.checkbox(t.emotionAuto, { onChange: (checked) => void call('setEmotionAuto', [checked]) });
     const emotionAutoNote = ui.h('div', 'gsv-detail');
     emotionCard.body.append(emotionNote, emotionList, emotionAddBtn, emotionForm, emotionAuto.el, emotionAutoNote);
-    // 仍放在「本地音色」卡里，但用一条分隔线和「添加音色」拉开距离。
-    localCard.body.append(ui.h('div', 'gsv-voice-sep'), emotionCard.el);
 
     // ---- SoftVoice 音色管理：沿用 GPT-SoVITS 本地音色卡那套（列表 + 使用/删除 + 添加表单）
     const sfVoiceCard = card('voices-softvoice', t.sfTitle, t.sfVoiceManageHint);
@@ -1402,7 +1400,9 @@ const voicesPanel: WebUiPanel = {
 
     function openEmotionForm(e: PanelState['emotions'][number] | null): void {
       editingEmotionId = e?.id ?? null;
-      emotionVoiceId = state?.voice?.preset ?? '';
+      emotionVoiceId = state?.engine === 'local' && state?.localBackend === 'softvoice'
+        ? (state.softvoice.voiceKey || 'builtin')
+        : state?.voice?.preset ?? '';
       eName.value = e?.name ?? '';
       eAudio.value = '';
       eText.value = e?.text ?? '';
@@ -1447,15 +1447,24 @@ const voicesPanel: WebUiPanel = {
     }
 
     function renderEmotions(s: PanelState): void {
-      emotionCard.el.hidden = s.engine !== 'local';
-      const currentId = s.voice?.preset ?? s.voices.find((v) => v.selected)?.id ?? '';
+      const sfActive = s.engine === 'local' && s.localBackend === 'softvoice';
+      const showEmotions = s.engine === 'local' && (sfActive ? true : s.localBackend !== 'gsv-cpp');
+      emotionCard.el.hidden = !showEmotions;
+      if (!showEmotions) return;
+      const sfPortable = sfActive && s.softvoice.runtime?.speechOnly === true;
+      const currentId = sfActive
+        ? (sfPortable ? '' : (s.softvoice.voiceKey || 'builtin'))
+        : s.voice?.preset ?? s.voices.find((v) => v.selected)?.id ?? '';
       // 表单开着时切了音色：关掉，免得把 A 音色的情绪存到 B 上。
       if (!emotionForm.hidden && emotionVoiceId !== currentId) closeEmotionForm();
-      const custom = !!currentId && s.voices.some((v) => v.id === currentId);
-      const preset = !!currentId && isPreset(currentId);
-      emotionNote.textContent = !currentId ? t.emotionNeedCustom
-        : preset ? t.emotionsPreset
-          : s.emotions.length ? '' : t.emotionsEmpty;
+      const custom = sfActive ? (!sfPortable && !!currentId) : (!!currentId && s.voices.some((v) => v.id === currentId));
+      const preset = !sfActive && !!currentId && isPreset(currentId);
+      const selectedEmotion = sfActive ? s.softvoice.emotion : s.voice?.emotion;
+      emotionNote.textContent = sfActive
+        ? (sfPortable ? t.sfPortableEmotionLimit : (s.emotions.length ? t.sfEmotionHint : t.emotionsEmpty))
+        : (!currentId ? t.emotionNeedCustom
+          : preset ? t.emotionsPreset
+            : s.emotions.length ? '' : t.emotionsEmpty);
       emotionAddBtn.hidden = !custom || s.emotionAuto || !emotionForm.hidden;
       emotionAddBtn.disabled = s.emotions.length >= s.emotionBudget.limit;
       emotionList.replaceChildren();
@@ -1466,7 +1475,7 @@ const voicesPanel: WebUiPanel = {
         const acts = ui.h('span', 'gsv-acts');
         line.append(ui.h('span', 'gsv-name', e.name), pill, detail, acts);
         emotionList.append(line);
-        const selected = !s.emotionAuto && s.voice?.emotion === e.id;
+        const selected = !s.emotionAuto && selectedEmotion === e.id;
         setPill(pill, selected ? t.emotionUsing : '', selected ? 'on' : 'off');
         if (!s.emotionAuto && !selected) acts.append(ui.button(t.emotionUse, { size: 'sm', onClick: () => void call('useEmotion', [e.id]) }));
         acts.append(ui.button(t.emotionPreview, { size: 'sm', onClick: () => void call('previewEmotion', [e.id, t.testText]) }));
@@ -1482,7 +1491,7 @@ const voicesPanel: WebUiPanel = {
         const line = ui.h('div', 'gsv-row');
         const pill = ui.h('span', 'gsv-pill');
         const acts = ui.h('span', 'gsv-acts');
-        const selected = !s.voice?.emotion;
+        const selected = !selectedEmotion;
         line.append(ui.h('span', 'gsv-name', t.emotionBase), pill, ui.h('span', 'gsv-detail', t.emotionBaseHint), acts);
         emotionList.append(line);
         setPill(pill, selected ? t.emotionUsing : '', selected ? 'on' : 'off');
@@ -1968,7 +1977,7 @@ const voicesPanel: WebUiPanel = {
     void refresh();
     ctx.interval(() => void refresh(), 1000);
 
-    ctx.root.append(pathWarn, mismatchNote, unsetNote, disabledNote, localCard.el, sfVoiceCard.el, cloudCard.el, speechCard.el, msg);
+    ctx.root.append(pathWarn, mismatchNote, unsetNote, disabledNote, localCard.el, sfVoiceCard.el, emotionCard.el, cloudCard.el, speechCard.el, msg);
   },
 };
 

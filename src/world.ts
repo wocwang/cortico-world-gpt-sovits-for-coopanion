@@ -26,7 +26,7 @@ import { cloudProvider, hiddenCloudProviderId, isVolcengineV3Cluster, providerId
 import { findFolders, inspectFolder, isLocalService, probeService } from './gptsovits-folder.ts';
 import { GsvCppServer, gsvSynthesize, inspectGsvDir, type GsvReport, type GsvServerState } from './gsv-cpp.ts';
 import { GsvJob } from './gsv-install.ts';
-import { SoftvoiceServer, createSoftvoicePack, importSoftvoiceZip, inspectSoftvoiceRuntime, listSoftvoicePacks, listSoftvoicePresets, readSoftvoicePack, removeSoftvoicePack, softvoiceLangFor, softvoiceSpecFingerprint, splitSoftvoiceText, type SoftvoicePackMeta, type SoftvoiceRuntimeReport, type SoftvoiceSnapshot, type SoftvoiceStartSpec } from './softvoice.ts';
+import { SoftvoiceServer, createSoftvoicePack, importSoftvoiceZip, inspectSoftvoiceRuntime, listSoftvoicePacks, listSoftvoicePresets, readSoftvoicePack, removeSoftvoicePack, softvoiceLangFor, softvoiceSpecFingerprint, splitSoftvoiceText, validateSoftvoiceWav, type SoftvoicePackMeta, type SoftvoiceRuntimeReport, type SoftvoiceSnapshot, type SoftvoiceStartSpec } from './softvoice.ts';
 import { SoftvoiceJob } from './softvoice-install.ts';
 import { defaultCloudVoices, effectiveCloudVoiceId, effectiveCloudVoices, fetchCloudVoices, isOpenAiBase, OPENAI_VOICES, type CloudVoice } from './cloud-voices.ts';
 import { CloudKeyStore } from './secret-store.ts';
@@ -87,6 +87,9 @@ const presetFiles = (id: VoicePreset, textLang: SpeechLang): { audio: string; te
 const presetAsset = (name: string, ext: 'wav' | 'txt'): string =>
   fileURLToPath(new URL(`../assets/voices/${name}.${ext}`, import.meta.url));
 
+const emotionFeatureCache = (audio: string): string =>
+  join(dirname(audio), `${basename(audio, extname(audio))}.features.json`);
+
 /** 一条可用的情绪参考；预设（只读）与自定义（可编辑）统一成这个形状。 */
 export interface EmotionView {
   id: string;
@@ -99,8 +102,8 @@ export interface EmotionView {
 /** 当前音色解析后的参考：`preset` 是预设 id 或自定义音色 id；手填路径时为 null。 */
 interface VoiceRef { audio: string; text: string; preset: string | null; emotion: string | null }
 
-/** SoftVoice 请求只保留文本与解析后的语言，不带 GPT-SoVITS 参考/采样字段。 */
-interface SoftvoiceLineRequest { text: string; textLang: SpeechLang; softvoice: true }
+/** SoftVoice 请求只保留文本、解析后的语言与情绪参考 id，不带 GPT-SoVITS 参考/采样字段。 */
+interface SoftvoiceLineRequest { text: string; textLang: SpeechLang; softvoice: true; emotion?: string }
 type LineRequest = SynthRequest | SoftvoiceLineRequest;
 type LineChunk = PcmChunk & { retried?: boolean; cacheHit?: boolean };
 
@@ -587,6 +590,85 @@ export class GptSovitsWorld implements World {
     } catch {
       return null;
     }
+  }
+
+  private softvoiceCurrentVoiceKey(): string {
+    return this.softvoiceVoiceKey() || 'builtin';
+  }
+
+  /** 这个 id 是不是 SoftVoice 的音色（内置 builtin、随包预设或自建音色包）。 */
+  private isSoftvoiceVoiceKey(voiceId: string): boolean {
+    if (!voiceId) return false;
+    if (voiceId === 'builtin') return true;
+    if (this.softvoicePresets().some((p) => p.key === voiceId)) return true;
+    return listSoftvoicePacks(this.opts.dataDir).some((p) => p.key === voiceId);
+  }
+
+  private softvoiceEmotionManifestPath(voiceKey: string): string {
+    return join(this.opts.dataDir, 'softvoice', 'emotions', voiceKey || 'builtin', 'manifest.json');
+  }
+
+  /** 把当前音色的情绪参考清单写到 dataDir（worker 启动时读取；不碰只读运行时/音色包源目录）。 */
+  private writeSoftvoiceEmotionManifest(voiceKey: string): void {
+    const key = voiceKey || 'builtin';
+    const file = this.softvoiceEmotionManifestPath(key);
+    const entries = emotionsOf(this.cfg.emotions ?? [], key)
+      .filter((e) => existsSync(e.audio))
+      .map((e) => ({ id: e.id, name: e.name, wav: e.audio, text: e.text }));
+    try {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, `${JSON.stringify({ version: 1, emotions: entries }, null, 2)}\n`, 'utf8');
+    } catch (err) {
+      this.log.warn('写入 SoftVoice 情绪参考清单失败', { err: String(err), voiceKey: key });
+    }
+  }
+
+  private softvoiceEmotionDigest(voiceKey: string): string {
+    const key = voiceKey || 'builtin';
+    const rows = emotionsOf(this.cfg.emotions ?? [], key).map((e) => {
+      let stamp = 'missing';
+      try {
+        const s = statSync(e.audio);
+        stamp = `${s.size}:${Math.round(s.mtimeMs)}`;
+      } catch { /* 文件缺失 */ }
+      return `${e.id}|${e.name}|${e.text}|${e.audio}|${stamp}`;
+    });
+    return createHash('sha1').update(rows.join('\n')).digest('hex');
+  }
+
+  private softvoiceEmotionFor(idOrName: string): EmotionView | null {
+    if (this.softvoiceReport()?.speechOnly) return null;
+    const key = this.softvoiceCurrentVoiceKey();
+    return this.emotionFor(key, idOrName);
+  }
+
+  /** 当前 SoftVoice 手动选中的情绪 id（自动模式或已失效时为空）。 */
+  private softvoiceSelectedEmotion(): string {
+    if (this.cfg.emotionAuto || this.softvoiceReport()?.speechOnly) return '';
+    const want = (this.cfg.voice.emotion ?? '').trim();
+    if (!want) return '';
+    const low = want.toLowerCase();
+    const found = this.emotionRefs(this.softvoiceCurrentVoiceKey()).find(
+      (e) => e.id.toLowerCase() === low || e.name.trim().toLowerCase() === low,
+    );
+    return found?.id ?? '';
+  }
+
+  /** 解析这一句 SoftVoice 要用的参考：manual 情绪 / 模型点名的情绪；找不到回退基础参考。 */
+  private softvoiceVoiceFor(emotion?: string, force = false): VoiceRef | null {
+    const base = this.softvoiceReference();
+    if (!base) return null;
+    if (this.softvoiceReport()?.speechOnly) return base;
+    const manual = this.cfg.emotionAuto ? '' : this.softvoiceSelectedEmotion();
+    const manualRef: VoiceRef = manual ? { ...base, emotion: manual } : base;
+    const want = (emotion ?? '').trim();
+    if (!want || (!this.cfg.emotionAuto && !force)) return manualRef;
+    const found = this.softvoiceEmotionFor(want);
+    if (!found) {
+      this.log.warn('SoftVoice 情绪认不出，这一句用基础参考', { voice: this.softvoiceCurrentVoiceKey(), emotion: want });
+      return manualRef;
+    }
+    return { ...base, emotion: found.id };
   }
 
   /** SoftVoice 不可用原因（只用于回执/状态；已激活且就绪时返回 null）。 */
@@ -1155,9 +1237,15 @@ export class GptSovitsWorld implements World {
     return selectedCustomVoice(this.cfg.voices ?? [], p)?.id ?? '';
   }
 
-  /** 某个音色可用的情绪列表：预设读随包静态表，自定义读 config.emotions。 */
+  /** 某个音色可用的情绪列表：GPT 预设读随包静态表，其余（GPT 自定义 / SoftVoice 音色）读 config.emotions。 */
   private emotionRefs(voiceId: string): EmotionView[] {
     if (!voiceId) return [];
+    if (this.isSoftvoiceVoiceKey(voiceId)) {
+      if (this.softvoiceReport()?.speechOnly) return [];
+      return emotionsOf(this.cfg.emotions ?? [], voiceId).map((e) => ({
+        id: e.id, name: e.name, audio: e.audio, text: e.text, editable: true,
+      }));
+    }
     if (isPreset(voiceId)) {
       return presetEmotions(voiceId).flatMap((e) => {
         const audio = presetAsset(e.file, 'wav');
@@ -1222,11 +1310,10 @@ export class GptSovitsWorld implements World {
     };
   }
 
-  /** 自动判断打开时，当前音色可用的情绪名（给提示词与工具 enum 用）。 */
+  /** 自动判断打开时，当前音色（GPT 或 SoftVoice）可用的情绪名（给提示词与工具 enum 用）。 */
   private emotionAutoNames(): string[] {
-    if (this.softvoiceActive()) return [];
     if (!this.cfg.emotionAuto) return [];
-    const voiceId = this.currentVoiceId();
+    const voiceId = this.softvoiceActive() ? this.softvoiceCurrentVoiceKey() : this.currentVoiceId();
     if (!voiceId) return [];
     return this.emotionRefs(voiceId)
       .filter((e) => existsSync(e.audio) && !referenceIssue(e.audio))
@@ -1793,7 +1880,7 @@ export class GptSovitsWorld implements World {
         const voice = cloud
           ? null
           : this.softvoiceActive()
-            ? this.softvoiceReference()
+            ? this.softvoiceVoiceFor(item.emotion, item.forceEmotion)
             : (item.ref ? { ...item.ref, preset: null, emotion: null } : this.voiceFor(item.emotion, item.forceEmotion));
         if (cloud ? !this.cloudReady() : (!url || !voice)) {
           started();
@@ -1934,9 +2021,12 @@ export class GptSovitsWorld implements World {
   }
 
   /** 合成一句要用的请求参数；预热时可指定语言。SoftVoice 只产出 text 与解析后的 textLang。 */
-  private request(text: string, voice: { audio: string; text: string }, textLang: SpeechLang = this.cfg.textLang): LineRequest {
+  private request(text: string, voice: { audio: string; text: string; emotion?: string | null }, textLang: SpeechLang = this.cfg.textLang): LineRequest {
     if (this.softvoiceActive()) {
-      return { text, textLang: synthLangFor(text, textLang), softvoice: true };
+      return {
+        text, textLang: synthLangFor(text, textLang), softvoice: true,
+        ...(voice.emotion ? { emotion: voice.emotion } : {}),
+      };
     }
     const rocm = !this.gsvActive() && this.tier() === 'rocm';
     return {
@@ -1959,7 +2049,7 @@ export class GptSovitsWorld implements World {
   private synthStream(url: string, req: LineRequest, signal?: AbortSignal): AsyncGenerator<LineChunk> {
     if (this.softvoiceActive()) {
       const r = req as SoftvoiceLineRequest;
-      return this.softvoice.synthesize(r.text, r.textLang, signal);
+      return this.softvoice.synthesize(r.text, r.textLang, signal, r.emotion);
     }
     const r = req as SynthRequest;
     return this.gsvActive()
@@ -2321,6 +2411,16 @@ export class GptSovitsWorld implements World {
     if (!this.url()) throw new Error(`voice not ready: ${this.stateFor(stateWords('en'))}`);
     const spoken = await this.prepareSpeechText(job.text, lineLang);
     const setting = synthLangFor(spoken, lineLang);
+    const explicitEmotion = (job.emotion ?? '').trim();
+    let softEmotion: string | undefined;
+    if (explicitEmotion) {
+      const found = this.softvoiceEmotionFor(explicitEmotion);
+      if (found) softEmotion = found.id;
+      else this.log.warn('SoftVoice HTTP 接口点名的情绪认不出，用基础参考', { emotion: explicitEmotion });
+    } else if (!this.cfg.emotionAuto) {
+      const manual = this.softvoiceSelectedEmotion();
+      if (manual) softEmotion = manual;
+    }
     const started = Date.now();
     let firstMs: number | undefined;
     const run = async (isRetry: boolean): Promise<SynthResult> => {
@@ -2329,7 +2429,7 @@ export class GptSovitsWorld implements World {
       let audioMs = 0;
       let softRetried = false;
       let softCacheHit = false;
-      for await (const c of this.softvoice.synthesize(spoken, setting, signal)) {
+      for await (const c of this.softvoice.synthesize(spoken, setting, signal, softEmotion)) {
         if (firstMs === undefined) firstMs = Date.now() - started;
         if ((c as LineChunk).retried === true) softRetried = true;
         if ((c as LineChunk).cacheHit === true) softCacheHit = true;
@@ -2555,9 +2655,11 @@ export class GptSovitsWorld implements World {
     if (report.speechOnly && key) throw new Error('便携运行时只支持内置音色；请改用完整运行时，或切回内置音色');
     let voicePackDir: string | null = null;
     if (key) voicePackDir = readSoftvoicePack(this.opts.dataDir, key).dir;
+    const voiceKey = key || 'builtin';
+    const hasEmotions = !report.speechOnly && emotionsOf(this.cfg.emotions ?? [], voiceKey).some((e) => existsSync(e.audio));
     return {
       dir: root,
-      voiceKey: key || 'builtin',
+      voiceKey,
       voicePackDir,
       refPadFrames: normalizeSoftvoicePad(this.cfg.softvoiceRefPadFrames),
       flashAttention: this.cfg.softvoiceFlashAttention === true,
@@ -2565,6 +2667,8 @@ export class GptSovitsWorld implements World {
       gateMode: normalizeSoftvoiceGate(this.cfg.softvoiceGateMode),
       headTrimMs: normalizeSoftvoiceHeadTrim(this.cfg.softvoiceHeadTrimMs),
       verifyCacheDir: join(this.opts.dataDir, 'softvoice', 'verify-cache'),
+      emotionsManifest: hasEmotions ? this.softvoiceEmotionManifestPath(voiceKey) : null,
+      emotionsDigest: report.speechOnly ? '' : this.softvoiceEmotionDigest(voiceKey),
     };
   }
 
@@ -2589,6 +2693,7 @@ export class GptSovitsWorld implements World {
       this.log.warn('SoftVoice 无法启动', { key, err: message });
       return;
     }
+    this.writeSoftvoiceEmotionManifest(spec.voiceKey || 'builtin');
     await this.softvoice.start(spec);
     const st = this.softvoice.state();
     if (st.phase !== 'ready' || !st.url) {
@@ -2633,6 +2738,7 @@ export class GptSovitsWorld implements World {
       await this.softvoice.stop();
       let candidateError = '';
       try {
+        this.writeSoftvoiceEmotionManifest(nextSpec.voiceKey || 'builtin');
         await this.softvoice.start(nextSpec);
         const st = this.softvoice.state();
         if (st.phase === 'ready' && st.url) {
@@ -2659,6 +2765,7 @@ export class GptSovitsWorld implements World {
       let rollbackError = '';
       if (oldSpec) {
         try {
+          this.writeSoftvoiceEmotionManifest(oldSpec.voiceKey || 'builtin');
           await this.softvoice.start(oldSpec);
           const oldSt = this.softvoice.state();
           if (oldSt.phase === 'ready' && oldSt.url) {
@@ -3069,9 +3176,55 @@ export class GptSovitsWorld implements World {
     }
   }
 
-  /** 情绪：只允许自定义音色编辑；预设音色走随包静态表（本版为空）。 */
+  private softvoiceEmotionBytes(audioB64: string): { bytes: Buffer; duration: number } {
+    const bytes = Buffer.from(audioB64, 'base64');
+    if (!bytes.length) throw new Error('请选择情绪参考音频文件（3–10 秒、24 kHz 单声道 PCM16 WAV）。');
+    if (bytes.length > VOICE_MAX_BYTES) throw new Error(`参考音频超过 ${VOICE_MAX_BYTES / 1048576} MB`);
+    let duration = 0;
+    try {
+      duration = validateSoftvoiceWav(bytes).duration;
+    } catch (err) {
+      throw new Error(`情绪参考音频格式不符：${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (duration < 3 || duration > 10) throw new Error(`情绪参考音频是 ${duration.toFixed(1)} 秒，需要 3–10 秒。`);
+    return { bytes, duration };
+  }
+
+  private validateSoftvoiceEmotionFields(voiceKey: string, name: string, text: string, seconds: number, id?: string): void {
+    const existing = emotionsOf(this.cfg.emotions ?? [], voiceKey).filter((e) => e.id !== id);
+    const nm = name.trim();
+    if (!nm) throw new Error('请填写情绪名称。');
+    if ([...nm].length > 12) throw new Error('情绪名称最多 12 个字。');
+    if (existing.some((e) => e.name.trim().toLowerCase() === nm.toLowerCase())) {
+      throw new Error(`这个音色已经有叫「${nm}」的情绪了。`);
+    }
+    if (!text.trim()) throw new Error('请填写参考音频的台本（要和音频里说的话逐字一致）。');
+    if (!Number.isFinite(seconds) || seconds < 3 || seconds > 10) {
+      throw new Error(`情绪参考音频是 ${Number.isFinite(seconds) ? seconds.toFixed(1) : '?'} 秒，需要 3–10 秒。`);
+    }
+  }
+
+  /** 情绪：GPT 自定义音色与 SoftVoice 音色（内置/预设/自建包）都可编辑；GPT 预设只读。 */
   private addEmotion(args: unknown[]): PanelState {
     const [voiceId, name, audioB64, text] = args.map((a) => String(a ?? ''));
+    if (this.isSoftvoiceVoiceKey(voiceId)) {
+      if (this.softvoiceReport()?.speechOnly) throw new Error('便携运行时不支持情绪参考；请改用完整运行时');
+      const existing = emotionsOf(this.cfg.emotions ?? [], voiceId);
+      if (existing.length >= MAX_EMOTIONS_PER_VOICE) throw new Error(`每个音色最多 ${MAX_EMOTIONS_PER_VOICE} 条情绪。`);
+      const { bytes, duration } = this.softvoiceEmotionBytes(audioB64);
+      this.validateSoftvoiceEmotionFields(voiceId, name, text, duration);
+      const dir = join(this.opts.dataDir, 'softvoice', 'emotions');
+      mkdirSync(dir, { recursive: true });
+      const id = newEmotionId();
+      const file = join(dir, `${id}.wav`);
+      writeFileSync(file, bytes);
+      const emotion: VoiceEmotion = { id, voice: voiceId, name: name.trim(), audio: file, text: text.trim() };
+      this.opts.persist({ emotions: [...(this.cfg.emotions ?? []), emotion] });
+      this.writeSoftvoiceEmotionManifest(voiceId);
+      this.warnedEmotions.clear();
+      this.log.info('已添加 SoftVoice 情绪', { id, voice: voiceId, name: emotion.name });
+      return this.panelState();
+    }
     const target = selectedCustomVoice(this.cfg.voices ?? [], voiceId);
     if (!target) throw new Error('预设音色不能编辑情绪。');
     const existing = emotionsOf(this.cfg.emotions ?? [], voiceId);
@@ -3110,6 +3263,31 @@ export class GptSovitsWorld implements World {
     const list = this.cfg.emotions ?? [];
     const target = list.find((e) => e.id === id);
     if (!target) throw new Error('找不到这个情绪。');
+    if (this.isSoftvoiceVoiceKey(target.voice)) {
+      if (this.softvoiceReport()?.speechOnly) throw new Error('便携运行时不支持情绪参考；请改用完整运行时');
+      let bytes: Buffer | null = null;
+      let duration = readSeconds(target.audio) ?? NaN;
+      if (audioB64) {
+        const parsed = this.softvoiceEmotionBytes(audioB64);
+        bytes = parsed.bytes;
+        duration = parsed.duration;
+      }
+      this.validateSoftvoiceEmotionFields(target.voice, name, text, duration, id);
+      let audio = target.audio;
+      if (bytes) {
+        const dir = join(this.opts.dataDir, 'softvoice', 'emotions');
+        mkdirSync(dir, { recursive: true });
+        audio = join(dir, `${id}.wav`);
+        writeFileSync(audio, bytes);
+        rmSync(emotionFeatureCache(target.audio), { force: true });
+      }
+      const updated: VoiceEmotion = { ...target, name: name.trim(), audio, text: text.trim() };
+      this.opts.persist({ emotions: list.map((e) => (e.id === id ? updated : e)) });
+      this.writeSoftvoiceEmotionManifest(target.voice);
+      this.warnedEmotions.clear();
+      this.log.info('已更新 SoftVoice 情绪', { id, newAudio: !!bytes });
+      return this.panelState();
+    }
     if (!selectedCustomVoice(this.cfg.voices ?? [], target.voice)) throw new Error('这个情绪所属的音色已经被删除了。');
     const bytes = Buffer.from(audioB64, 'base64');
     if (bytes.length > VOICE_MAX_BYTES) throw new Error(`参考音频超过 ${VOICE_MAX_BYTES / 1048576} MB`);
@@ -3141,6 +3319,17 @@ export class GptSovitsWorld implements World {
     const list = this.cfg.emotions ?? [];
     const target = list.find((e) => e.id === id);
     if (!target) return;
+    if (this.isSoftvoiceVoiceKey(target.voice)) {
+      this.opts.persist({
+        emotions: list.filter((e) => e.id !== id),
+        ...(this.cfg.voice.emotion === id ? { voice: { emotion: '' } } : {}),
+      });
+      rmSync(target.audio, { force: true });
+      rmSync(emotionFeatureCache(target.audio), { force: true });
+      this.writeSoftvoiceEmotionManifest(target.voice);
+      this.warnedEmotions.clear();
+      return;
+    }
     this.opts.persist({
       emotions: list.filter((e) => e.id !== id),
       ...(this.cfg.voice.emotion === id ? { voice: { emotion: '' } } : {}),
@@ -3152,6 +3341,16 @@ export class GptSovitsWorld implements World {
   /** 手动选一个情绪（空字符串 = 用基础参考）；自动开关打开时拒绝，避免两套选择打架。 */
   private useEmotion(id: string): PanelState {
     if (this.cfg.emotionAuto) throw new Error('先关闭「模型自主判断情绪」，再手动选择情绪。');
+    if (this.softvoiceActive()) {
+      if (!id.trim()) {
+        this.opts.persist({ voice: { emotion: '' } });
+        return this.panelState();
+      }
+      const found = this.softvoiceEmotionFor(id);
+      if (!found) throw new Error('找不到这个 SoftVoice 情绪（或它的参考音频不可用）。');
+      this.opts.persist({ voice: { emotion: found.id } });
+      return this.panelState();
+    }
     if (!id.trim()) {
       this.opts.persist({ voice: { emotion: '' } });
       return this.panelState();
@@ -3167,6 +3366,11 @@ export class GptSovitsWorld implements World {
   /** 试听：不改变选中态，直接把这一条情绪交给这一句。 */
   private async previewEmotion(args: unknown[]): Promise<ToolOutcome> {
     const [id, text] = args.map((a) => String(a ?? ''));
+    if (this.softvoiceActive()) {
+      const found = this.softvoiceEmotionFor(id);
+      if (!found) throw new Error('找不到这个 SoftVoice 情绪（或它的参考音频不可用）。');
+      return this.speak(text.trim() || '你好。', false, false, found.id, true);
+    }
     const voiceId = this.currentVoiceId();
     if (!voiceId) throw new Error('当前没有可用的音色。');
     const found = this.emotionFor(voiceId, id);
@@ -3669,6 +3873,18 @@ export class GptSovitsWorld implements World {
         if (this.softvoiceSwitching) throw new Error('正在切换 SoftVoice 音色，请稍后');
         const key = String(args[0] ?? '');
         if (this.softvoicePresets().some((p) => p.key === key)) throw new Error('内置预设音色不能删除。');
+        const owned = emotionsOf(this.cfg.emotions ?? [], key);
+        if (owned.length) {
+          this.opts.persist({
+            emotions: (this.cfg.emotions ?? []).filter((e) => e.voice !== key),
+            ...(owned.some((e) => e.id === this.cfg.voice.emotion) ? { voice: { emotion: '' } } : {}),
+          });
+          for (const e of owned) {
+            rmSync(e.audio, { force: true });
+            rmSync(emotionFeatureCache(e.audio), { force: true });
+          }
+          this.warnedEmotions.clear();
+        }
         removeSoftvoicePack(this.opts.dataDir, key, this.softvoiceVoiceKey());
         return this.panelState();
       }
@@ -3831,6 +4047,8 @@ export class GptSovitsWorld implements World {
     const trained = this.trained();
     const softvoicePresets = this.softvoicePresets();
     const softvoicePresetKeys = new Set(softvoicePresets.map((p) => p.key));
+    const emotionVoiceId = this.softvoiceActive() ? this.softvoiceCurrentVoiceKey() : this.currentVoiceId();
+    const activeEmotions = this.emotionRefs(emotionVoiceId);
     this.reconcileSoftvoiceConfig();
     return {
       backend: b.kind,
@@ -3880,6 +4098,7 @@ export class GptSovitsWorld implements World {
           : this.softvoiceVoiceKey() || 'builtin',
         pendingVoiceKey: this.softvoicePendingVoiceKey,
         switching: this.softvoiceSwitching,
+        emotion: this.softvoiceActive() ? this.softvoiceSelectedEmotion() : '',
         voices: listSoftvoicePacks(this.opts.dataDir).filter((v) => !softvoicePresetKeys.has(v.key)),
         presets: softvoicePresets,
         builtin: { key: 'builtin', name: 'soft-child-design-2' },
@@ -3927,8 +4146,8 @@ export class GptSovitsWorld implements World {
       voice: voice ? { audio: voice.audio, text: voice.text, preset: voice.preset, emotion: voice.emotion ?? '' } : null,
       voices: (this.cfg.voices ?? []).map((v) => ({ id: v.id, name: v.name, audio: v.audio, text: v.text, weights: v.weights, selected: v.id === this.cfg.voice.preset, emotionCount: emotionsOf(this.cfg.emotions ?? [], v.id).length })),
       emotionAuto: this.cfg.emotionAuto === true,
-      emotions: this.emotionRefs(this.currentVoiceId()),
-      emotionBudget: { used: (this.currentVoiceId() ? 1 : 0) + this.emotionRefs(this.currentVoiceId()).length, limit: MAX_EMOTIONS_PER_VOICE },
+      emotions: activeEmotions,
+      emotionBudget: { used: (emotionVoiceId ? 1 : 0) + activeEmotions.length, limit: MAX_EMOTIONS_PER_VOICE },
       queue: this.queue.length + (this.current ? 1 : 0),
       playing: this.player.playing,
       lastError: this.lastError,
@@ -4131,6 +4350,8 @@ export interface PanelState {
     activeVoiceKey: string;
     pendingVoiceKey: string | null;
     switching: boolean;
+    /** 当前手动选中的 SoftVoice 情绪 id（自动模式或未选为空）。 */
+    emotion: string;
     voices: SoftvoicePackMeta[];
     /** 随包内置的预设音色（xll / dfy / female / male，中文参考；首次使用时落到 dataDir）。 */
     presets: SoftvoicePackMeta[];
