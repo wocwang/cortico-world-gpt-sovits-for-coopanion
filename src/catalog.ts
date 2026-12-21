@@ -107,6 +107,48 @@ export const GSV_ASSET: PinnedFile = {
 export const GSV_EXTRACT_BYTES = 4_180_000_000;
 
 /**
+ * SoftVoice（轻核语音）第四种本机引擎：上游 v0.5.8 便携包是固定音色 speechOnly
+ * 精简模型；为了支持自建音色包，下载后要用上游 setup_native.py 钉住的同一组完整
+ * Q8 GGUF 模型替换掉精简模型。国内优先 hf-mirror，Hugging Face 兜底。
+ */
+export const SOFTVOICE_VERSION = '0.5.8';
+const SOFTVOICE_GH = `https://github.com/scarlet20252025-cloud/coopanion-soft-voice/releases/download/v${SOFTVOICE_VERSION}`;
+export const SOFTVOICE_PORTABLE: PinnedFile = {
+  path: `coopanion-local-voice-${SOFTVOICE_VERSION}-windows-x64.zip`,
+  bytes: 1_169_757_822,
+  sha256: '1fdc5b3d57c4ddf0cfffcd57b02baf4b54cbd9a02f525bf971758f23f40ce4d8',
+  sources: ghParts(`${SOFTVOICE_GH}/${`coopanion-local-voice-${SOFTVOICE_VERSION}-windows-x64.zip`}`),
+};
+
+const SOFTVOICE_MODEL_REV = 'b7ee2e8c7459c3bea99da23e3d178125a7d1713c';
+const softvoiceModel = (name: string, bytes: number, sha256: string): PinnedFile => ({
+  path: name,
+  bytes,
+  sha256,
+  sources: [
+    `https://hf-mirror.com/Serveurperso/Qwen3-TTS-GGUF/resolve/${SOFTVOICE_MODEL_REV}/${name}`,
+    `https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/${SOFTVOICE_MODEL_REV}/${name}`,
+  ],
+});
+
+/** 完整 Q8 模型（与上游 setup_native.py / evidence manifest 钉住的哈希一致）。 */
+export const SOFTVOICE_FULL_MODELS: readonly PinnedFile[] = [
+  softvoiceModel(
+    'qwen-talker-0.6b-base-Q8_0.gguf',
+    992_615_488,
+    'd54dbaf10591421fa764ed630d764efa717ae40cd959bd48c66d4eb1af226426',
+  ),
+  softvoiceModel(
+    'qwen-tokenizer-12hz-Q8_0.gguf',
+    291_150_624,
+    '1883beeed99348fc35e23dd225e9082f93f6f8c109330a33d935baa8acdbfd94',
+  ),
+];
+
+export const SOFTVOICE_DOWNLOAD_BYTES: number =
+  SOFTVOICE_PORTABLE.bytes + SOFTVOICE_FULL_MODELS.reduce((sum, asset) => sum + asset.bytes, 0);
+
+/**
  * 每档用的模型版本，即 api_v2 配置里的 `version`。ROCm 档和显卡档同为 v5turbo，
  * 权重与显卡档共用，不额外下载；CPU 档用 v2ProPlus。
  */

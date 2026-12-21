@@ -1,0 +1,1199 @@
+/**
+ * SoftVoice（轻核语音）第四种本地引擎的插件侧适配层。
+ *
+ * - `inspectSoftvoiceRuntime` 只读检查完整运行时目录（不启动进程、不下载、不写目录）；
+ * - 音色包按上游 `voice_pack.py` 的格式校验、存储、导入与创建；
+ * - `SoftvoiceServer` 管理独立 Python worker 的生命周期、健康检查、裸 PCM HTTP 流、
+ *   单并发队列与 429 重试，并负责 ≤60 字分句。
+ *
+ * 这里不依赖 `world.ts`，方便单测；不接触 GPT-SoVITS 链路。
+ */
+import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { inflateRawSync } from 'node:zlib';
+import type { Logger } from 'cortico/core/types.ts';
+import { freePort } from './server.ts';
+import type { PcmChunk, SpeechLang } from './synth.ts';
+
+const isFile = (path: string): boolean => {
+  try { return statSync(path).isFile(); } catch { return false; }
+};
+
+const isDir = (path: string): boolean => {
+  try { return statSync(path).isDirectory(); } catch { return false; }
+};
+
+const readJson = (path: string): unknown => JSON.parse(readFileSync(path, 'utf8'));
+
+/** 完整运行时检查结果；面板与 worker 启动共用。 */
+export interface SoftvoiceRuntimeReport {
+  root: string;
+  ok: boolean;
+  problem: string | null;
+  version: string | null;
+  /** 是否完整运行时（无 `speechOnly` 锁）。 */
+  full: boolean;
+  python: string | null;
+  /** 模型所在目录；找不到时为 null。 */
+  models: string | null;
+  config: string | null;
+  model: string | null;
+  codec: string | null;
+  dll: string | null;
+  speechOnly: boolean;
+}
+
+/** 一个已存音色包的元数据。 `valid=false` 时 `problem` 给原因，面板可标红。 */
+export interface SoftvoicePackMeta {
+  key: string;
+  id: string;
+  name: string;
+  referenceText: string;
+  language: 'Chinese';
+  sha256: string;
+  duration: number;
+  dir: string;
+  referencePath: string;
+  voiceJsonPath: string;
+  hasFeatures: boolean;
+  frames: number | null;
+  valid: boolean;
+  problem: string | null;
+}
+
+export interface SoftvoicePackManifest {
+  format: 'local-voice-pack';
+  version: 1;
+  id: string;
+  name: string;
+  referenceText: string;
+  language: 'Chinese';
+  sha256: string;
+  duration: number;
+}
+
+export type SoftvoiceLang = 'zh' | 'en' | 'ja';
+
+/** P1 只支持中文；设置成其他语言时抛出带用户可读原因的错误。 */
+export class SoftvoiceUnsupportedLanguage extends Error {
+  constructor(setting: string) {
+    super(`SoftVoice 当前仅支持中文（zh）；暂不支持 ${setting}，请将本句语言改为中文，或切回 PyTorch / 云端。`);
+    this.name = 'SoftvoiceUnsupportedLanguage';
+  }
+}
+
+/**
+ * P1 语言入口：只接受中文。世界层已先用 `synthLangFor` 把 `auto` 按整行压平，
+ * 纯中文行会得到 `zh`；日英与完整 `auto` 规则留到 P3。
+ */
+export function softvoiceLangFor(_piece: string, setting: SpeechLang | string): SoftvoiceLang {
+  if (setting === 'zh') return 'zh';
+  throw new SoftvoiceUnsupportedLanguage(String(setting || 'unknown'));
+}
+
+const PYTHON_CANDIDATES = (root: string): string[] => [
+  join(root, '.runtime-native', 'venv', 'Scripts', 'python.exe'),
+  join(root, 'runtime', 'python', 'python.exe'),
+  join(root, 'python', 'python.exe'),
+  join(root, 'runtime', 'python.exe'),
+  join(root, 'venv', 'Scripts', 'python.exe'),
+  join(root, '.venv', 'Scripts', 'python.exe'),
+  join(root, 'runtime', 'venv', 'Scripts', 'python.exe'),
+];
+
+function packageVersionFiles(root: string): string[] {
+  return [
+    join(root, 'src', 'coopanion_soft_voice', '__init__.py'),
+    join(root, 'python', 'Lib', 'site-packages', 'coopanion_soft_voice', '__init__.py'),
+    join(root, 'runtime', 'Lib', 'site-packages', 'coopanion_soft_voice', '__init__.py'),
+    join(root, '.runtime-native', 'venv', 'Lib', 'site-packages', 'coopanion_soft_voice', '__init__.py'),
+    join(root, 'venv', 'Lib', 'site-packages', 'coopanion_soft_voice', '__init__.py'),
+  ];
+}
+
+function detectVersion(root: string, portable: unknown): string | null {
+  if (portable && typeof portable === 'object' && typeof (portable as { version?: unknown }).version === 'string') {
+    return (portable as { version: string }).version;
+  }
+  for (const file of packageVersionFiles(root)) {
+    if (!isFile(file)) continue;
+    try {
+      const m = /__version__\s*=\s*['"]([^'"]+)['"]/.exec(readFileSync(file, 'utf8'));
+      if (m?.[1]) return m[1];
+    } catch { /* 读不到就继续找 */ }
+  }
+  return null;
+}
+
+/**
+ * 只读检查完整运行时目录。识别 `native-runtime.json`，也识别未激活的便携包
+ * `portable-manifest.json`（便携包自带 `speechOnly` 时明确拒绝）。
+ */
+export function inspectSoftvoiceRuntime(input: string, platform: NodeJS.Platform = process.platform): SoftvoiceRuntimeReport {
+  const root = input.trim();
+  const empty: SoftvoiceRuntimeReport = {
+    root, ok: false, problem: null, version: null, full: false, python: null, models: null,
+    config: null, model: null, codec: null, dll: null, speechOnly: false,
+  };
+  if (!root) return { ...empty, problem: '还没选择 SoftVoice 完整运行时目录' };
+  if (!isDir(root)) return { ...empty, problem: `目录不存在：${root}` };
+  if (platform !== 'win32') return { ...empty, problem: 'SoftVoice 仅支持 Windows 10/11 x64 + Vulkan；当前平台不可用' };
+
+  let portable: unknown = null;
+  const portablePath = join(root, 'portable-manifest.json');
+  if (isFile(portablePath)) {
+    try { portable = readJson(portablePath); } catch { /* 便携清单坏了不当作可用 */ }
+  }
+
+  const nativePath = join(root, 'native-runtime.json');
+  let configPath: string | null = null;
+  let cfg: Record<string, unknown> | null = null;
+  let configProblem: string | null = null;
+  if (isFile(nativePath)) {
+    configPath = nativePath;
+    try {
+      const parsed = readJson(nativePath);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) cfg = parsed as Record<string, unknown>;
+      else configProblem = 'native-runtime.json 不是有效的 JSON 对象';
+    } catch {
+      configProblem = 'native-runtime.json 读取失败或不是有效 JSON';
+    }
+  } else if (portable && typeof portable === 'object') {
+    const runtime = (portable as { runtime?: unknown }).runtime;
+    if (runtime && typeof runtime === 'object' && !Array.isArray(runtime)) {
+      configPath = portablePath;
+      cfg = runtime as Record<string, unknown>;
+    }
+  }
+
+  const version = detectVersion(root, portable);
+  const python = PYTHON_CANDIDATES(root).find(isFile) ?? null;
+  if (!cfg) {
+    return { ...empty, version, python, problem: configProblem ?? '缺少 native-runtime.json（这不是 SoftVoice 完整运行时目录）' };
+  }
+
+  const speechOnly = !!cfg.speechOnly;
+  const resolvePath = (value: unknown): string | null => {
+    if (typeof value !== 'string' || !value.trim()) return null;
+    return isAbsolute(value) ? value : resolve(root, value);
+  };
+  const dll = resolvePath(cfg.dll);
+  const model = resolvePath(cfg.model);
+  const codec = resolvePath(cfg.codec);
+  const models = model ? dirname(model) : null;
+
+  if (speechOnly) {
+    return {
+      root, ok: false, problem: '这是固定音色精简运行时（speechOnly），不能导入或提取新音色；请改用完整运行时（需要含 spk_enc / tok_enc 的完整 Q8 模型）',
+      version, full: false, python, models, config: configPath, model, codec, dll, speechOnly: true,
+    };
+  }
+
+  const missing: string[] = [];
+  if (!dll || !isFile(dll)) missing.push('推理引擎 DLL');
+  if (!model || !isFile(model)) missing.push('Talker 模型');
+  if (!codec || !isFile(codec)) missing.push('Tokenizer/Codec 模型');
+  if (!python) missing.push('Python（.runtime-native/venv/Scripts/python.exe 或 runtime/python/python.exe）');
+  const problem = missing.length ? `运行时缺文件：${missing.join('、')}` : null;
+
+  return {
+    root, ok: problem === null, problem, version, full: true, python, models,
+    config: configPath, model, codec, dll, speechOnly: false,
+  };
+}
+
+// ---------------------------------------------------------------- 音色包校验与存储
+
+const MAX_PACK_ZIP = 2 * 1024 * 1024;
+const MAX_PACK_AUDIO = 800_000;
+const MAX_VOICE_JSON = 16_000;
+const PACK_ID = /^[a-z][a-z0-9-]{2,47}$/;
+const PACK_KEY = /^[a-z][a-z0-9-]{2,47}-[a-f0-9]{12}$/;
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
+const codepoints = (value: string): number => [...value].length;
+
+/** 与上游 `voice_pack.validate()` 对齐：只保留批准的标量字段与 duration。 */
+function validatePackManifest(raw: unknown, audio: Buffer): SoftvoicePackManifest {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('voice.json 必须是 JSON 对象');
+  const m = raw as Record<string, unknown>;
+  if (m.format !== undefined && m.format !== 'local-voice-pack') throw new Error('音色包格式须为 local-voice-pack');
+  if (m.version !== undefined && m.version !== 1) throw new Error('音色包 version 必须为 1');
+  const id = typeof m.id === 'string' ? m.id.trim() : '';
+  if (!PACK_ID.test(id) || id.endsWith('-')) throw new Error('音色 ID 须为 3–48 位小写字母、数字或连字符，且以字母开头、不以连字符结尾');
+  const name = typeof m.name === 'string' ? m.name.trim() : '';
+  if (!name || codepoints(name) > 60) throw new Error('音色名称不能为空且不得超过 60 个字符');
+  const referenceText = typeof m.referenceText === 'string' ? m.referenceText.trim() : '';
+  if (!referenceText || codepoints(referenceText) > 300) throw new Error('参考文本不能为空且不得超过 300 个字符（需与参考音频内容一致）');
+  if (m.language !== 'Chinese') throw new Error('当前版本仅支持 language 为 Chinese 的音色包');
+  if (typeof m.sha256 !== 'string' || !SHA256_HEX.test(m.sha256)) throw new Error('voice.json 缺少有效的 sha256');
+  if (audio.length > MAX_PACK_AUDIO) throw new Error('参考音频不得超过 800,000 字节（约 16.6 秒）');
+  if (audio.length === 0) throw new Error('参考音频为空');
+  if (sha256(audio) !== m.sha256) throw new Error('参考音频 SHA256 与 voice.json 不一致');
+  const wav = validatePackWav(audio);
+  return {
+    format: 'local-voice-pack',
+    version: 1,
+    id,
+    name,
+    referenceText,
+    language: 'Chinese',
+    sha256: m.sha256,
+    duration: wav.duration,
+  };
+}
+
+function validatePackWav(buf: Buffer): { duration: number; peak: number } {
+  if (buf.length < 44 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') {
+    throw new Error('参考音频必须是 RIFF/WAVE 文件');
+  }
+  let at = 12;
+  let fmt: { format: number; channels: number; rate: number; bits: number; align: number; byteRate: number } | null = null;
+  let data: Buffer | null = null;
+  while (at + 8 <= buf.length) {
+    const id = buf.toString('ascii', at, at + 4);
+    const size = buf.readUInt32LE(at + 4);
+    const body = at + 8;
+    if (body + size > buf.length) throw new Error('WAV 文件被截断');
+    if (id === 'fmt ') {
+      if (size < 16) throw new Error('WAV fmt 块不完整');
+      fmt = {
+        format: buf.readUInt16LE(body),
+        channels: buf.readUInt16LE(body + 2),
+        rate: buf.readUInt32LE(body + 4),
+        byteRate: buf.readUInt32LE(body + 8),
+        align: buf.readUInt16LE(body + 12),
+        bits: buf.readUInt16LE(body + 14),
+      };
+    } else if (id === 'data') {
+      data = buf.subarray(body, body + size);
+    }
+    at = body + size + (size & 1);
+  }
+  if (!fmt) throw new Error('WAV 缺少 fmt 块');
+  if (fmt.format !== 1) throw new Error('参考音频必须为 PCM（format=1）WAV');
+  if (fmt.channels !== 1) throw new Error('参考音频必须为单声道');
+  if (fmt.rate !== 24_000) throw new Error('参考音频必须为 24 kHz 采样率');
+  if (fmt.bits !== 16) throw new Error('参考音频必须为 16-bit PCM');
+  if (fmt.align !== 2 || fmt.byteRate !== 48_000) throw new Error('参考音频的 WAV 块参数不正确（应为 16-bit 单声道 24 kHz）');
+  if (!data) throw new Error('WAV 缺少 data 块');
+  if (data.length % 2 !== 0) throw new Error('参考音频 data 长度不是 16-bit 样本的整数倍');
+  const frames = data.length / 2;
+  const duration = frames / 24_000;
+  if (duration < 3 || duration > 15) throw new Error(`参考音频应为 3–15 秒（当前 ${duration.toFixed(2)} 秒）`);
+  let peak = 0;
+  for (let i = 0; i < data.length; i += 2) {
+    const sample = data.readInt16LE(i);
+    const abs = sample < 0 ? -sample : sample;
+    if (abs > peak) peak = abs;
+  }
+  if (peak < 100) throw new Error('参考音频几乎无声（峰值过低）');
+  return { duration, peak };
+}
+
+/** 与 Python `json.dumps(..., sort_keys=True, ensure_ascii=False)` 对齐的序列化，保证包 key 和上游一致。 */
+function canonicalPackJson(manifest: SoftvoicePackManifest): string {
+  const entries: Array<[string, string]> = [
+    ['duration', Number.isInteger(manifest.duration) ? `${manifest.duration}.0` : String(manifest.duration)],
+    ['format', JSON.stringify(manifest.format)],
+    ['id', JSON.stringify(manifest.id)],
+    ['language', JSON.stringify(manifest.language)],
+    ['name', JSON.stringify(manifest.name)],
+    ['referenceText', JSON.stringify(manifest.referenceText)],
+    ['sha256', JSON.stringify(manifest.sha256)],
+    ['version', String(manifest.version)],
+  ];
+  entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}: ${v}`).join(', ')}}`;
+}
+
+export function softvoicePackKey(manifest: SoftvoicePackManifest): string {
+  return `${manifest.id}-${createHash('sha256').update(canonicalPackJson(manifest)).digest('hex').slice(0, 12)}`;
+}
+
+const packRoot = (dataDir: string): string => join(dataDir, 'softvoice', 'voices');
+
+function featuresFrames(file: string): number | null {
+  if (!isFile(file)) return null;
+  try {
+    const doc = readJson(file) as { payload?: unknown; sha256?: unknown };
+    if (typeof doc.payload !== 'string' || typeof doc.sha256 !== 'string') return null;
+    if (sha256(Buffer.from(doc.payload, 'utf8')) !== doc.sha256) return null;
+    const payload = JSON.parse(doc.payload) as { frames?: unknown };
+    return typeof payload.frames === 'number' && Number.isInteger(payload.frames) && payload.frames >= 1 ? payload.frames : null;
+  } catch {
+    return null;
+  }
+}
+
+function packMetaFromDir(dir: string, key: string): SoftvoicePackMeta {
+  const voiceJsonPath = join(dir, 'voice.json');
+  const referencePath = join(dir, 'reference.wav');
+  const featuresPath = join(dir, 'features.json');
+  const hasFeatures = isFile(featuresPath);
+  const base = {
+    key, id: '', name: '', referenceText: '', language: 'Chinese' as const, sha256: '', duration: 0,
+    dir, referencePath, voiceJsonPath, hasFeatures, frames: null as number | null, valid: false, problem: null as string | null,
+  };
+  try {
+    if (!isFile(voiceJsonPath)) throw new Error('缺少 voice.json');
+    if (!isFile(referencePath)) throw new Error('缺少 reference.wav');
+    const manifest = validatePackManifest(readJson(voiceJsonPath), readFileSync(referencePath));
+    const computed = softvoicePackKey(manifest);
+    if (computed !== key) throw new Error(`音色包目录 key（${key}）与内容不符（应为 ${computed}）`);
+    return {
+      ...base, id: manifest.id, name: manifest.name, referenceText: manifest.referenceText,
+      sha256: manifest.sha256, duration: manifest.duration, frames: featuresFrames(featuresPath),
+      valid: true, problem: null,
+    };
+  } catch (err) {
+    return { ...base, problem: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** 读取一个音色包（校验 manifest、WAV 与目录 key）。目录不存在或无效时抛出。 */
+export function readSoftvoicePack(dataDir: string, key: string): SoftvoicePackMeta {
+  if (!PACK_KEY.test(key)) throw new Error('音色包 key 格式不正确');
+  const root = resolve(packRoot(dataDir));
+  const dir = resolve(root, key);
+  const inside = dir.startsWith(`${root}${process.platform === 'win32' ? '\\' : '/'}`);
+  if (!inside) throw new Error('非法的音色包路径');
+  if (!isDir(dir)) throw new Error(`找不到音色包：${key}`);
+  const meta = packMetaFromDir(dir, key);
+  if (!meta.valid) throw new Error(meta.problem ?? '音色包无效');
+  return meta;
+}
+
+/** 列出 `<dataDir>/softvoice/voices/` 下的音色包；无效包也返回，方便面板标红。 */
+export function listSoftvoicePacks(dataDir: string): SoftvoicePackMeta[] {
+  const root = packRoot(dataDir);
+  let entries: string[] = [];
+  try {
+    entries = readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+  } catch {
+    return [];
+  }
+  const keys = entries.filter((name) => !name.startsWith('.') && /^[a-z][a-z0-9-]{2,47}-[a-f0-9]{12}$/.test(name)).sort();
+  return keys.map((key) => packMetaFromDir(join(root, key), key));
+}
+
+// ---------------------------------------------------------------- ZIP 严格解析
+
+interface ZipEntry {
+  name: string;
+  method: number;
+  flags: number;
+  crc: number;
+  compressedSize: number;
+  uncompressedSize: number;
+  externalAttr: number;
+  localOffset: number;
+}
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]!) & 0xff]! ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function parseZip(buf: Buffer): ZipEntry[] {
+  if (buf.length < 22 || buf.length > MAX_PACK_ZIP) throw new Error('ZIP 不得超过 2 MiB');
+  let eocd = -1;
+  const floor = Math.max(0, buf.length - 22 - 0xffff);
+  for (let i = buf.length - 22; i >= floor; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('不是有效的 ZIP 文件');
+  const disk = buf.readUInt16LE(eocd + 4);
+  const cdDisk = buf.readUInt16LE(eocd + 6);
+  const entriesDisk = buf.readUInt16LE(eocd + 8);
+  const total = buf.readUInt16LE(eocd + 10);
+  const cdSize = buf.readUInt32LE(eocd + 12);
+  const cdOffset = buf.readUInt32LE(eocd + 16);
+  const commentLen = buf.readUInt16LE(eocd + 20);
+  if (disk !== 0 || cdDisk !== 0 || entriesDisk !== total) throw new Error('不支持分卷 ZIP');
+  if (total === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) throw new Error('不支持 ZIP64');
+  if (eocd + 22 + commentLen > buf.length) throw new Error('ZIP 结尾不完整');
+  if (cdOffset + cdSize > eocd) throw new Error('ZIP 中央目录越界');
+
+  const entries: ZipEntry[] = [];
+  const seen = new Set<string>();
+  let at = cdOffset;
+  for (let i = 0; i < total; i++) {
+    if (at + 46 > cdOffset + cdSize) throw new Error('ZIP 中央目录条目不完整');
+    if (buf.readUInt32LE(at) !== 0x02014b50) throw new Error('ZIP 中央目录条目损坏');
+    const flags = buf.readUInt16LE(at + 8);
+    const method = buf.readUInt16LE(at + 10);
+    const crc = buf.readUInt32LE(at + 16);
+    const compressedSize = buf.readUInt32LE(at + 20);
+    const uncompressedSize = buf.readUInt32LE(at + 24);
+    const nameLen = buf.readUInt16LE(at + 28);
+    const extraLen = buf.readUInt16LE(at + 30);
+    const commentSize = buf.readUInt16LE(at + 32);
+    const diskStart = buf.readUInt16LE(at + 34);
+    const externalAttr = buf.readUInt32LE(at + 38);
+    const localOffset = buf.readUInt32LE(at + 42);
+    if (at + 46 + nameLen > cdOffset + cdSize) throw new Error('ZIP 文件名越界');
+    const nameBytes = buf.subarray(at + 46, at + 46 + nameLen);
+    const name = nameBytes.toString('utf8');
+    at += 46 + nameLen + extraLen + commentSize;
+    if (!name || name.includes('\\') || name.startsWith('/') || name.split('/').includes('..') || name.includes('\0')) {
+      throw new Error('ZIP 含非法路径');
+    }
+    if (name.endsWith('/') || name.includes('/')) throw new Error('音色包 ZIP 根目录只能包含 voice.json 和 reference.wav');
+    if (seen.has(name)) throw new Error('ZIP 含重复文件名');
+    seen.add(name);
+    if (flags & 1) throw new Error('不支持加密 ZIP');
+    if (diskStart !== 0) throw new Error('不支持分卷 ZIP');
+    if (((externalAttr >>> 16) & 0o170000) === 0o120000) throw new Error('不支持符号链接');
+    if (method !== 0 && method !== 8) throw new Error('ZIP 使用了不支持的压缩方法');
+    if (uncompressedSize > (name === 'voice.json' ? MAX_VOICE_JSON : MAX_PACK_AUDIO)) throw new Error('音色包内文件超过大小限制');
+    if (compressedSize > MAX_PACK_ZIP) throw new Error('ZIP 条目超过大小限制');
+    entries.push({ name, method, flags, crc, compressedSize, uncompressedSize, externalAttr, localOffset });
+  }
+  if (at !== cdOffset + cdSize) throw new Error('ZIP 中央目录长度不一致');
+  return entries;
+}
+
+function extractZipEntry(buf: Buffer, entry: ZipEntry): Buffer {
+  const at = entry.localOffset;
+  if (at + 30 > buf.length) throw new Error('ZIP 本地文件头越界');
+  if (buf.readUInt32LE(at) !== 0x04034b50) throw new Error('ZIP 本地文件头损坏');
+  const flags = buf.readUInt16LE(at + 6);
+  const method = buf.readUInt16LE(at + 8);
+  if (flags & 1) throw new Error('不支持加密 ZIP');
+  if (method !== entry.method) throw new Error('ZIP 本地文件头压缩方法不一致');
+  const nameLen = buf.readUInt16LE(at + 26);
+  const extraLen = buf.readUInt16LE(at + 28);
+  const start = at + 30 + nameLen + extraLen;
+  const end = start + entry.compressedSize;
+  if (end > buf.length) throw new Error('ZIP 文件内容越界');
+  const compressed = buf.subarray(start, end);
+  let out: Buffer;
+  if (entry.method === 0) {
+    if (entry.compressedSize !== entry.uncompressedSize) throw new Error('ZIP 存储条目长度不一致');
+    out = Buffer.from(compressed);
+  } else {
+    try {
+      out = inflateRawSync(compressed, { maxOutputLength: entry.uncompressedSize || 1 });
+    } catch {
+      throw new Error('ZIP 解压失败');
+    }
+  }
+  if (out.length !== entry.uncompressedSize) throw new Error('ZIP 解压后长度不一致');
+  if (crc32(out) !== entry.crc) throw new Error('ZIP 文件 CRC 校验失败');
+  return out;
+}
+
+function readPackZip(bytes: Buffer): { manifest: SoftvoicePackManifest; audio: Buffer } {
+  if (!bytes.length || bytes.length > MAX_PACK_ZIP) throw new Error('音色包 ZIP 不得超过 2 MiB');
+  const entries = parseZip(bytes);
+  const names = entries.map((e) => e.name).sort();
+  if (names.length !== 2 || names[0] !== 'reference.wav' || names[1] !== 'voice.json') {
+    throw new Error('音色包 ZIP 根目录必须且只能包含 voice.json 和 reference.wav');
+  }
+  const byName = new Map(entries.map((e) => [e.name, e]));
+  const voiceBytes = extractZipEntry(bytes, byName.get('voice.json')!);
+  const audio = extractZipEntry(bytes, byName.get('reference.wav')!);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(voiceBytes.toString('utf8'));
+  } catch {
+    throw new Error('voice.json 不是有效的 JSON');
+  }
+  return { manifest: validatePackManifest(raw, audio), audio };
+}
+
+function writePackDir(dataDir: string, manifest: SoftvoicePackManifest, audio: Buffer): SoftvoicePackMeta {
+  const root = packRoot(dataDir);
+  mkdirSync(root, { recursive: true });
+  const key = softvoicePackKey(manifest);
+  const dest = join(root, key);
+  if (isDir(dest)) {
+    const existing = packMetaFromDir(dest, key);
+    if (existing.valid) return existing;
+    throw new Error(`同内容的音色包目录已存在但已损坏：${existing.problem ?? key}`);
+  }
+  const temp = join(root, `.import-${randomBytes(6).toString('hex')}`);
+  try {
+    mkdirSync(temp, { recursive: true });
+    writeFileSync(join(temp, 'reference.wav'), audio);
+    writeFileSync(join(temp, 'voice.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+    renameSync(temp, dest);
+  } finally {
+    if (existsSync(temp)) rmSync(temp, { recursive: true, force: true });
+  }
+  return readSoftvoicePack(dataDir, key);
+}
+
+/** 导入上游格式的 ZIP 音色包；同内容幂等，同 id 不同内容生成新 key，不覆盖。 */
+export function importSoftvoiceZip(dataDir: string, _name: string, bytes: Uint8Array): SoftvoicePackMeta {
+  const { manifest, audio } = readPackZip(Buffer.from(bytes));
+  return writePackDir(dataDir, manifest, audio);
+}
+
+/** 从一段 WAV + 名称 + 转录创建上游格式音色包；不加载模型、不提取特征。 */
+export function createSoftvoicePack(
+  dataDir: string,
+  wavBytes: Uint8Array,
+  meta: { name: string; text: string; id?: string },
+): SoftvoicePackMeta {
+  const audio = Buffer.from(wavBytes);
+  const name = String(meta.name ?? '').trim();
+  const referenceText = String(meta.text ?? '').trim();
+  let id = String(meta.id ?? '').trim().toLowerCase();
+  if (!id) id = `voice-${randomBytes(4).toString('hex')}`;
+  const manifest = validatePackManifest({
+    format: 'local-voice-pack', version: 1, id, name, referenceText, language: 'Chinese', sha256: sha256(audio),
+  }, audio);
+  return writePackDir(dataDir, manifest, audio);
+}
+
+/** 删除非激活音色包；拒绝删除当前激活包（传 activeKey）。 */
+export function removeSoftvoicePack(dataDir: string, key: string, activeKey = ''): boolean {
+  if (!PACK_KEY.test(key)) throw new Error('音色包 key 格式不正确');
+  if (activeKey && key === activeKey) throw new Error('当前正在使用的音色包不能删除，请先切换到其他音色。');
+  const root = resolve(packRoot(dataDir));
+  const dir = resolve(root, key);
+  if (!dir.startsWith(root) || dir === root) throw new Error('非法的音色包路径');
+  if (!isDir(dir)) return false;
+  rmSync(dir, { recursive: true, force: true });
+  return true;
+}
+
+// ---------------------------------------------------------------- 分句与裸 PCM 流
+
+/**
+ * 按 Unicode 码点切成 ≤60 字片段：优先句末标点，其次逗号/空白，最后硬切；
+ * 不改写原文，返回非空片段。
+ */
+export function splitSoftvoiceText(text: string): string[] {
+  const chars = [...String(text ?? '')];
+  if (!chars.length) return [];
+  const MAX = 60;
+  const sentenceChars: string[][] = [];
+  const enders = new Set(['。', '！', '？', '!', '?', '；', ';', '\n']);
+  let cur: string[] = [];
+  for (const ch of chars) {
+    cur.push(ch);
+    if (enders.has(ch)) { sentenceChars.push(cur); cur = []; }
+  }
+  if (cur.length) sentenceChars.push(cur);
+  const clauses = new Set(['，', ',', '：', ':', '、', '。', '！', '？', '!', '?', '；', ';', '—', '…']);
+
+  const pieces: string[] = [];
+  let current: string[] = [];
+  const flush = (): void => {
+    if (!current.length) return;
+    const piece = current.join('');
+    if (piece.trim()) pieces.push(piece);
+    current = [];
+  };
+  const cutLong = (sentence: string[]): string[] => {
+    const out: string[] = [];
+    let rest = sentence;
+    while (rest.length > MAX) {
+      let cut = MAX;
+      for (let i = MAX - 1; i >= 1; i--) {
+        const ch = rest[i]!;
+        if (clauses.has(ch) || /\s/.test(ch)) { cut = i + 1; break; }
+      }
+      const left = rest.slice(0, cut).join('');
+      if (left.trim()) out.push(left);
+      rest = rest.slice(cut);
+    }
+    if (rest.length && rest.join('').trim()) out.push(rest.join(''));
+    return out;
+  };
+
+  for (const sentence of sentenceChars) {
+    if (current.length + sentence.length > MAX) flush();
+    if (sentence.length > MAX) {
+      const parts = cutLong(sentence);
+      for (let i = 0; i < parts.length; i++) {
+        const partChars = [...parts[i]!];
+        if (i < parts.length - 1) {
+          if (current.length + partChars.length > MAX) flush();
+          if (partChars.length > MAX) {
+            // 理论上不会发生；兜底再切
+            for (const p of cutLong(partChars)) {
+              flush();
+              if (p.trim()) pieces.push(p);
+            }
+          } else {
+            current = current.concat(partChars);
+            flush();
+          }
+        } else {
+          if (current.length + partChars.length > MAX) flush();
+          current = current.concat(partChars);
+        }
+      }
+    } else {
+      current = current.concat(sentence);
+    }
+  }
+  flush();
+  return pieces;
+}
+
+export interface SoftvoiceChunk extends PcmChunk {
+  /** 这一段经历过 429 重试（世界层据此不记 RTF 样本）。 */
+  retried?: boolean;
+}
+
+/** 把 HTTP 响应里的 s16le/24k/mono 裸 PCM 字节流解成偶数字节对齐的 PcmChunk。 */
+export async function* rawPcmChunks(
+  body: AsyncIterable<Uint8Array>,
+  sampleRate = 24_000,
+): AsyncGenerator<PcmChunk> {
+  let pending = Buffer.alloc(0);
+  for await (const part of body) {
+    const bytes = Buffer.from(part);
+    pending = pending.length ? Buffer.concat([pending, bytes]) : bytes;
+    const even = pending.length - (pending.length & 1);
+    if (even > 0) {
+      yield { sampleRate, pcm: Buffer.from(pending.subarray(0, even)) };
+      pending = pending.subarray(even);
+    }
+  }
+  // 最后一个奇数字节无法组成一个 s16 样本，丢弃（不把它塞进 PCM 造成错位）。
+}
+
+// ---------------------------------------------------------------- worker 参数与进程管理
+
+export interface SoftvoiceStartSpec {
+  dir: string;
+  /** 面板/世界层记录的音色 key；空 = 内置。 */
+  voiceKey?: string;
+  /** 自建音色包目录；空 = 运行时内置 soft-child-design-2。 */
+  voicePackDir?: string | null;
+  /** 运行时配置为空时可用于显式指定 Vulkan 设备名。 */
+  device?: string;
+  refPadFrames?: number;
+  flashAttention?: boolean;
+  cache?: boolean;
+  gateMode?: 'fast' | 'stable';
+  headTrimMs?: number;
+  /** 覆盖 worker 入口；测试时可指向假 worker。 */
+  workerEntry?: string;
+}
+
+export interface SoftvoiceHealth {
+  ready?: boolean;
+  phase?: string;
+  voice?: { key?: string; name?: string; sha256?: string; frames?: number };
+  sampleRate?: number;
+  language?: string[];
+  backend?: string;
+  fast?: { refPadFrames?: number; flashAttention?: boolean };
+  cache?: { enabled?: boolean; bytes?: number; maxBytes?: number };
+  gate?: string;
+  problem?: string;
+  [key: string]: unknown;
+}
+
+export interface SoftvoiceServerState {
+  phase: 'stopped' | 'starting' | 'ready' | 'switching' | 'error';
+  url: string | null;
+  pid: number | null;
+  detail: string | null;
+  startMs: number | null;
+  voiceKey: string;
+  voiceName: string | null;
+  frames: number | null;
+}
+
+export interface SoftvoiceSnapshot extends SoftvoiceServerState {
+  health: SoftvoiceHealth | null;
+  tail: string[];
+}
+
+export interface SoftvoiceServerDeps {
+  fetch?: typeof fetch;
+  freePort?: () => Promise<number>;
+  /** 测试可替换进程启动方式；默认 spawn(python, args, ...)。 */
+  launch?: (file: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv }) => ChildProcess;
+  workerEntry?: string;
+  pollMs?: number;
+  readyTimeoutMs?: number;
+}
+
+export class SoftvoiceError extends Error {
+  status: number | null;
+  retried: boolean;
+  deterministic: boolean;
+  code: string;
+  constructor(message: string, opts: { status?: number | null; retried?: boolean; deterministic?: boolean; code?: string } = {}) {
+    super(message);
+    this.name = 'SoftvoiceError';
+    this.status = opts.status ?? null;
+    this.retried = opts.retried ?? false;
+    this.deterministic = opts.deterministic ?? false;
+    this.code = opts.code ?? '';
+  }
+}
+
+const clampNumber = (value: unknown, min: number, max: number, fallback: number): number => {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
+};
+
+export function softvoiceWorkerArgs(
+  spec: SoftvoiceStartSpec,
+  port: number,
+  token: string,
+  workerEntry: string,
+): string[] {
+  const pad = clampNumber(spec.refPadFrames, 0, 16, 8);
+  const headTrim = clampNumber(spec.headTrimMs, 0, 40, 8);
+  const gate = spec.gateMode === 'stable' ? 'stable' : 'fast';
+  const args = [
+    '-I', '-X', 'utf8', '-u', workerEntry,
+    '--runtime', spec.dir,
+    '--voice-pack', spec.voicePackDir ?? '',
+    '--port', String(port),
+    '--token', token,
+    '--ref-pad-frames', String(pad),
+    '--flash-attention', spec.flashAttention === true ? '1' : '0',
+    '--cache', spec.cache === true ? '1' : '0',
+    '--gate', gate,
+    '--head-trim-ms', String(headTrim),
+  ];
+  if (spec.device?.trim()) args.push('--device', spec.device.trim());
+  return args;
+}
+
+/** 运行中 spec 的指纹：目录、音色、设备与低延迟参数任一变化都要重载 worker。 */
+export function softvoiceSpecFingerprint(spec: SoftvoiceStartSpec): string {
+  const normalized = {
+    cache: spec.cache === true,
+    device: (spec.device ?? '').trim(),
+    dir: resolve(spec.dir.trim()),
+    flashAttention: spec.flashAttention === true,
+    gateMode: spec.gateMode === 'stable' ? 'stable' : 'fast',
+    headTrimMs: clampNumber(spec.headTrimMs, 0, 40, 8),
+    refPadFrames: clampNumber(spec.refPadFrames, 0, 16, 8),
+    voiceKey: spec.voiceKey || 'builtin',
+    voicePackDir: spec.voicePackDir ? resolve(spec.voicePackDir) : '',
+  };
+  return createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
+}
+
+const wait = (ms: number) => new Promise<void>((resolve) => {
+  const timer = setTimeout(resolve, ms);
+  timer.unref?.();
+});
+
+function abortError(): Error {
+  const err = new Error('SoftVoice 请求已取消');
+  err.name = 'AbortError';
+  return err;
+}
+
+function delayAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortError());
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { cleanup(); resolve(); }, ms);
+    timer.unref?.();
+    const onAbort = () => { clearTimeout(timer); cleanup(); reject(abortError()); };
+    const cleanup = () => signal?.removeEventListener('abort', onAbort);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function bearer(token: string): Record<string, string> {
+  return token ? { authorization: `Bearer ${token}` } : {};
+}
+
+function parseRetryAfterMs(res: Response, bodyText: string, attempt: number): number {
+  let fromBody = NaN;
+  try {
+    const parsed = JSON.parse(bodyText) as { retryAfterMs?: unknown };
+    if (typeof parsed.retryAfterMs === 'number' && Number.isFinite(parsed.retryAfterMs)) fromBody = parsed.retryAfterMs;
+  } catch { /* 不是 JSON 就退回 header / 指数退避 */ }
+  if (Number.isFinite(fromBody)) return Math.max(0, fromBody);
+  const header = res.headers.get('retry-after');
+  if (header) {
+    const seconds = Number(header);
+    if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+  }
+  return 150 * 2 ** attempt;
+}
+
+export class SoftvoiceServer {
+  private child: ChildProcess | null = null;
+  private st: SoftvoiceServerState = {
+    phase: 'stopped', url: null, pid: null, detail: null, startMs: null, voiceKey: 'builtin', voiceName: null, frames: null,
+  };
+  private tail: string[] = [];
+  private starting: Promise<void> | null = null;
+  private generation = 0;
+  private token = '';
+  private health: SoftvoiceHealth | null = null;
+  private lifecycle = new AbortController();
+  private busy = false;
+  private waiters: Array<{
+    admit: () => void;
+    reject: (err: unknown) => void;
+    signal?: AbortSignal;
+    onAbort?: () => void;
+  }> = [];
+  private readonly fetchImpl: typeof fetch;
+  private readonly freePortImpl: () => Promise<number>;
+  private readonly launchImpl?: SoftvoiceServerDeps['launch'];
+  private readonly defaultWorkerEntry: string;
+  private readonly pollMs: number;
+  private readonly readyTimeoutMs: number;
+
+  constructor(private readonly log: Logger, private readonly onExit: (detail: string) => void = () => {}, deps: SoftvoiceServerDeps = {}) {
+    this.fetchImpl = deps.fetch ?? fetch;
+    this.freePortImpl = deps.freePort ?? freePort;
+    this.launchImpl = deps.launch;
+    this.defaultWorkerEntry = deps.workerEntry ?? fileURLToPath(new URL('../vendor/softvoice/worker.py', import.meta.url));
+    this.pollMs = deps.pollMs ?? 300;
+    this.readyTimeoutMs = deps.readyTimeoutMs ?? 180_000;
+  }
+
+  state(): SoftvoiceServerState {
+    return { ...this.st };
+  }
+
+  snapshot(): SoftvoiceSnapshot {
+    return { ...this.st, health: this.health ? { ...this.health } : null, tail: [...this.tail] };
+  }
+
+  output(): string[] {
+    return [...this.tail];
+  }
+
+  healthState(): SoftvoiceHealth | null {
+    return this.health ? { ...this.health } : null;
+  }
+
+  start(spec: SoftvoiceStartSpec): Promise<void> {
+    if (this.starting) return this.starting;
+    if (this.child && this.st.phase !== 'error' && this.st.phase !== 'stopped') return Promise.resolve();
+    this.starting = this.launch(spec)
+      .catch(async (err) => {
+        const message = err instanceof Error ? err.message : String(err);
+        await this.stop();
+        const detail = `${message}${this.tail.length ? `（${this.tail.slice(-2).join(' | ')}）` : ''}`;
+        this.st = { ...this.st, phase: 'error', url: null, pid: null, detail, startMs: null };
+        this.log.warn('SoftVoice worker 启动失败', { err: message, tail: this.tail.slice(-5) });
+        this.onExit(detail);
+      })
+      .finally(() => { this.starting = null; });
+    return this.starting;
+  }
+
+  private line(chunk: Buffer): void {
+    for (const raw of chunk.toString('utf8').split(/\r?\n/)) {
+      const text = raw.trim();
+      if (!text) continue;
+      this.tail.push(text);
+      if (this.tail.length > 40) this.tail.shift();
+      if (this.st.phase === 'starting') this.st.detail = text.slice(0, 200);
+    }
+  }
+
+  private async launch(spec: SoftvoiceStartSpec): Promise<void> {
+    const started = Date.now();
+    this.tail = [];
+    this.health = null;
+    const report = inspectSoftvoiceRuntime(spec.dir);
+    if (!report.ok || !report.python) throw new Error(report.problem ?? 'SoftVoice 完整运行时目录无效');
+    const root = report.root;
+    const port = await this.freePortImpl();
+    const token = randomBytes(24).toString('hex');
+    const url = `http://127.0.0.1:${port}`;
+    const workerEntry = spec.workerEntry || this.defaultWorkerEntry;
+    const args = softvoiceWorkerArgs({ ...spec, dir: root }, port, token, workerEntry);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      PYTHONUTF8: '1',
+      PYTHONUNBUFFERED: '1',
+      HF_HUB_OFFLINE: '1',
+      OPENBLAS_NUM_THREADS: '1',
+    };
+    const gen = ++this.generation;
+    this.lifecycle = new AbortController();
+    this.token = token;
+    this.st = {
+      phase: 'starting', url, pid: null, detail: '正在启动 SoftVoice worker…', startMs: null,
+      voiceKey: spec.voiceKey || 'builtin', voiceName: null, frames: null,
+    };
+    this.log.info('SoftVoice worker 正在启动', { dir: root, port, voiceKey: this.st.voiceKey });
+
+    const spawnOpts: SpawnOptions = {
+      cwd: root,
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env,
+    };
+    const child = this.launchImpl
+      ? this.launchImpl(report.python, args, { cwd: root, env })
+      : spawn(report.python, args, spawnOpts);
+    this.child = child;
+    this.st.pid = child.pid ?? null;
+    child.stdout?.on('data', (chunk: Buffer) => { if (gen === this.generation) this.line(chunk); });
+    child.stderr?.on('data', (chunk: Buffer) => { if (gen === this.generation) this.line(chunk); });
+    child.on('error', (err) => {
+      if (gen !== this.generation || this.child !== child) return;
+      this.child = null;
+      const detail = `SoftVoice worker 启动出错：${err.message}`;
+      this.st = { ...this.st, phase: 'error', url: null, pid: null, detail, startMs: null };
+      this.onExit(detail);
+    });
+    child.on('exit', (code) => {
+      if (gen !== this.generation || this.child !== child) return;
+      this.child = null;
+      const last = this.tail.slice(-3).join(' | ');
+      const detail = `SoftVoice worker 退出(${code})${last ? `：${last}` : ''}`;
+      this.st = { ...this.st, phase: 'error', url: null, pid: null, detail, startMs: null };
+      this.log.warn('SoftVoice worker 退出', { code, tail: this.tail.slice(-10) });
+      this.onExit(detail);
+    });
+
+    while (this.child === child && Date.now() - started < this.readyTimeoutMs) {
+      if (gen !== this.generation) return;
+      if (child.exitCode !== null || child.signalCode !== null) {
+        throw new Error(`SoftVoice worker 启动后立即退出（${child.exitCode ?? child.signalCode}）`);
+      }
+      try {
+        const res = await this.fetchImpl(`${url}/health`, {
+          headers: bearer(token),
+          signal: AbortSignal.timeout(2000),
+        });
+        if (res.ok) {
+          const body = await res.json().catch(() => null) as SoftvoiceHealth | null;
+          if (gen !== this.generation || this.child !== child) return;
+          if (body) {
+            this.health = body;
+            if (body.problem) this.st.detail = String(body.problem).slice(0, 200);
+            else if (body.phase && body.phase !== 'ready') this.st.detail = String(body.phase);
+            if (body.ready === true && (!body.phase || body.phase === 'ready')) {
+              this.st = {
+                phase: 'ready', url, pid: child.pid ?? null, detail: null,
+                startMs: Date.now() - started,
+                voiceKey: body.voice?.key ?? (spec.voiceKey || 'builtin'),
+                voiceName: body.voice?.name ?? null,
+                frames: typeof body.voice?.frames === 'number' ? body.voice.frames : null,
+              };
+              this.log.info('SoftVoice worker 就绪', { url, voice: this.st.voiceKey, ms: this.st.startMs });
+              return;
+            }
+          }
+        } else if (res.status === 401 || res.status === 403) {
+          await res.body?.cancel().catch(() => {});
+          throw new SoftvoiceError('SoftVoice worker 令牌校验失败（401/403）', { status: res.status, deterministic: true });
+        } else {
+          await res.body?.cancel().catch(() => {});
+        }
+      } catch (err) {
+        if (err instanceof SoftvoiceError) throw err;
+        if (gen !== this.generation) return;
+      }
+      await wait(this.pollMs);
+    }
+    if (this.child === child && gen === this.generation) {
+      throw new Error(`SoftVoice worker ${Math.round(this.readyTimeoutMs / 1000)} 秒内没有就绪`);
+    }
+  }
+
+  private killChild(child: ChildProcess): Promise<void> {
+    const pid = child.pid;
+    if (!pid || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => { if (done) return; done = true; resolve(); };
+      child.once('exit', finish);
+      if (process.platform === 'win32') {
+        const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+        killer.once('error', () => { try { child.kill(); } catch { /* 已退出 */ } });
+      } else {
+        try { process.kill(-pid, 'SIGTERM'); } catch { try { child.kill('SIGTERM'); } catch { /* 已退出 */ } }
+        setTimeout(() => { try { process.kill(-pid, 'SIGKILL'); } catch { /* 已退出 */ } }, 3000).unref();
+      }
+      setTimeout(finish, 5000).unref();
+    });
+  }
+
+  private rejectWaiters(err: Error): void {
+    for (const w of this.waiters.splice(0)) {
+      if (w.signal && w.onAbort) w.signal.removeEventListener('abort', w.onAbort);
+      try { w.reject(err); } catch { /* 忽略 */ }
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.generation += 1;
+    const child = this.child;
+    this.child = null;
+    this.lifecycle.abort();
+    this.rejectWaiters(new SoftvoiceError('SoftVoice worker 已停止', { code: 'stopped' }));
+    this.health = null;
+    const voiceKey = this.st.voiceKey;
+    this.st = { phase: 'stopped', url: null, pid: null, detail: null, startMs: null, voiceKey, voiceName: null, frames: null };
+    if (child) await this.killChild(child);
+  }
+
+  async reload(spec: SoftvoiceStartSpec): Promise<void> {
+    await this.stop();
+    await this.start(spec);
+  }
+
+  /** 串行获取唯一的 HTTP 通道；取消等待中的请求会立刻结束。 */
+  private acquire(signal?: AbortSignal): Promise<() => void> {
+    if (signal?.aborted) return Promise.reject(abortError());
+    return new Promise((resolve, reject) => {
+      const admit = (): void => {
+        this.busy = true;
+        let released = false;
+        resolve(() => {
+          if (released) return;
+          released = true;
+          this.busy = false;
+          const next = this.waiters.shift();
+          if (next) {
+            if (next.signal && next.onAbort) next.signal.removeEventListener('abort', next.onAbort);
+            next.admit();
+          }
+        });
+      };
+      if (!this.busy && this.waiters.length === 0) { admit(); return; }
+      const waiter: { admit: () => void; reject: (err: unknown) => void; signal?: AbortSignal; onAbort?: () => void } = {
+        admit, reject: (err) => reject(err as Error), signal,
+      };
+      if (signal) {
+        const onAbort = () => {
+          const idx = this.waiters.indexOf(waiter);
+          if (idx >= 0) this.waiters.splice(idx, 1);
+          reject(abortError());
+        };
+        waiter.onAbort = onAbort;
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      this.waiters.push(waiter);
+    });
+  }
+
+  private combinedSignal(signal?: AbortSignal): { signal: AbortSignal; cleanup: () => void } {
+    const controller = new AbortController();
+    const onLifecycle = () => controller.abort();
+    const onExternal = () => controller.abort();
+    if (this.lifecycle.signal.aborted) controller.abort();
+    else this.lifecycle.signal.addEventListener('abort', onLifecycle, { once: true });
+    if (signal) {
+      if (signal.aborted) controller.abort();
+      else signal.addEventListener('abort', onExternal, { once: true });
+    }
+    return {
+      signal: controller.signal,
+      cleanup: () => {
+        this.lifecycle.signal.removeEventListener('abort', onLifecycle);
+        signal?.removeEventListener('abort', onExternal);
+      },
+    };
+  }
+
+  private async *requestPiece(piece: string, lang: SoftvoiceLang, signal?: AbortSignal): AsyncGenerator<SoftvoiceChunk> {
+    const url = this.st.url;
+    const token = this.token;
+    if (!url || this.st.phase !== 'ready') throw new SoftvoiceError('SoftVoice 服务尚未就绪', { code: 'unavailable' });
+    const body = JSON.stringify({ input: piece, language: lang, stream: true, response_format: 'pcm' });
+    let retried = false;
+    for (let attempt = 0; ; attempt++) {
+      const { signal: linked, cleanup } = this.combinedSignal(signal);
+      let res: Response;
+      try {
+        res = await this.fetchImpl(`${url}/v1/audio/speech`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', ...bearer(token) },
+          body,
+          signal: linked,
+        });
+      } catch (err) {
+        cleanup();
+        if (signal?.aborted || linked.aborted) throw err;
+        const message = err instanceof Error ? err.message : String(err);
+        throw new SoftvoiceError(`SoftVoice 连接失败：${message}`, { code: 'connection', retried });
+      }
+      if (res.status === 429) {
+        const text = await res.text().catch(() => '');
+        cleanup();
+        if (attempt >= 3) {
+          throw new SoftvoiceError('SoftVoice 语音引擎忙（429），重试后仍未空闲', { status: 429, retried: true, code: 'busy' });
+        }
+        retried = true;
+        await delayAbort(parseRetryAfterMs(res, text, attempt), signal);
+        continue;
+      }
+      if (!res.ok) {
+        const text = await res.text().catch(() => '');
+        cleanup();
+        let message = `SoftVoice HTTP ${res.status}`;
+        try {
+          const parsed = JSON.parse(text) as { error?: unknown; message?: unknown };
+          const detail = typeof parsed.error === 'string' ? parsed.error : typeof parsed.message === 'string' ? parsed.message : '';
+          if (detail) message = detail;
+        } catch {
+          if (text.trim()) message = text.trim().slice(0, 200);
+        }
+        throw new SoftvoiceError(message, {
+          status: res.status,
+          retried,
+          deterministic: res.status === 400 || res.status === 401 || res.status === 403 || res.status === 503,
+          code: res.status === 400 ? 'bad-request' : res.status === 503 ? 'unavailable' : `http-${res.status}`,
+        });
+      }
+      const rate = Number(res.headers.get('x-softvoice-sample-rate') ?? 24_000);
+      const sampleRate = Number.isFinite(rate) && rate > 0 ? rate : 24_000;
+      if (!res.body) {
+        cleanup();
+        throw new SoftvoiceError('SoftVoice 回应为空（缺少音频流）', { code: 'empty' });
+      }
+      try {
+        for await (const chunk of rawPcmChunks(res.body as unknown as AsyncIterable<Uint8Array>, sampleRate)) {
+          yield retried ? { ...chunk, retried: true } : chunk;
+        }
+      } finally {
+        cleanup();
+      }
+      return;
+    }
+  }
+
+  /**
+   * 分句后逐段串行请求 worker；每段响应为裸 s16le/24k/mono PCM。
+   * 同一时间整个 server 只发一个 `/v1/audio/speech`；429 自动重试并标记。
+   */
+  async *synthesize(text: string, setting: SpeechLang | string = 'zh', signal?: AbortSignal): AsyncGenerator<SoftvoiceChunk> {
+    const pieces = splitSoftvoiceText(text);
+    for (const piece of pieces) {
+      const lang = softvoiceLangFor(piece, setting);
+      const release = await this.acquire(signal);
+      try {
+        yield* this.requestPiece(piece, lang, signal);
+      } finally {
+        release();
+      }
+    }
+  }
+}

@@ -1,0 +1,640 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { deflateRawSync } from 'node:zlib';
+import { afterAll, describe, expect, it } from 'vitest';
+import { SOFTVOICE_DOWNLOAD_BYTES } from '../src/catalog.ts';
+import { SoftvoiceJob, softvoiceFullRuntimeConfig } from '../src/softvoice-install.ts';
+import {
+  SoftvoiceServer,
+  SoftvoiceUnsupportedLanguage,
+  createSoftvoicePack,
+  importSoftvoiceZip,
+  inspectSoftvoiceRuntime,
+  listSoftvoicePacks,
+  rawPcmChunks,
+  readSoftvoicePack,
+  removeSoftvoicePack,
+  softvoiceLangFor,
+  softvoicePackKey,
+  softvoiceSpecFingerprint,
+  softvoiceWorkerArgs,
+  splitSoftvoiceText,
+} from '../src/softvoice.ts';
+
+const dirs: string[] = [];
+const tempDir = (prefix: string): string => {
+  const d = mkdtempSync(join(tmpdir(), prefix));
+  dirs.push(d);
+  return d;
+};
+
+afterAll(() => {
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+});
+
+function wav(opts: { seconds?: number; rate?: number; channels?: number; bits?: number; format?: number; peak?: number } = {}): Buffer {
+  const seconds = opts.seconds ?? 5;
+  const rate = opts.rate ?? 24_000;
+  const channels = opts.channels ?? 1;
+  const bits = opts.bits ?? 16;
+  const format = opts.format ?? 1;
+  const peak = opts.peak ?? 1000;
+  const sampleCount = Math.round(seconds * rate) * channels;
+  const bytesPerSample = Math.max(1, Math.floor(bits / 8));
+  const data = Buffer.alloc(sampleCount * bytesPerSample);
+  for (let i = 0; i < sampleCount; i++) {
+    const value = i % 2 === 0 ? peak : -peak;
+    if (bits === 16) data.writeInt16LE(format === 1 ? value : 0, i * 2);
+    else data[i] = value & 0xff;
+  }
+  const head = Buffer.alloc(44);
+  head.write('RIFF', 0);
+  head.writeUInt32LE(36 + data.length, 4);
+  head.write('WAVE', 8);
+  head.write('fmt ', 12);
+  head.writeUInt32LE(16, 16);
+  head.writeUInt16LE(format, 20);
+  head.writeUInt16LE(channels, 22);
+  head.writeUInt32LE(rate, 24);
+  head.writeUInt32LE(rate * channels * bytesPerSample, 28);
+  head.writeUInt16LE(channels * bytesPerSample, 32);
+  head.writeUInt16LE(bits, 34);
+  head.write('data', 36);
+  head.writeUInt32LE(data.length, 40);
+  return Buffer.concat([head, data]);
+}
+
+const sha256 = (b: Buffer): string => createHash('sha256').update(b).digest('hex');
+
+function crc32(buf: Buffer): number {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  let c = 0xffffffff;
+  for (const byte of buf) c = table[(c ^ byte) & 0xff]! ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function makeZip(entries: Array<{ name: string; data: Buffer; method?: number; flags?: number; externalAttr?: number; crc?: number; uncompressedSize?: number }>): Buffer {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const e of entries) {
+    const method = e.method ?? 0;
+    const name = Buffer.from(e.name, 'utf8');
+    const compressed = method === 8 ? deflateRawSync(e.data) : e.data;
+    const crc = e.crc ?? crc32(e.data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(e.flags ?? 0, 6);
+    local.writeUInt16LE(method, 8);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(compressed.length, 18);
+    local.writeUInt32LE(e.uncompressedSize ?? e.data.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    locals.push(local, name, compressed);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(e.flags ?? 0, 8);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(compressed.length, 20);
+    central.writeUInt32LE(e.uncompressedSize ?? e.data.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt32LE(e.externalAttr ?? 0, 38);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, name);
+    offset += local.length + name.length + compressed.length;
+  }
+  const cd = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cd.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, cd, eocd]);
+}
+
+function packZip(opts: { wav?: Buffer; manifest?: Record<string, unknown>; method?: number; extra?: Array<{ name: string; data: Buffer }> } = {}): Buffer {
+  const audio = opts.wav ?? wav();
+  const manifest = opts.manifest ?? {
+    format: 'local-voice-pack',
+    version: 1,
+    id: 'xiaoyu',
+    name: '小雨',
+    language: 'Chinese',
+    referenceText: '今天也辛苦啦，先休息一小会儿，我会乖乖等你。',
+    sha256: sha256(audio),
+  };
+  return makeZip([
+    { name: 'voice.json', data: Buffer.from(JSON.stringify(manifest), 'utf8'), method: opts.method ?? 8 },
+    { name: 'reference.wav', data: audio, method: opts.method ?? 8 },
+    ...(opts.extra ?? []),
+  ]);
+}
+
+function runtimeDir(opts: { speechOnly?: boolean; missingModel?: boolean; python?: boolean } = {}): string {
+  const root = tempDir('softvoice-rt-');
+  const cfg: Record<string, unknown> = {
+    dll: 'native/libqwen.dll',
+    model: 'models/qwen-talker.gguf',
+    codec: 'models/qwen-tokenizer.gguf',
+    dllSha256: '0'.repeat(64),
+    kvContext: 1024,
+    compactGraphs: true,
+    streamTextEmbedding: true,
+    adaptiveKv: true,
+  };
+  if (opts.speechOnly) cfg.speechOnly = { format: 1, hashes: { model: 'a', codec: 'b' } };
+  writeFileSync(join(root, 'native-runtime.json'), JSON.stringify(cfg));
+  mkdirSync(join(root, 'native'), { recursive: true });
+  mkdirSync(join(root, 'models'), { recursive: true });
+  writeFileSync(join(root, 'native', 'libqwen.dll'), 'dll');
+  if (!opts.missingModel) {
+    writeFileSync(join(root, 'models', 'qwen-talker.gguf'), 'model');
+    writeFileSync(join(root, 'models', 'qwen-tokenizer.gguf'), 'codec');
+  }
+  if (opts.python !== false) {
+    mkdirSync(join(root, '.runtime-native', 'venv', 'Scripts'), { recursive: true });
+    writeFileSync(join(root, '.runtime-native', 'venv', 'Scripts', 'python.exe'), 'py');
+  }
+  return root;
+}
+
+describe('SoftVoice 运行时检查', () => {
+  it('完整运行时（无 speechOnly）可识别并找到 Python 与模型', () => {
+    const root = runtimeDir();
+    writeFileSync(join(root, 'portable-manifest.json'), JSON.stringify({ version: '0.5.8' }));
+    const report = inspectSoftvoiceRuntime(root, 'win32');
+    expect(report.ok).toBe(true);
+    expect(report.full).toBe(true);
+    expect(report.problem).toBeNull();
+    expect(report.python).toContain('python.exe');
+    expect(report.version).toBe('0.5.8');
+    expect(report.models).toBe(join(root, 'models'));
+  });
+
+  it('固定音色精简运行时（speechOnly）明确拒绝', () => {
+    const report = inspectSoftvoiceRuntime(runtimeDir({ speechOnly: true }), 'win32');
+    expect(report.ok).toBe(false);
+    expect(report.full).toBe(false);
+    expect(report.problem).toContain('精简');
+  });
+
+  it('缺模型、缺 Python、dir 不存在、非 Windows 都给明确原因', () => {
+    expect(inspectSoftvoiceRuntime(runtimeDir({ missingModel: true }), 'win32').problem).toContain('缺文件');
+    expect(inspectSoftvoiceRuntime(runtimeDir({ python: false }), 'win32').problem).toContain('Python');
+    expect(inspectSoftvoiceRuntime(join(tempDir('softvoice-none-'), 'nope'), 'win32').problem).toContain('目录不存在');
+    expect(inspectSoftvoiceRuntime(runtimeDir(), 'darwin').problem).toContain('Windows');
+  });
+
+  it('portable-manifest 中未激活的 speechOnly 便携包也会被拒绝', () => {
+    const root = tempDir('softvoice-portable-');
+    writeFileSync(join(root, 'portable-manifest.json'), JSON.stringify({
+      version: '0.5.8',
+      runtime: { dll: 'native/libqwen.dll', model: 'models/talker.gguf', codec: 'models/codec.gguf', speechOnly: { format: 1 } },
+    }));
+    const report = inspectSoftvoiceRuntime(root, 'win32');
+    expect(report.ok).toBe(false);
+    expect(report.full).toBe(false);
+    expect(report.problem).toContain('精简');
+    expect(report.version).toBe('0.5.8');
+  });
+});
+
+describe('SoftVoice 音色包', () => {
+  it('从 WAV 创建后能读回，key 与上游 canonical manifest 规则一致', () => {
+    const data = tempDir('softvoice-pack-');
+    const audio = wav({ seconds: 5 });
+    const pack = createSoftvoicePack(data, audio, { name: '小雨', text: '今天也辛苦啦。', id: 'xiaoyu' });
+    expect(pack.valid).toBe(true);
+    expect(pack.key).toMatch(/^xiaoyu-[a-f0-9]{12}$/);
+    expect(pack.duration).toBeCloseTo(5, 5);
+    expect(existsSync(join(pack.dir, 'reference.wav'))).toBe(true);
+    const read = readSoftvoicePack(data, pack.key);
+    expect(read.sha256).toBe(sha256(audio));
+    expect(read.name).toBe('小雨');
+    expect(listSoftvoicePacks(data).map((p) => p.key)).toEqual([pack.key]);
+    const manifest = JSON.parse(readFileSync(join(pack.dir, 'voice.json'), 'utf8'));
+    expect(softvoicePackKey(manifest)).toBe(pack.key);
+  });
+
+  it('导入合法 ZIP 幂等；同 id 不同内容生成新 key，不覆盖', () => {
+    const data = tempDir('softvoice-import-');
+    const zip = packZip();
+    const first = importSoftvoiceZip(data, 'a.zip', zip);
+    const again = importSoftvoiceZip(data, 'b.zip', zip);
+    expect(again.key).toBe(first.key);
+    const otherAudio = wav({ seconds: 4 });
+    const second = importSoftvoiceZip(data, 'c.zip', packZip({
+      wav: otherAudio,
+      manifest: {
+        format: 'local-voice-pack', version: 1, id: 'xiaoyu', name: '小雨', language: 'Chinese',
+        referenceText: '另一段话。', sha256: sha256(otherAudio),
+      },
+    }));
+    expect(second.key).not.toBe(first.key);
+    expect(listSoftvoicePacks(data)).toHaveLength(2);
+  });
+
+  it('非法 WAV（时长、采样率、声道、位深、静音）被拒绝', () => {
+    const data = tempDir('softvoice-badwav-');
+    const cases: Array<[Buffer, RegExp]> = [
+      [wav({ seconds: 16 }), /3–15|800,000/],
+      [wav({ rate: 16_000 }), /24 kHz/],
+      [wav({ channels: 2 }), /单声道/],
+      [wav({ bits: 8 }), /16-bit/],
+      [wav({ peak: 0 }), /无声/],
+    ];
+    for (const [bytes, pattern] of cases) {
+      expect(() => createSoftvoicePack(data, bytes, { name: 'x', text: 'y', id: 'bad-voice' })).toThrow(pattern);
+    }
+  });
+
+  it('非法 ZIP / manifest 被拒绝且不影响已有音色', () => {
+    const data = tempDir('softvoice-badzip-');
+    const good = createSoftvoicePack(data, wav(), { name: '好音色', text: '你好。', id: 'good-voice' });
+    const audio = wav();
+    const manifest = {
+      format: 'local-voice-pack', version: 1, id: 'xiaoyu', name: '小雨', language: 'Chinese',
+      referenceText: '今天也辛苦啦。', sha256: sha256(audio),
+    };
+    const bad: Array<[string, Buffer]> = [
+      ['sha mismatch', packZip({ wav: audio, manifest: { ...manifest, sha256: '0'.repeat(64) } })],
+      ['missing transcript', packZip({ wav: audio, manifest: { ...manifest, referenceText: '' } })],
+      ['extra file', packZip({ wav: audio, manifest, extra: [{ name: 'evil.txt', data: Buffer.from('x') }] })],
+      ['path traversal', makeZip([
+        { name: '../voice.json', data: Buffer.from(JSON.stringify(manifest)) },
+        { name: 'reference.wav', data: audio },
+      ])],
+      ['encrypted', makeZip([
+        { name: 'voice.json', data: Buffer.from(JSON.stringify(manifest)), flags: 1 },
+        { name: 'reference.wav', data: audio, flags: 1 },
+      ])],
+      ['symlink', makeZip([
+        { name: 'voice.json', data: Buffer.from(JSON.stringify(manifest)) },
+        { name: 'reference.wav', data: audio, externalAttr: (0o120777 << 16) >>> 0 },
+      ])],
+      ['unknown method', makeZip([
+        { name: 'voice.json', data: Buffer.from(JSON.stringify(manifest)), method: 99 },
+        { name: 'reference.wav', data: audio },
+      ])],
+      ['duplicate names', makeZip([
+        { name: 'voice.json', data: Buffer.from(JSON.stringify(manifest)) },
+        { name: 'voice.json', data: Buffer.from(JSON.stringify(manifest)) },
+        { name: 'reference.wav', data: audio },
+      ])],
+      ['too large', Buffer.alloc(2 * 1024 * 1024 + 1)],
+    ];
+    for (const [label, zip] of bad) {
+      expect(() => importSoftvoiceZip(data, 'bad.zip', zip), label).toThrow();
+    }
+    expect(listSoftvoicePacks(data).map((p) => p.key)).toEqual([good.key]);
+  });
+
+  it('可删除非激活包，拒绝删除当前激活包；坏包在列表中标记 invalid', () => {
+    const data = tempDir('softvoice-remove-');
+    const pack = createSoftvoicePack(data, wav(), { name: '小雨', text: '你好。', id: 'xiaoyu' });
+    expect(() => removeSoftvoicePack(data, pack.key, pack.key)).toThrow(/不能删除|激活/);
+    expect(removeSoftvoicePack(data, pack.key, '')).toBe(true);
+    expect(() => readSoftvoicePack(data, pack.key)).toThrow();
+    const broken = createSoftvoicePack(data, wav(), { name: '坏', text: '你好。', id: 'broken-voice' });
+    writeFileSync(join(broken.dir, 'voice.json'), JSON.stringify({ bad: true }));
+    const listed = listSoftvoicePacks(data).find((p) => p.key === broken.key);
+    expect(listed?.valid).toBe(false);
+    expect(listed?.problem).toBeTruthy();
+  });
+});
+
+describe('SoftVoice 分句与裸 PCM', () => {
+  it('按 Unicode 码点切成 ≤60 字且不改写原文', () => {
+    const long = '你好，世界。'.repeat(30);
+    const pieces = splitSoftvoiceText(long);
+    expect(pieces.length).toBeGreaterThan(1);
+    expect(pieces.every((p) => [...p].length <= 60)).toBe(true);
+    expect(pieces.join('')).toBe(long);
+  });
+
+  it('超长无标点硬切，英文优先在空格处切', () => {
+    const hard = '字'.repeat(130);
+    expect(splitSoftvoiceText(hard).map((p) => [...p].length)).toEqual([60, 60, 10]);
+    const english = 'hello world '.repeat(20);
+    const parts = splitSoftvoiceText(english);
+    expect(parts.every((p) => [...p].length <= 60)).toBe(true);
+    expect(parts.join('')).toBe(english);
+    expect(parts[0]!.endsWith(' ')).toBe(true);
+  });
+
+  it('emoji 等代理对按码点计数', () => {
+    const text = '😀'.repeat(61);
+    const pieces = splitSoftvoiceText(text);
+    expect(pieces.map((p) => [...p].length)).toEqual([60, 1]);
+  });
+
+  it('rawPcmChunks 处理跨块的奇数字节', async () => {
+    const input = Buffer.from([1, 2, 3, 4, 5, 6, 7]);
+    const body = (async function* () {
+      yield input.subarray(0, 1);
+      yield input.subarray(1, 3);
+      yield input.subarray(3, 6);
+      yield input.subarray(6);
+    })();
+    const chunks = [];
+    for await (const c of rawPcmChunks(body, 24_000)) chunks.push(c);
+    expect(chunks.every((c) => c.sampleRate === 24_000 && c.pcm.length % 2 === 0)).toBe(true);
+    expect(Buffer.concat(chunks.map((c) => c.pcm))).toEqual(Buffer.from([1, 2, 3, 4, 5, 6]));
+  });
+});
+
+describe('SoftVoice 语言（P1 仅中文）', () => {
+  it('zh 通过，其他语言抛 SoftvoiceUnsupportedLanguage', () => {
+    expect(softvoiceLangFor('你好', 'zh')).toBe('zh');
+    for (const lang of ['en', 'ja', 'yue', 'ko', 'auto']) {
+      expect(() => softvoiceLangFor('你好', lang)).toThrow(SoftvoiceUnsupportedLanguage);
+    }
+  });
+});
+
+describe('SoftVoice worker 参数与指纹', () => {
+  it('按契约生成参数，可选 device', () => {
+    const args = softvoiceWorkerArgs({
+      dir: 'D:/rt', voiceKey: 'builtin', voicePackDir: 'D:/pack', refPadFrames: 0, flashAttention: false,
+      cache: false, gateMode: 'stable', headTrimMs: 12, device: 'RTX 4060',
+    }, 12345, 'tok', 'worker.py');
+    expect(args).toContain('-I');
+    expect(args).toContain('--runtime');
+    expect(args[args.indexOf('--runtime') + 1]).toBe('D:/rt');
+    expect(args[args.indexOf('--voice-pack') + 1]).toBe('D:/pack');
+    expect(args[args.indexOf('--port') + 1]).toBe('12345');
+    expect(args[args.indexOf('--token') + 1]).toBe('tok');
+    expect(args[args.indexOf('--ref-pad-frames') + 1]).toBe('0');
+    expect(args[args.indexOf('--flash-attention') + 1]).toBe('0');
+    expect(args[args.indexOf('--cache') + 1]).toBe('0');
+    expect(args[args.indexOf('--gate') + 1]).toBe('stable');
+    expect(args[args.indexOf('--head-trim-ms') + 1]).toBe('12');
+    expect(args[args.indexOf('--device') + 1]).toBe('RTX 4060');
+  });
+
+  it('目录、音色或低延迟参数变化都会改变指纹', () => {
+    const base = { dir: 'D:/rt', voiceKey: 'builtin', refPadFrames: 8, flashAttention: true, cache: true, gateMode: 'fast' as const, headTrimMs: 8 };
+    const fp = softvoiceSpecFingerprint(base);
+    expect(softvoiceSpecFingerprint({ ...base })).toBe(fp);
+    expect(softvoiceSpecFingerprint({ ...base, voiceKey: 'x' })).not.toBe(fp);
+    expect(softvoiceSpecFingerprint({ ...base, dir: 'D:/rt2' })).not.toBe(fp);
+    expect(softvoiceSpecFingerprint({ ...base, refPadFrames: 0 })).not.toBe(fp);
+    expect(softvoiceSpecFingerprint({ ...base, flashAttention: false })).not.toBe(fp);
+    expect(softvoiceSpecFingerprint({ ...base, cache: false })).not.toBe(fp);
+    expect(softvoiceSpecFingerprint({ ...base, gateMode: 'stable' })).not.toBe(fp);
+    expect(softvoiceSpecFingerprint({ ...base, headTrimMs: 0 })).not.toBe(fp);
+  });
+});
+
+const FAKE_WORKER = `
+import http from 'node:http';
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const args = process.argv.slice(2);
+const arg = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : ''; };
+const port = Number(arg('--port'));
+const token = arg('--token');
+const cfg = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fake-config.json'), 'utf8'));
+let speechCalls = 0;
+let busyFirst = Number(cfg.busyFirst || 0);
+let active = 0;
+let maxActive = 0;
+const inputs = [];
+const server = http.createServer((req, res) => {
+  if (req.headers.authorization !== 'Bearer ' + token) { res.writeHead(401); res.end(JSON.stringify({ error: 'bad token' })); return; }
+  if (req.url === '/health') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ready: true, phase: 'ready', voice: { key: cfg.voiceKey || 'builtin', name: 'builtin', frames: 55 }, sampleRate: 24000, backend: 'vulkan' }));
+    return;
+  }
+  if (req.url === '/stats') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ speechCalls, active, maxActive, inputs }));
+    return;
+  }
+  if (req.url === '/v1/audio/speech' && req.method === 'POST') {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', async () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      speechCalls++;
+      inputs.push(body);
+      if (cfg.status && Number(cfg.status) !== 200) {
+        res.writeHead(Number(cfg.status), { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: cfg.error || 'bad' }));
+        return;
+      }
+      if (busyFirst > 0) {
+        busyFirst--;
+        res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '0' });
+        res.end(JSON.stringify({ error: 'busy', retryAfterMs: 5 }));
+        return;
+      }
+      active++;
+      maxActive = Math.max(maxActive, active);
+      if (cfg.slowMs) await new Promise((r) => setTimeout(r, Number(cfg.slowMs)));
+      res.writeHead(200, { 'content-type': 'audio/pcm', 'x-softvoice-sample-rate': '24000', 'x-softvoice-voice': cfg.voiceKey || 'builtin', 'x-softvoice-cache': 'miss', 'cache-control': 'no-store' });
+      const pcm = Buffer.from(cfg.pcmHex || '0100020003000400', 'hex');
+      if (cfg.odd) {
+        for (let i = 0; i < pcm.length; i += 3) res.write(pcm.subarray(i, i + 3));
+        res.end();
+      } else {
+        res.end(pcm);
+      }
+      active--;
+    });
+    return;
+  }
+  res.writeHead(404); res.end();
+});
+server.listen(port, '127.0.0.1');
+`;
+
+function fakeWorkerDir(cfg: Record<string, unknown>): { script: string; dir: string } {
+  const dir = tempDir('softvoice-fake-');
+  const script = join(dir, 'fake-worker.mjs');
+  writeFileSync(script, FAKE_WORKER);
+  writeFileSync(join(dir, 'fake-config.json'), JSON.stringify(cfg));
+  return { script, dir };
+}
+
+function launchFrom(workerScript: string, onToken?: (token: string, url: string) => void): (file: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv }) => ChildProcess {
+  return (_file, args, opts) => {
+    const at = (name: string): string => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] ?? '' : ''; };
+    const port = at('--port');
+    const token = at('--token');
+    onToken?.(token, `http://127.0.0.1:${port}`);
+    return spawn(process.execPath, [workerScript, '--port', port, '--token', token], {
+      cwd: opts.cwd, env: opts.env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  };
+}
+
+const log = { warn: () => {}, info: () => {} } as never;
+
+describe('SoftvoiceServer（伪 worker）', () => {
+  it('启动、健康检查、裸 PCM 流与串行队列', async () => {
+    const runtime = runtimeDir();
+    const fake = fakeWorkerDir({ pcmHex: '0100020003000400', odd: true, slowMs: 20 });
+    let token = '';
+    let base = '';
+    const server = new SoftvoiceServer(log, () => {}, {
+      launch: launchFrom(fake.script, (t, u) => { token = t; base = u; }),
+      pollMs: 10,
+      readyTimeoutMs: 3000,
+    });
+    await server.start({ dir: runtime, workerEntry: fake.script });
+    expect(server.state().phase).toBe('ready');
+    expect(server.state().url).toMatch(/^http:\/\/127\.0\.0\.1:/);
+    expect(server.snapshot().voiceKey).toBe('builtin');
+
+    const [a, b] = await Promise.all([
+      collect(server.synthesize('第一句。', 'zh')),
+      collect(server.synthesize('第二句。', 'zh')),
+    ]);
+    expect(a.pcm.length).toBeGreaterThan(0);
+    expect(b.pcm.length).toBeGreaterThan(0);
+    expect(a.pcm.length % 2).toBe(0);
+    const stats = await (await fetch(`${base}/stats`, { headers: { authorization: `Bearer ${token}` } })).json() as { speechCalls: number; maxActive: number; inputs: Array<{ input: string }> };
+    expect(stats.speechCalls).toBe(2);
+    expect(stats.maxActive).toBe(1);
+    expect(stats.inputs.map((i) => i.input).sort()).toEqual(['第一句。', '第二句。']);
+    await server.stop();
+    expect(server.state().phase).toBe('stopped');
+  });
+
+  it('长句分片后每段都 ≤60 字发给 worker', async () => {
+    const runtime = runtimeDir();
+    const fake = fakeWorkerDir({ pcmHex: '01000200' });
+    let token = '';
+    let base = '';
+    const server = new SoftvoiceServer(log, () => {}, {
+      launch: launchFrom(fake.script, (t, u) => { token = t; base = u; }),
+      pollMs: 10,
+      readyTimeoutMs: 3000,
+    });
+    await server.start({ dir: runtime, workerEntry: fake.script });
+    const result = await collect(server.synthesize('你好，'.repeat(40), 'zh'));
+    expect(result.pcm.length).toBeGreaterThan(0);
+    const stats = await (await fetch(`${base}/stats`, { headers: { authorization: `Bearer ${token}` } })).json() as { inputs: Array<{ input: string }> };
+    expect(stats.inputs.length).toBeGreaterThan(1);
+    expect(stats.inputs.every((i) => [...i.input].length <= 60)).toBe(true);
+    await server.stop();
+  });
+
+  it('429 自动重试并标记 retried；400 不重试并抛确定性错误', async () => {
+    const runtime = runtimeDir();
+    const fake = fakeWorkerDir({ pcmHex: '01000200', busyFirst: 2 });
+    const server = new SoftvoiceServer(log, () => {}, {
+      launch: launchFrom(fake.script), pollMs: 10, readyTimeoutMs: 3000,
+    });
+    await server.start({ dir: runtime, workerEntry: fake.script });
+    const chunks = [];
+    for await (const c of server.synthesize('你好。', 'zh')) chunks.push(c);
+    expect(chunks.length).toBeGreaterThan(0);
+    expect(chunks[0]!.retried).toBe(true);
+    await server.stop();
+
+    const fake400 = fakeWorkerDir({ status: 400, error: 'unsupported language' });
+    const server400 = new SoftvoiceServer(log, () => {}, {
+      launch: launchFrom(fake400.script), pollMs: 10, readyTimeoutMs: 3000,
+    });
+    await server400.start({ dir: runtime, workerEntry: fake400.script });
+    let error: unknown;
+    try {
+      for await (const _ of server400.synthesize('你好。', 'zh')) { /* 不应产出 */ }
+    } catch (err) {
+      error = err;
+    }
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain('unsupported language');
+    await server400.stop();
+  });
+
+  it('请求取消时中止当前 HTTP 请求', async () => {
+    const runtime = runtimeDir();
+    const fake = fakeWorkerDir({ pcmHex: '01000200', slowMs: 500 });
+    const server = new SoftvoiceServer(log, () => {}, {
+      launch: launchFrom(fake.script), pollMs: 10, readyTimeoutMs: 3000,
+    });
+    await server.start({ dir: runtime, workerEntry: fake.script });
+    const ctrl = new AbortController();
+    const p = collect(server.synthesize('你好。', 'zh', ctrl.signal));
+    setTimeout(() => ctrl.abort(), 30);
+    await expect(p).rejects.toThrow();
+    await server.stop();
+  });
+
+  it('启动失败/健康不返回时进入 error 并带 stderr 尾', async () => {
+    const runtime = runtimeDir();
+    const fake = fakeWorkerDir({});
+    const server = new SoftvoiceServer(log, () => {}, {
+      launch: () => spawn(process.execPath, ['-e', 'console.error("boom-stderr"); process.exit(3)'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }),
+      pollMs: 10, readyTimeoutMs: 500,
+    });
+    await server.start({ dir: runtime, workerEntry: fake.script });
+    expect(server.state().phase).toBe('error');
+    expect(server.state().detail ?? '').toContain('boom-stderr');
+  });
+
+  it('无效运行时目录启动失败', async () => {
+    const server = new SoftvoiceServer(log, () => {}, { pollMs: 10, readyTimeoutMs: 500 });
+    await server.start({ dir: runtimeDir({ speechOnly: true }) });
+    expect(server.state().phase).toBe('error');
+    expect(server.state().detail ?? '').toContain('精简');
+  });
+});
+
+async function collect(gen: AsyncGenerator<{ sampleRate: number; pcm: Buffer }>): Promise<{ pcm: Buffer; chunks: number }> {
+  const chunks: Buffer[] = [];
+  let count = 0;
+  for await (const c of gen) { chunks.push(c.pcm); count++; }
+  return { pcm: Buffer.concat(chunks), chunks: count };
+}
+
+describe('SoftVoice 托管下载配置', () => {
+  it('完整运行时配置去掉 speechOnly，切到托管目录绝对路径并补齐 DLL 目录', () => {
+    const root = join(tempDir('softvoice-config-'), 'softvoice', '0.5.8');
+    const config = softvoiceFullRuntimeConfig(root, {
+      dll: 'native/libqwen.dll',
+      model: 'models/model-speech-only-Q8.gguf',
+      codec: 'models/codec-speech-only-Q8.gguf',
+      dllSha256: 'abc',
+      speechOnly: { format: 1 },
+      deviceName: 'old-gpu',
+      deviceIndex: 2,
+      kvContext: 1024,
+    });
+    expect(config).not.toHaveProperty('speechOnly');
+    expect(config).not.toHaveProperty('deviceName');
+    expect(config).not.toHaveProperty('deviceIndex');
+    expect(config.dll).toBe(join(root, 'native', 'libqwen.dll'));
+    expect(config.model).toBe(join(root, 'models', 'model-speech-only-Q8.gguf'));
+    expect(config.codec).toBe(join(root, 'models', 'codec-speech-only-Q8.gguf'));
+    expect(config.dllDirectories).toEqual([join(root, 'native')]);
+    expect(config.dllSha256).toBe('abc');
+  });
+
+  it('下载清单包含便携包与两个完整 Q8 模型，路径越界会被拒绝', () => {
+    expect(SOFTVOICE_DOWNLOAD_BYTES).toBe(1_169_757_822 + 992_615_488 + 291_150_624);
+    const job = new SoftvoiceJob(() => tempDir('softvoice-job-'));
+    expect(job.dir()).toMatch(/softvoice[\\/]0\.5\.8$/);
+    expect(job.bytes()).toBe(SOFTVOICE_DOWNLOAD_BYTES);
+    expect(() => softvoiceFullRuntimeConfig('D:/runtime', { dll: '../evil.dll' })).toThrow(/越界/);
+  });
+});

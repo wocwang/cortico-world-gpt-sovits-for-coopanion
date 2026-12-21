@@ -1,0 +1,851 @@
+#!/usr/bin/env python3
+"""SoftVoice 配套 sidecar worker（P1 baseline，中文）。
+
+独立进程，只监听 127.0.0.1 的随机端口：
+  GET  /health              健康检查（Host + Bearer token）
+  POST /v1/audio/speech     单段 ≤60 字中文合成，返回裸 s16le / 24 kHz / mono PCM
+
+P1 只做正确性闭环：用完整运行时加载完整 Q8 模型，支持内置音色与自建音色包
+（自建包的特征缓存写入音色包目录的 features.json），不启用参考尾垫、Flash
+Attention、整句缓存和起播 gate / 开头静音裁剪；P2 再补低延迟三件。
+
+改编/参考自 Asryto 的 coopanion-soft-voice v0.5.8（MIT, Copyright (c) 2026
+Asryto）与 Kpect10086 的 softvoice-stream（MIT）；上游许可证见仓库 LICENSES/ 与
+THIRD_PARTY_NOTICES.md。
+"""
+from __future__ import annotations
+
+import argparse
+import ctypes as C
+import hashlib
+import hmac
+import importlib
+import json
+import os
+import signal
+import socket
+import sys
+import threading
+import time
+import traceback
+from pathlib import Path
+
+import numpy as np
+
+SR = 24000
+MAX_BODY = 16 * 1024
+MAX_CHARS = 60
+MAX_NEW_TOKENS = 360
+HOP = 1920  # 与上游 NativeEngine 的生成上限单位一致（MAX_NEW_TOKENS * 1920 samples）
+LANG_MAP = {"zh": "Chinese"}  # P1 仅中文
+VOICE_KEY_BUILTIN = "builtin"
+VOICE_NAME_BUILTIN = "soft-child-design-2"
+
+
+def pcm16(samples: np.ndarray) -> bytes:
+    """float32 [-1,1] -> 小端 s16le，与上游/softvoice-stream 的转换一致。"""
+    return (np.clip(samples, -1, 0.99996) * 32768).astype("<i2").tobytes()
+
+
+def validate_input(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError("input 必须是字符串")
+    text = value.strip()
+    if not (1 <= len(text) <= MAX_CHARS) or "\0" in text:
+        raise ValueError("input 必须是一段 1–60 个字符的单个片段")
+    if not any(ch.isalnum() for ch in text):
+        raise ValueError("input 没有可念的文字")
+    return text
+
+
+def quiet_native_logs() -> None:
+    """原生 loader 会往 stderr 打很多逐帧日志；把 fd2 引到 null，保留 Python stderr。"""
+    if sys.stderr is None or not hasattr(sys.stderr, "fileno"):
+        return
+    try:
+        saved = os.dup(sys.stderr.fileno())
+        with open(os.devnull, "w") as stream:
+            os.dup2(stream.fileno(), sys.stderr.fileno())
+        sys.stderr = os.fdopen(saved, "w", encoding="utf-8", errors="replace", buffering=1)
+    except (OSError, ValueError):
+        pass
+
+
+def _runtime_python_paths(runtime: Path) -> list[Path]:
+    return [
+        runtime / "src",
+        runtime / "python" / "Lib" / "site-packages",
+        runtime / "runtime" / "Lib" / "site-packages",
+        runtime / "runtime" / "python" / "Lib" / "site-packages",
+        runtime / ".runtime-native" / "venv" / "Lib" / "site-packages",
+        runtime / "venv" / "Lib" / "site-packages",
+        runtime / ".venv" / "Lib" / "site-packages",
+    ]
+
+
+def _import_runtime_package(runtime: Path):
+    """从完整运行时的 Python 环境导入上游包；兼容 -I 隔离模式与便携 Python。"""
+    for path in reversed(_runtime_python_paths(runtime)):
+        if path.is_dir() and str(path) not in sys.path:
+            sys.path.insert(0, str(path))
+    try:
+        pkg = importlib.import_module("coopanion_soft_voice")
+        native_engine = importlib.import_module("coopanion_soft_voice.native_engine")
+        native_abi = importlib.import_module("coopanion_soft_voice.native_abi")
+        config = importlib.import_module("coopanion_soft_voice.config")
+        reference_cache = importlib.import_module("coopanion_soft_voice.reference_cache")
+        voice_pack = importlib.import_module("coopanion_soft_voice.voice_pack")
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"完整运行时的 Python 环境无法导入 coopanion_soft_voice：{exc}") from exc
+    return pkg, native_engine, native_abi, config, reference_cache, voice_pack
+
+
+def _decode(value: bytes | None, fallback: str = "native engine error") -> str:
+    if not value:
+        return fallback
+    try:
+        return value.decode("utf-8", errors="replace")
+    except Exception:
+        return fallback
+
+
+class SoftvoiceEngine:
+    """一次加载一个模型上下文；一个 HTTP 请求只做一段 ≤60 字的 render。"""
+
+    def __init__(self, runtime: Path, voice_pack_dir: str = "", device: str = ""):
+        self.runtime = runtime.resolve()
+        self.voice_pack_dir = Path(voice_pack_dir).resolve() if voice_pack_dir else None
+        self.requested_device = (device or "").strip() or None
+        self.voice_info = {
+            "key": self.voice_pack_dir.name if self.voice_pack_dir else VOICE_KEY_BUILTIN,
+            "name": None,
+            "sha256": None,
+            "frames": None,
+        }
+        self.reference_text = ""
+        self.reference_path: Path | None = None
+        self.config: dict = {}
+        self.device_name = None
+        self.device_type = None
+        self.dll = None
+        self.ctx = None
+        self.init = None
+        self.voice = None
+        self._python_arrays = None
+        self._voice_from_dll = False
+        self._dll_dirs = []
+        self._ready = False
+        self._engine_version = None
+        self._pkg = None
+        self._abi = None
+        self._refcache = None
+
+    # ------------------------------------------------------------ 启动加载
+
+    def _choose_device(self, native_engine, raw_config: dict) -> dict:
+        devices = native_engine.vulkan_devices()
+        if not devices:
+            raise RuntimeError("没有检测到可用的 Vulkan 显卡，请先安装显卡驱动")
+        if self.requested_device:
+            matches = [d for d in devices if d.get("name") == self.requested_device]
+            if len(matches) == 1:
+                return matches[0]
+            names = "、".join(str(d.get("name")) for d in devices)
+            if not matches:
+                raise RuntimeError(f"找不到指定的 Vulkan 设备：{self.requested_device}；检测到：{names}")
+            raise RuntimeError(f"Vulkan 设备名不唯一：{self.requested_device}；检测到：{names}")
+        want = raw_config.get("deviceName")
+        if isinstance(want, str) and want:
+            matches = [d for d in devices if d.get("name") == want]
+            if len(matches) == 1:
+                return matches[0]
+            if raw_config.get("deviceSelectedExplicitly") is True:
+                raise RuntimeError(f"运行时配置选择的 Vulkan 设备不可用：{want}")
+        integrated = [d for d in devices if d.get("kind") == "integrated"]
+        pool = integrated or devices
+        return pool[0]
+
+    def _check_memory(self, native_engine, config: dict) -> float:
+        try:
+            from coopanion_soft_voice.memory_policy import loading_requirement
+            minimum = float(loading_requirement(config))
+        except Exception:
+            minimum = 4.0
+        class MemoryStatus(C.Structure):
+            _fields_ = [("length", C.c_uint32), ("load", C.c_uint32)] + [
+                (name, C.c_uint64) for name in (
+                    "total", "available", "pageTotal", "pageAvailable",
+                    "virtualTotal", "virtualAvailable", "extended",
+                )
+            ]
+        status = MemoryStatus()
+        status.length = C.sizeof(status)
+        measured = False
+        try:
+            kernel = C.windll.kernel32
+            measured = bool(kernel.GlobalMemoryStatusEx(C.byref(status)))
+        except Exception:
+            measured = False
+        if not measured:
+            # 读不到系统内存时不阻塞加载；原生层仍会自行检查。
+            print("[softvoice] 无法读取系统可用内存，跳过内存门槛检查", file=sys.stderr, flush=True)
+            return minimum
+        available_gib = status.available / (1024 ** 3)
+        if available_gib < minimum:
+            raise RuntimeError(
+                f"SoftVoice 加载前需要至少 {minimum:g} GiB 可用系统内存（当前约 {available_gib:.2f} GiB）；请释放内存后重试"
+            )
+        return minimum
+
+    def _configure_runtime(self, native_engine, config: dict, device: dict) -> None:
+        try:
+            native_engine.configure_vulkan(config)
+        except Exception:
+            pass
+        os.environ["GGML_BACKEND"] = "Vulkan0"
+        os.environ["GGML_VK_VISIBLE_DEVICES"] = str(config.get("deviceIndex", device.get("index", 0)))
+        os.environ["QWEN_CPU_THREADS"] = "4"
+        os.environ["QWEN_TTS_KV_CONTEXT"] = str(config.get("kvContext", 4096))
+        if config.get("compactGraphs"):
+            os.environ["QWEN_TTS_COMPACT_GRAPHS"] = "1"
+        else:
+            os.environ.pop("QWEN_TTS_COMPACT_GRAPHS", None)
+        if config.get("streamTextEmbedding"):
+            os.environ["QWEN_TTS_STREAM_TEXT_EMBEDDING"] = "1"
+        else:
+            os.environ.pop("QWEN_TTS_STREAM_TEXT_EMBEDDING", None)
+        if config.get("adaptiveKv"):
+            os.environ["QWEN_TTS_ADAPTIVE_KV"] = "1"
+        else:
+            os.environ.pop("QWEN_TTS_ADAPTIVE_KV", None)
+        if device.get("vendorId") == 0x10DE:
+            os.environ.setdefault("GGML_VK_MAX_NODES_PER_SUBMIT", "36")
+
+    def _load_library(self, native_engine, abi, config: dict):
+        dll_path = Path(config["dll"])
+        dirs = [dll_path.parent]
+        for folder in config.get("dllDirectories", []) or []:
+            p = Path(folder)
+            if not p.is_absolute():
+                p = (self.runtime / p)
+            dirs.append(p)
+        if hasattr(os, "add_dll_directory"):
+            for folder in dirs:
+                try:
+                    self._dll_dirs.append(os.add_dll_directory(str(folder)))
+                except OSError:
+                    pass
+        dll = C.CDLL(str(dll_path))
+        F32, I32 = abi.F32, abi.I32
+        types = {
+            "qt_version": ([], C.c_char_p),
+            "qt_last_error": ([], C.c_char_p),
+            "qt_init_default_params": ([C.POINTER(abi.Init)], None),
+            "qt_init": ([C.POINTER(abi.Init)], C.c_void_p),
+            "qt_free": ([C.c_void_p], None),
+            "qt_tts_default_params": ([C.POINTER(abi.Params)], None),
+            "qt_extract_voice_ref": ([C.c_void_p, F32, C.c_int, C.POINTER(abi.Voice)], C.c_int),
+            "qt_voice_ref_free": ([C.POINTER(abi.Voice)], None),
+            "qt_synthesize": ([C.c_void_p, C.POINTER(abi.Params), C.POINTER(abi.Audio)], C.c_int),
+            "qt_audio_free": ([C.POINTER(abi.Audio)], None),
+        }
+        for name, (args, result) in types.items():
+            fn = getattr(dll, name)
+            fn.argtypes = args
+            fn.restype = result
+        version = _decode(dll.qt_version(), "unknown")
+        self._engine_version = version
+        if config.get("adaptiveKv"):
+            try:
+                from coopanion_soft_voice.native_capabilities import require_adaptive_kv
+                require_adaptive_kv(dll)
+            except ImportError:
+                pass
+        if config.get("streamTextEmbedding"):
+            try:
+                from coopanion_soft_voice.native_capabilities import require_text_stream
+                require_text_stream(dll)
+            except ImportError:
+                pass
+        init = abi.Init()
+        dll.qt_init_default_params(C.byref(init))
+        if init.abi_version != 5:
+            raise RuntimeError(f"不支持的 qwentts ABI 版本：{init.abi_version}（需要 ABI 5）")
+        init.talker_path = str(Path(config["model"])).encode("utf-8")
+        init.codec_path = str(Path(config["codec"])).encode("utf-8")
+        init.max_batch = 1
+        init.use_fa = False  # P1 baseline: 不启用 Flash Attention
+        return dll, init
+
+    def _last_error(self) -> str:
+        if not self.dll:
+            return "原生引擎未加载"
+        return _decode(self.dll.qt_last_error(), "原生引擎错误")
+
+    def _load_voice_pack(self, voice_pack_module) -> None:
+        if not self.voice_pack_dir:
+            return
+        audio, manifest = voice_pack_module.load(self.voice_pack_dir)
+        self.reference_path = Path(audio)
+        self.reference_text = str(manifest["referenceText"])
+        self.voice_info.update({
+            "key": self.voice_pack_dir.name,
+            "name": str(manifest.get("name", "")),
+            "sha256": str(manifest.get("sha256", "")),
+        })
+
+    def _extract_features(self, abi, soundfile_module):
+        dll, ctx = self.dll, self.ctx
+        try:
+            ref, rate = soundfile_module.read(str(self.reference_path), dtype="float32")
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"无法读取参考音频：{exc}") from exc
+        if int(rate) != SR or getattr(ref, "ndim", 1) != 1:
+            raise RuntimeError("参考音频必须为 24 kHz 单声道")
+        voice = abi.Voice()
+        ret = dll.qt_extract_voice_ref(ctx, ref.ctypes.data_as(abi.F32), int(len(ref)), C.byref(voice))
+        if ret:
+            raise RuntimeError(f"提取参考音色特征失败：{self._last_error()}")
+        if not voice.ref_spk_emb or voice.ref_spk_dim != 1024 or not voice.ref_codes or voice.ref_T < 1:
+            raise RuntimeError("提取到的参考音色特征无效")
+        frames = int(voice.ref_T)
+        embedding = [float(voice.ref_spk_emb[i]) for i in range(voice.ref_spk_dim)]
+        codes = [int(voice.ref_codes[i]) for i in range(16 * frames)]
+        # 提取后释放编码器临时资源：重建上下文（与上游 NativeEngine 一致；voice 由原生层 malloc 持有，仍有效）
+        dll.qt_free(ctx)
+        self.ctx = None
+        self.ctx = dll.qt_init(C.byref(self.init))
+        if not self.ctx:
+            raise RuntimeError(f"重建原生推理上下文失败：{self._last_error()}")
+        self.voice = voice
+        self._voice_from_dll = True
+        self._python_arrays = None
+        return embedding, codes, frames
+
+    def _build_voice_from_features(self, abi, embedding, codes, frames):
+        emb = (C.c_float * len(embedding))(*embedding)
+        codes_arr = (C.c_int32 * len(codes))(*codes)
+        self._python_arrays = (emb, codes_arr)
+        self.voice = abi.Voice(emb, len(embedding), codes_arr, int(frames), 16)
+        self._voice_from_dll = False
+
+    def _prepare_voice_features(self, native_engine, abi, config, reference_cache, voice_pack_module) -> None:
+        if self.voice_pack_dir:
+            self.voice_pack_dir.mkdir(parents=True, exist_ok=True)
+            self._load_voice_pack(voice_pack_module)
+            features_path = self.voice_pack_dir / "features.json"
+            features = None
+            if features_path.is_file():
+                features = reference_cache.read(features_path)
+                if features is None:
+                    try:
+                        features_path.unlink()
+                    except OSError:
+                        pass
+            if features is None:
+                try:
+                    soundfile = importlib.import_module("soundfile")
+                except Exception as exc:  # noqa: BLE001
+                    raise RuntimeError(f"运行时缺少 soundfile，无法提取音色特征：{exc}") from exc
+                embedding, codes, frames = self._extract_features(abi, soundfile)
+                try:
+                    reference_cache.write(features_path, embedding, codes, frames)
+                except (OSError, ValueError):
+                    # 缓存写不进去不影响合成；下次启动重新提取。
+                    pass
+            else:
+                embedding, codes, frames = features
+                self._build_voice_from_features(abi, embedding, codes, frames)
+        else:
+            self.reference_path = Path(native_engine.reference())
+            self.reference_text = str(native_engine.REFERENCE_TEXT)
+            try:
+                self.voice_info["sha256"] = hashlib.sha256(self.reference_path.read_bytes()).hexdigest()
+            except OSError:
+                pass
+            self.voice_info["name"] = VOICE_NAME_BUILTIN
+            # 内置音色只读复用运行时现有缓存（若有），不往运行时目录写任何文件。
+            features = None
+            try:
+                cache = reference_cache.cache_path(self.runtime, config, self.reference_path)
+                features = reference_cache.read(cache)
+            except Exception:
+                features = None
+            if features is None:
+                try:
+                    soundfile = importlib.import_module("soundfile")
+                except Exception as exc:  # noqa: BLE001
+                    raise RuntimeError(f"运行时缺少 soundfile，无法提取内置音色特征：{exc}") from exc
+                self._extract_features(abi, soundfile)
+            else:
+                embedding, codes, frames = features
+                self._build_voice_from_features(abi, embedding, codes, frames)
+        if self.voice is None or not self.voice.ref_spk_emb or self.voice.ref_spk_dim != 1024 or not self.voice.ref_codes:
+            raise RuntimeError("没有可用的参考音色特征")
+        self.voice_info["frames"] = int(self.voice.ref_T)
+
+    def load(self, on_stage=None) -> None:
+        stage = on_stage or (lambda phase, detail: None)
+        runtime = self.runtime
+        config_path = runtime / "native-runtime.json"
+        if not (runtime / "native-runtime.json").is_file():
+            raise RuntimeError(f"缺少 native-runtime.json：{runtime}")
+        try:
+            raw_config = json.loads(config_path.read_text(encoding="utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"native-runtime.json 无法读取：{exc}") from exc
+        if not isinstance(raw_config, dict):
+            raise RuntimeError("native-runtime.json 格式不正确")
+        if raw_config.get("speechOnly"):
+            raise RuntimeError("这是固定音色精简运行时（speechOnly），不能提取新音色；请改用完整运行时")
+
+        stage("validating", "正在检查运行时与模型文件")
+        pkg, native_engine, abi, runtime_config, reference_cache, voice_pack = _import_runtime_package(runtime)
+        self._pkg, self._abi, self._refcache = pkg, abi, reference_cache
+
+        if self.voice_pack_dir and not self.voice_pack_dir.is_dir():
+            raise RuntimeError(f"音色包目录不存在：{self.voice_pack_dir}")
+
+        stage("selecting_device", "正在选择 Vulkan 设备")
+        device = self._choose_device(native_engine, raw_config)
+        self.device_name = str(device.get("name", ""))
+        self.device_type = device.get("kind")
+
+        stage("validating", "正在校验模型哈希与参考音频")
+        # 注意：调用默认 cached_verification=False，避免往只读运行时目录写完整性缓存。
+        config = native_engine.settings(runtime, device_name=self.device_name)
+        if config.get("speechOnly"):
+            raise RuntimeError("这是固定音色精简运行时（speechOnly），不能提取新音色；请改用完整运行时")
+        self.config = config
+        self.device_name = str(config.get("deviceName", self.device_name))
+        self.device_type = config.get("deviceType", self.device_type)
+
+        stage("check_memory", "正在检查可用内存")
+        self._check_memory(native_engine, config)
+
+        self._configure_runtime(native_engine, config, device)
+        stage("loading", "正在加载原生引擎与模型")
+        self.dll, self.init = self._load_library(native_engine, abi, config)
+        self.ctx = self.dll.qt_init(C.byref(self.init))
+        if not self.ctx:
+            raise RuntimeError(f"加载模型失败：{self._last_error()}")
+
+        stage("extracting", "正在准备参考音色特征")
+        self._prepare_voice_features(native_engine, abi, config, reference_cache, voice_pack)
+        self._ready = True
+        stage("ready", f"已就绪：{self.device_name}")
+
+    # ------------------------------------------------------------ 推理
+
+    def health_voice(self) -> dict:
+        return {
+            "key": self.voice_info.get("key") or VOICE_KEY_BUILTIN,
+            "name": self.voice_info.get("name"),
+            "sha256": self.voice_info.get("sha256"),
+            "frames": self.voice_info.get("frames"),
+        }
+
+    def synthesize(self, text: str, language: str, on_pcm, cancel_event=None) -> dict:
+        if not self._ready or not self.ctx or self.voice is None:
+            raise RuntimeError("SoftVoice 引擎尚未就绪")
+        if language not in LANG_MAP:
+            raise ValueError("unsupported language")
+        if not self.dll or not self._abi:
+            raise RuntimeError("原生引擎尚未加载")
+        abi = self._abi
+        dll = self.dll
+        p = abi.Params()
+        dll.qt_tts_default_params(C.byref(p))
+        p.text = text.encode("utf-8")
+        p.lang = LANG_MAP[language].encode("utf-8")
+        p.ref_text = self.reference_text.encode("utf-8")
+        p.speaker = None
+        p.ref_spk_emb = self.voice.ref_spk_emb
+        p.ref_spk_dim = self.voice.ref_spk_dim
+        p.ref_codes = self.voice.ref_codes
+        p.ref_T = self.voice.ref_T
+        # P1 baseline：与上游完整运行时一致（seed 44 / 0.9 / 0.9），不套用 P2 fast 采样。
+        p.seed = 44
+        p.max_new_tokens = MAX_NEW_TOKENS
+        p.temperature = 0.9
+        p.top_k = 50
+        p.top_p = 1.0
+        p.repetition_penalty = 1.05
+        p.subtalker_temperature = 0.9
+        p.subtalker_top_k = 50
+        p.subtalker_top_p = 1.0
+
+        errors: list[BaseException] = []
+        total_samples = 0
+        first_chunk_ms = None
+        started = time.perf_counter()
+
+        @abi.Cancel
+        def cancel(_user):
+            return bool(errors) or (cancel_event is not None and cancel_event.is_set()) or (time.perf_counter() - started > 60)
+
+        @abi.Chunk
+        def chunk(ptr, n, _user):
+            nonlocal total_samples, first_chunk_ms
+            if cancel_event is not None and cancel_event.is_set():
+                return False
+            try:
+                if not ptr or n <= 0:
+                    raise RuntimeError("Invalid audio buffer")
+                samples = np.ctypeslib.as_array(ptr, shape=(n,)).copy()
+                if not np.isfinite(samples).all():
+                    raise RuntimeError("Non-finite audio")
+                total_samples += int(n)
+                data = pcm16(samples)
+                if data:
+                    if first_chunk_ms is None:
+                        first_chunk_ms = (time.perf_counter() - started) * 1000.0
+                    on_pcm(data)
+                return True
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+                return False
+
+        p.cancel = cancel
+        p.on_chunk = chunk
+        out = abi.Audio()
+        try:
+            status = dll.qt_synthesize(self.ctx, C.byref(p), C.byref(out))
+        finally:
+            try:
+                dll.qt_audio_free(C.byref(out))
+            except Exception:
+                pass
+        if errors:
+            raise errors[0]
+        if status:
+            raise RuntimeError(f"原生合成失败：{self._last_error()}")
+        if not total_samples:
+            raise RuntimeError("模型没有返回声音")
+        if total_samples >= MAX_NEW_TOKENS * HOP:
+            raise RuntimeError("生成达到上限，输出可能不完整")
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        return {
+            "samples": total_samples,
+            "seconds": total_samples / SR,
+            "firstChunkMs": first_chunk_ms,
+            "synthesisMs": elapsed_ms,
+        }
+
+    def close(self) -> None:
+        self._ready = False
+        dll = self.dll
+        if dll:
+            try:
+                if self._voice_from_dll and self.voice is not None:
+                    dll.qt_voice_ref_free(C.byref(self.voice))
+            except Exception:
+                pass
+            try:
+                if self.ctx:
+                    dll.qt_free(self.ctx)
+            except Exception:
+                pass
+        self.ctx = None
+        self.voice = None
+        self._python_arrays = None
+        self._voice_from_dll = False
+        for handle in self._dll_dirs:
+            try:
+                handle.close()
+            except Exception:
+                pass
+        self._dll_dirs = []
+        self.dll = None
+
+
+class SoftvoiceHTTPServer:
+    """独立 HTTP 服务：ThreadingHTTPServer + 全局合成锁，保证 GPU 一次只算一段。"""
+
+    def __init__(self, port: int, token: str, engine: SoftvoiceEngine, status: dict):
+        import http.server
+
+        self.port = port
+        self.token = token
+        self.engine = engine
+        self.status = status
+        self.synth_lock = threading.Lock()
+        self.httpd = None
+        self._handler_cls = None
+
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            timeout = 15
+            disable_nagle_algorithm = True
+
+            def log_message(self, *args):
+                pass
+
+            def _check_origin(self) -> bool:
+                host = self.headers.get("Host")
+                if host != f"127.0.0.1:{outer.port}":
+                    return False
+                if self.client_address[0] != "127.0.0.1":
+                    return False
+                for blocked in ("Origin", "Sec-Fetch-Site", "Transfer-Encoding"):
+                    if self.headers.get(blocked) is not None:
+                        return False
+                return True
+
+            def _authorized(self) -> bool:
+                value = self.headers.get("Authorization", "")
+                expected = f"Bearer {outer.token}"
+                return hmac.compare_digest(value, expected)
+
+            def _start_headers(self, status: int, headers: dict):
+                self.send_response(status)
+                for k, v in headers.items():
+                    self.send_header(k, str(v))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+
+            def _reply(self, status: int, data: bytes, mime: str = "application/json", **extra):
+                self._start_headers(status, {"Content-Length": len(data), "Content-Type": mime, **extra})
+                self.wfile.write(data)
+
+            def _json(self, status: int, obj, **extra):
+                self._reply(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"), **extra)
+
+            def do_GET(self):
+                if not self._check_origin():
+                    self._json(403, {"error": "forbidden host"})
+                    return
+                if not self._authorized():
+                    self._json(401, {"error": "unauthorized"})
+                    return
+                if self.path != "/health":
+                    self._json(404, {"error": "not found"})
+                    return
+                self._json(200, outer.health_payload())
+
+            def do_POST(self):
+                if not self._check_origin():
+                    self._json(403, {"error": "forbidden host"})
+                    return
+                if not self._authorized():
+                    self._json(401, {"error": "unauthorized"})
+                    return
+                if self.path != "/v1/audio/speech":
+                    self._json(404, {"error": "not found"})
+                    return
+                try:
+                    lengths = self.headers.get_all("Content-Length", [])
+                    if len(lengths) != 1:
+                        raise ValueError("length")
+                    size = int(lengths[0])
+                    if not (1 <= size <= MAX_BODY) or self.headers.get_content_type() != "application/json":
+                        raise ValueError("content-type or size")
+                    body = self.rfile.read(size)
+                    request = json.loads(body.decode("utf-8"))
+                    if not isinstance(request, dict):
+                        raise ValueError("expected a JSON object")
+                    text = validate_input(request.get("input"))
+                    language = request.get("language", "zh")
+                    if not isinstance(language, str) or language not in LANG_MAP:
+                        self._json(400, {"error": "unsupported language"})
+                        return
+                    stream = request.get("stream", True)
+                    if type(stream) is not bool or stream is not True:
+                        raise ValueError("stream must be true")
+                    if request.get("response_format", "pcm") != "pcm":
+                        raise ValueError("response_format must be pcm")
+                except (ValueError, TypeError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+                    self._json(400, {"error": f"bad request: {exc}"})
+                    return
+
+                if not outer.synth_lock.acquire(blocking=False):
+                    self._json(429, {"error": "busy", "retryAfterMs": 150}, **{"Retry-After": "1"})
+                    return
+                begun = False
+                try:
+                    def on_pcm(data: bytes):
+                        nonlocal begun
+                        if not begun:
+                            begun = True
+                            self._start_headers(200, {
+                                "Content-Type": "audio/pcm",
+                                "Transfer-Encoding": "chunked",
+                                "X-Softvoice-Sample-Rate": str(SR),
+                                "X-Softvoice-Voice": str(outer.health_voice().get("key") or VOICE_KEY_BUILTIN),
+                                "X-Softvoice-Cache": "miss",
+                            })
+                        for offset in range(0, len(data), 30720):
+                            block = data[offset:offset + 30720]
+                            self.wfile.write(f"{len(block):x}\r\n".encode("ascii") + block + b"\r\n")
+                        self.wfile.flush()
+
+                    outer.engine.synthesize(text, language, on_pcm)
+                    if not begun:
+                        raise RuntimeError("模型没有返回声音")
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                except (ConnectionError, TimeoutError, BrokenPipeError):
+                    self.close_connection = True
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[softvoice] synthesis error: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+                    if not begun:
+                        try:
+                            self._json(500, {"error": str(exc) or "synthesis failed"})
+                        except Exception:
+                            self.close_connection = True
+                    else:
+                        self.close_connection = True
+                finally:
+                    outer.synth_lock.release()
+
+        self._handler_cls = Handler
+
+    def bind(self):
+        import http.server
+
+        outer = self
+
+        class Server(http.server.ThreadingHTTPServer):
+            daemon_threads = True
+            allow_reuse_address = False
+
+            def server_bind(self):
+                if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                    try:
+                        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                    except OSError:
+                        pass
+                http.server.HTTPServer.server_bind(self)
+
+        self.httpd = Server(("127.0.0.1", self.port), self._handler_cls)
+        self.port = self.httpd.server_address[1]
+
+    def serve_forever(self):
+        assert self.httpd is not None
+        self.httpd.serve_forever(0.1)
+
+    def shutdown(self):
+        if self.httpd is not None:
+            try:
+                self.httpd.shutdown()
+                self.httpd.server_close()
+            except Exception:
+                pass
+            self.httpd = None
+
+    def health_voice(self) -> dict:
+        return self.engine.health_voice()
+
+    def health_payload(self) -> dict:
+        st = self.status
+        payload = {
+            "ready": bool(st.get("ready")),
+            "phase": st.get("phase", "starting"),
+            "voice": self.engine.health_voice(),
+            "sampleRate": SR,
+            "language": list(LANG_MAP.keys()),
+            "backend": "vulkan",
+            # P1 baseline：实际未启用参考尾垫 / FA / 整句缓存 / gate；P2 再打开。
+            "fast": {"refPadFrames": 0, "flashAttention": False},
+            "cache": {"enabled": False, "bytes": 0, "maxBytes": 0},
+            "gate": "flush",
+        }
+        if st.get("problem"):
+            payload["problem"] = st["problem"]
+        if self.engine.device_name:
+            payload["device"] = self.engine.device_name
+        if self.engine._engine_version:
+            payload["engineVersion"] = self.engine._engine_version
+        return payload
+
+
+def parse_args(argv=None):
+    ap = argparse.ArgumentParser(description="SoftVoice worker (P1 baseline)")
+    ap.add_argument("--runtime", required=True)
+    ap.add_argument("--voice-pack", default="")
+    ap.add_argument("--port", type=int, required=True)
+    ap.add_argument("--token", required=True)
+    ap.add_argument("--device", default="")
+    ap.add_argument("--ref-pad-frames", type=int, default=0)
+    ap.add_argument("--flash-attention", type=int, choices=[0, 1], default=0)
+    ap.add_argument("--cache", type=int, choices=[0, 1], default=0)
+    ap.add_argument("--gate", choices=["fast", "stable", "flush"], default="fast")
+    ap.add_argument("--head-trim-ms", type=int, default=8)
+    args = ap.parse_args(argv)
+    if not (1 <= args.port <= 65535):
+        ap.error("--port 必须在 1..65535")
+    if not args.token:
+        ap.error("--token 不能为空")
+    if args.ref_pad_frames < 0 or args.ref_pad_frames > 16:
+        ap.error("--ref-pad-frames 必须在 0..16")
+    if args.head_trim_ms < 0 or args.head_trim_ms > 40:
+        ap.error("--head-trim-ms 必须在 0..40")
+    return args
+
+
+def main(argv=None) -> int:
+    args = parse_args(argv)
+    runtime = Path(args.runtime).resolve()
+    status = {"ready": False, "phase": "starting", "problem": None}
+
+    def stage(phase: str, detail: str):
+        status["phase"] = phase
+        print(f"[softvoice] {detail}", file=sys.stderr, flush=True)
+
+    engine = SoftvoiceEngine(runtime, args.voice_pack, args.device)
+    server = SoftvoiceHTTPServer(args.port, args.token, engine, status)
+    try:
+        server.bind()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[softvoice] 无法监听 127.0.0.1:{args.port}：{exc}", file=sys.stderr, flush=True)
+        return 1
+
+    thread = threading.Thread(target=server.serve_forever, name="softvoice-http", daemon=True)
+    thread.start()
+
+    stop = threading.Event()
+
+    def on_signal(_signum, _frame):
+        stop.set()
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            signal.signal(sig, on_signal)
+        except Exception:
+            pass
+
+    try:
+        quiet_native_logs()
+        engine.load(on_stage=stage)
+    except Exception as exc:  # noqa: BLE001
+        status["phase"] = "error"
+        status["problem"] = str(exc)
+        print(f"[softvoice] 启动失败：{exc}", file=sys.stderr, flush=True)
+        traceback.print_exc(file=sys.stderr)
+        try:
+            engine.close()
+        except Exception:
+            pass
+        server.shutdown()
+        return 1
+
+    status["ready"] = True
+    status["phase"] = "ready"
+    status["problem"] = None
+    try:
+        while not stop.wait(1.0):
+            pass
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.shutdown()
+        engine.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

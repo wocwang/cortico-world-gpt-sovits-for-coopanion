@@ -1,0 +1,12 @@
+SoftVoice 完整运行时上游组件说明（插件 npm 包不包含这些模型权重或运行时二进制）：
+
+- qwentts.cpp / ggml（原生 Vulkan 推理）：MIT
+  https://github.com/ServeurpersoCom/qwentts.cpp/tree/51512f129a7419567f4b8abfb06801451789b8f1
+  https://github.com/ggml-org/ggml/tree/2eddaf94a8cdbbf1c30017d28313cd661a9da543
+- Qwen3-TTS / Qwen3-TTS-GGUF（模型权重）：Apache-2.0
+  https://github.com/QwenLM/Qwen3-TTS
+  https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base
+  https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF
+  模型权重由用户自备或下载，遵循 Apache-2.0 及其 NOTICE 要求；本插件不重新分发模型权重。
+- 上游 coopanion-soft-voice v0.5.8 完整许可证见 LICENSES/coopanion-soft-voice-MIT.txt；
+  其便携包内另含 Python、NumPy、SoundFile、sounddevice、CFFI 等各自许可证，随下载的运行时保留在包内。

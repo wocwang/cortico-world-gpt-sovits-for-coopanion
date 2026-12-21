@@ -20,7 +20,7 @@
 
 `vendor/ar/` 是 [RVC-Boss/GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) `e91506f` 的 `GPT_SoVITS/AR/` 原样副本（49 个文件，约 390 KB，MIT），只在运行时解压不完整、缺 `GPT_SoVITS/AR` 时由插件补到运行时目录，平时不参与推理。
 
-除此之外本包不含第三方代码与权重。托管安装时下载：
+除下列第三方代码与上述预设参考音频外，本包不含其他第三方代码与权重。托管安装时下载：
 
 | 内容 | 来源 | 许可 |
 |---|---|---|
@@ -33,3 +33,12 @@
 | PyTorch 等 Python 依赖(运行时包内) | PyPI / download.pytorch.org | 各自许可，见运行时包内各包的元数据 |
 | gsv.cpp 一键包（可选，实验后端） | [KakaruHayate/gsv.cpp](https://github.com/KakaruHayate/gsv.cpp)、[GSV.CPP](https://huggingface.co/KakaruHayate/GSV.CPP) | 引擎 MIT；模型为 GPT-SoVITS 权重转换（MIT）；内含 G2PW（Apache-2.0）与 GAG（MIT） |
 | Open JTalk 日语词典（随包，可选） | [r9y9/open_jtalk](https://github.com/r9y9/open_jtalk) | 修改版 BSD（BSD-3-Clause） |
+
+## SoftVoice 第四种本机引擎（可选）
+
+`vendor/softvoice/worker.py` 是本插件独立维护的 MIT 适配 sidecar，参考/改编了以下 MIT 项目的接口与实现思路（保留原作者版权与许可，完整文本在 `LICENSES/`）：
+
+- [scarlet20252025-cloud/coopanion-soft-voice](https://github.com/scarlet20252025-cloud/coopanion-soft-voice/tree/v0.5.8) v0.5.8（Copyright (c) 2026 Asryto，MIT）：完整运行时加载、参考特征提取、音色包格式与 native ABI 适配参考；许可证见 `LICENSES/coopanion-soft-voice-MIT.txt`。
+- [Kpect10086/softvoice-stream](https://github.com/Kpect10086/softvoice-stream) 0.1.0（Copyright (c) 2026 Kpect10086 and SoftVoice Stream contributors，MIT）：HTTP 回环服务、宿主/令牌校验与裸 PCM 流式响应约定参考；许可证见 `LICENSES/softvoice-stream-MIT.txt`。
+
+SoftVoice 完整运行时由用户自备或由插件从上游下载，npm 包不内嵌模型权重与运行时二进制。上游运行时含 qwentts.cpp / ggml（MIT）与 Qwen3-TTS 权重（Apache-2.0，模型来源 `Qwen/Qwen3-TTS-12Hz-0.6B-Base` / `Serveurperso/Qwen3-TTS-GGUF`），其许可证与第三方声明随下载的运行时文件保留；说明见 `LICENSES/softvoice-upstream-notices.txt`。下载安装流程不修改上游 DLL/模型，也不向只读运行时目录写脚本或特征文件。

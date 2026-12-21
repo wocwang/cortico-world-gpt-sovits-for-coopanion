@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AUDIO_BACKEND_OPTIONS, configGroups, GPT_SOVITS_DEFAULTS, GSV_LEAD_MAX_MS, LOCAL_BACKEND_OPTIONS, VRAM_CAP_DEFAULT_GB, VRAM_CAP_MAX_GB, MODEL_VERSION_OPTIONS, PLAYBACK_LEAD_MAX, TEXT_LANGUAGE_OPTIONS, TIER_OPTIONS, VOICE_OPTIONS } from '../src/config.ts';
+import { AUDIO_BACKEND_OPTIONS, configGroups, GPT_SOVITS_DEFAULTS, GSV_LEAD_MAX_MS, LOCAL_BACKEND_OPTIONS, VRAM_CAP_DEFAULT_GB, VRAM_CAP_MAX_GB, MODEL_VERSION_OPTIONS, PLAYBACK_LEAD_MAX, SOFTVOICE_HEAD_TRIM_DEFAULT, SOFTVOICE_HEAD_TRIM_MAX, SOFTVOICE_PAD_DEFAULT, SOFTVOICE_PAD_MAX, TEXT_LANGUAGE_OPTIONS, TIER_OPTIONS, VOICE_OPTIONS, localBackendOptions, normalizeLocalBackend, normalizeSoftvoiceGate, normalizeSoftvoiceHeadTrim, normalizeSoftvoicePad } from '../src/config.ts';
 import { panelOptionsFor } from '../src/world.ts';
 import { STREAMING_MODE, streamingModeFor } from '../src/synth.ts';
 
@@ -82,12 +82,47 @@ describe('配置页的 x-options（下拉选项）', () => {
     expect(field?.maximum).toBe(GSV_LEAD_MAX_MS);
   });
 
-  it('本地后端默认 PyTorch，选项与 schema enum 一致', () => {
+  it('本地后端默认 PyTorch，选项按平台过滤，schema enum 含 SoftVoice', () => {
     expect(GPT_SOVITS_DEFAULTS.localBackend).toBe('torch');
-    expect(panelOptionsFor(LOCAL_BACKEND_OPTIONS, 'zh')?.map((option) => option.value)).toEqual(['torch', 'gsv-cpp']);
+    expect(localBackendOptions('zh', 'win32').map((option) => option.value)).toEqual(['torch', 'gsv-cpp', 'softvoice']);
+    expect(localBackendOptions('zh', 'darwin').map((option) => option.value)).toEqual(['torch', 'gsv-cpp']);
+    expect(panelOptionsFor(LOCAL_BACKEND_OPTIONS, 'zh')?.map((option) => option.value))
+      .toEqual(process.platform === 'win32' ? ['torch', 'gsv-cpp', 'softvoice'] : ['torch', 'gsv-cpp']);
     const props = configGroups('zh').flatMap((group) => Object.entries(group.schema.properties ?? {}));
     const field = props.find(([key]) => key === 'worlds.gpt-sovits.localBackend')?.[1] as { enum?: string[] } | undefined;
-    expect(field?.enum).toEqual(['torch', 'gsv-cpp']);
+    expect(field?.enum).toEqual(['torch', 'gsv-cpp', 'softvoice']);
+  });
+
+  it('SoftVoice 配置字段有 P1 baseline 默认值、范围校验与非法值归一', () => {
+    expect(GPT_SOVITS_DEFAULTS.softvoiceDir).toBe('');
+    expect(GPT_SOVITS_DEFAULTS.softvoiceVoiceId).toBe('');
+    expect(GPT_SOVITS_DEFAULTS.softvoiceRefPadFrames).toBe(SOFTVOICE_PAD_DEFAULT);
+    expect(GPT_SOVITS_DEFAULTS.softvoiceFlashAttention).toBe(false);
+    expect(GPT_SOVITS_DEFAULTS.softvoiceCache).toBe(false);
+    expect(GPT_SOVITS_DEFAULTS.softvoiceGateMode).toBe('fast');
+    expect(GPT_SOVITS_DEFAULTS.softvoiceHeadTrimMs).toBe(SOFTVOICE_HEAD_TRIM_DEFAULT);
+
+    expect(normalizeLocalBackend('softvoice')).toBe('softvoice');
+    expect(normalizeLocalBackend('nope')).toBe('torch');
+    expect(normalizeSoftvoicePad(-5)).toBe(0);
+    expect(normalizeSoftvoicePad(99)).toBe(SOFTVOICE_PAD_MAX);
+    expect(normalizeSoftvoicePad('bad')).toBe(SOFTVOICE_PAD_DEFAULT);
+    expect(normalizeSoftvoiceHeadTrim(-1)).toBe(0);
+    expect(normalizeSoftvoiceHeadTrim(999)).toBe(SOFTVOICE_HEAD_TRIM_MAX);
+    expect(normalizeSoftvoiceGate('stable')).toBe('stable');
+    expect(normalizeSoftvoiceGate('fast')).toBe('fast');
+    expect(normalizeSoftvoiceGate('nope')).toBe('fast');
+
+    const props = configGroups('zh').flatMap((group) => Object.entries(group.schema.properties ?? {}));
+    const service = (key: string) => props.find(([k]) => k === `worlds.gpt-sovits.${key}`)?.[1] as { type?: string; minimum?: number; maximum?: number; enum?: string[] } | undefined;
+    expect(service('softvoiceDir')?.type).toBe('string');
+    expect(service('softvoiceRefPadFrames')).toMatchObject({ type: 'number', minimum: 0, maximum: 16 });
+    expect(service('softvoiceFlashAttention')?.type).toBe('boolean');
+    expect(service('softvoiceCache')?.type).toBe('boolean');
+    expect(service('softvoiceGateMode')?.enum).toEqual(['fast', 'stable']);
+    expect(service('softvoiceHeadTrimMs')).toMatchObject({ type: 'number', minimum: 0, maximum: 40 });
+    // 音色由面板音色列表管理，不直接暴露成普通配置下拉/文本字段。
+    expect(props.some(([k]) => k === 'worlds.gpt-sovits.softvoiceVoiceId')).toBe(false);
   });
 
   it('云端服务商默认空（老配置按地址推断），区域默认 eastus，GroupId 默认空', () => {
