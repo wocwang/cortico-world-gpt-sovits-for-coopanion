@@ -529,6 +529,9 @@ const PANEL = {
     pathTargetRuntimeDir: 'GPT-SoVITS 自备运行时目录',
     pathTargetGsvDir: 'gsv.cpp 目录',
     pathTargetSoftvoiceDir: 'SoftVoice 完整运行时目录',
+    serviceFilterNote: '以下只显示当前「语音」页所选引擎对应的推理服务设置；切换引擎请到「语音」页。',
+    serviceFieldsNoLocal: '当前未选择本地引擎。请先在「语音」页选择本地引擎，再配置推理服务。',
+    serviceFieldsCloud: '当前使用云端引擎，没有本地推理服务设置；在「语音」页切回本地引擎后可配置。',
   },
   en: {
     label: 'GPTSovits Voice',
@@ -1053,6 +1056,9 @@ const PANEL = {
     pathTargetRuntimeDir: 'GPT-SoVITS own runtime folder',
     pathTargetGsvDir: 'gsv.cpp folder',
     pathTargetSoftvoiceDir: 'SoftVoice full runtime folder',
+    serviceFilterNote: 'Only settings for the engine selected on the Voice page are shown here; switch engines on the Voice page.',
+    serviceFieldsNoLocal: 'No local engine is selected. Choose one on the Voice page before configuring the inference service.',
+    serviceFieldsCloud: 'Cloud engine is active, so there are no local inference service settings; switch back to a local engine on the Voice page to configure it.',
   },
 };
 

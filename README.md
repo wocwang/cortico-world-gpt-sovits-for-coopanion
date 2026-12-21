@@ -557,6 +557,8 @@ worlds.qqbot.voice.tts       = true
   HTTP `/tts` 的 `voice` / `speed` / `seed` 会被忽略并记录日志。
 - **P1 边界**：worker 以 baseline 运行（不启用参考尾垫、Flash Attention、整句缓存、起播 gate /
   开头静音裁剪；相关配置字段已预留，P2 再启用）；推荐卡仍按原逻辑，P3 再整合。
+- **启动预热与常驻**：worker 加载模型后先跑一次短句预热再报告 ready，避免第一句台词才触发 Vulkan 内核编译；
+  配置好目录或托管安装完成且 `autoStart` 开启时会提前拉起常驻 worker。配置页「推理服务」只显示「语音」页当前引擎对应的设置项。
 - **许可**：worker 为独立 MIT 适配层，上游 `coopanion-soft-voice` / `softvoice-stream` MIT 声明见
   `LICENSES/` 与 `THIRD_PARTY_NOTICES.md`；运行时模型权重遵循 Qwen3-TTS Apache-2.0，不随 npm 包分发。
 

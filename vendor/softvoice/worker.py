@@ -135,6 +135,7 @@ class SoftvoiceEngine:
         self._voice_from_dll = False
         self._dll_dirs = []
         self._ready = False
+        self._warm_ms: float | None = None
         self._engine_version = None
         self._pkg = None
         self._abi = None
@@ -432,6 +433,14 @@ class SoftvoiceEngine:
 
         stage("extracting", "正在准备参考音色特征")
         self._prepare_voice_features(native_engine, abi, config, reference_cache, voice_pack)
+        stage("warming", "正在预热推理引擎")
+        try:
+            warm_started = time.perf_counter()
+            self.warm()
+            self._warm_ms = (time.perf_counter() - warm_started) * 1000.0
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"推理引擎预热失败：{exc}") from exc
+        stage("warming", f"推理引擎预热完成（{self._warm_ms:.0f} ms）")
         self._ready = True
         stage("ready", f"已就绪：{self.device_name}")
 
@@ -445,8 +454,12 @@ class SoftvoiceEngine:
             "frames": self.voice_info.get("frames"),
         }
 
-    def synthesize(self, text: str, language: str, on_pcm, cancel_event=None) -> dict:
-        if not self._ready or not self.ctx or self.voice is None:
+    def warm(self) -> None:
+        """启动时常驻预热：跑一小段短句编译 Vulkan 管线/内核，避免第一句真正台词卡十几秒。"""
+        self.synthesize("你好。", "zh", lambda _data: None, warming=True)
+
+    def synthesize(self, text: str, language: str, on_pcm, cancel_event=None, *, warming: bool = False) -> dict:
+        if not self.ctx or self.voice is None or (not warming and not self._ready):
             raise RuntimeError("SoftVoice 引擎尚未就绪")
         if language not in LANG_MAP:
             raise ValueError("unsupported language")
@@ -466,7 +479,7 @@ class SoftvoiceEngine:
         p.ref_T = self.voice.ref_T
         # P1 baseline：与上游完整运行时一致（seed 44 / 0.9 / 0.9），不套用 P2 fast 采样。
         p.seed = 44
-        p.max_new_tokens = MAX_NEW_TOKENS
+        p.max_new_tokens = 9 if warming else MAX_NEW_TOKENS
         p.temperature = 0.9
         p.top_k = 50
         p.top_p = 1.0
@@ -522,7 +535,7 @@ class SoftvoiceEngine:
             raise RuntimeError(f"原生合成失败：{self._last_error()}")
         if not total_samples:
             raise RuntimeError("模型没有返回声音")
-        if total_samples >= MAX_NEW_TOKENS * HOP:
+        if not warming and total_samples >= MAX_NEW_TOKENS * HOP:
             raise RuntimeError("生成达到上限，输出可能不完整")
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         return {

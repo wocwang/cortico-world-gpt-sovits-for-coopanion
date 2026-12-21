@@ -11,6 +11,8 @@
   - 许可：worker 为独立 MIT 适配层，登记上游 `coopanion-soft-voice` / `softvoice-stream` MIT 声明（`LICENSES/` 与 `THIRD_PARTY_NOTICES.md`）；运行时权重遵循 Qwen3-TTS Apache-2.0，不随插件包分发。
 - **全局路径提示**：检查所有本地模型/运行时目录（托管运行时/模型根目录、GPT-SoVITS 自备运行时、gsv.cpp、SoftVoice），路径含中文/非 ASCII 时在「语音」「音色」页顶部给出全局提示；SoftVoice 仍硬拒绝启动，GPT-SoVITS / gsv.cpp 仅提示不拦截。权重文件、参考音频、保存目录不检查。
 - **SoftVoice 音色管理**：移到「音色」页，沿用 GPT-SoVITS 本地音色卡的列表 + 使用/删除 + 添加表单交互；支持内置音色、上游 ZIP 导入、从 WAV 创建和切换确认；「语音」页只保留当前音色摘要。
+- **推理服务配置按引擎过滤**：配置页「推理服务」只显示「语音」页当前所选引擎对应的设置项（PyTorch / gsv.cpp / SoftVoice 各自字段），隐藏无关字段与 `localBackend` 切换，云端/未选本地引擎时给出说明。
+- **SoftVoice 首句延迟修复**：worker 在启动加载完成后先做一次短句预热再报告 ready，避免第一句真正台词才触发首次 Vulkan 内核/管线编译而等待十几秒（诊断参考本机 `cortico-world-softvoice-stream`）；配置好目录或托管安装完成且 `autoStart` 开启时自动拉起常驻 worker。扩展的 fast 模式、起播 gate 与整句缓存仍按 P2 计划保留。
 - 更新 README、中英文案、`describe.json` 与扩展元数据；新增 SoftVoice 相关单测与伪 worker 播放/切换/回退测试；`pnpm typecheck`、`pnpm test`、`pnpm build`、`check:audio`、`check:extension` 通过。
 
 ## 0.15.1

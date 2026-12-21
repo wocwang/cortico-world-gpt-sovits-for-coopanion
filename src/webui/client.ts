@@ -2353,6 +2353,40 @@ function configPanel(group: string): WebUiPanel {
         sheet.body.append(ui.placeholder(t.noFields));
         return;
       }
+      // 「推理服务」只展示「语音」页当前所选引擎对应的设置项，别把三套引擎的字段全堆出来。
+      if (group === 'world:gpt-sovits:service') {
+        let engine = 'local';
+        try {
+          const main = await ctx.invoke<ConfigResp>('config', ['world:gpt-sovits', '', false]);
+          const key = Object.keys(main.values).find((k) => k.endsWith('.ttsEngine'));
+          if (key) engine = String(main.values[key] ?? '');
+        } catch { /* 读不到主配置时按本地处理，至少不把字段全藏掉 */ }
+        const backendKey = resp.properties.find((f) => f.key.endsWith('.localBackend'))?.key;
+        const rawBackend = backendKey ? String(resp.values[backendKey] ?? 'torch') : 'torch';
+        const backend = rawBackend === 'gsv-cpp' ? 'gsv-cpp' : rawBackend === 'softvoice' ? 'softvoice' : 'torch';
+        const allowedFor = (): Set<string> | null => {
+          if (engine !== 'local') return new Set();
+          if (backend === 'gsv-cpp') return new Set(['gsvCppDir', 'gsvCppUrl', 'gsvCppDevice', 'autoStart', 'idleMinutes']);
+          if (backend === 'softvoice') return new Set([
+            'softvoiceDir', 'softvoiceRefPadFrames', 'softvoiceFlashAttention', 'softvoiceCache',
+            'softvoiceGateMode', 'softvoiceHeadTrimMs', 'autoStart', 'idleMinutes',
+          ]);
+          return new Set(['tier', 'maxVramGb', 'voiceModel', 'autoStart', 'idleMinutes', 'serverUrl', 'runtimeDir']);
+        };
+        const allowed = allowedFor();
+        const properties = resp.properties.filter((f) => {
+          const name = f.key.split('.').pop() ?? f.key;
+          if (name === 'localBackend') return false;
+          return allowed?.has(name) === true;
+        });
+        if (!properties.length) {
+          sheet.body.append(ui.h('div', 'gsv-detail', engine === 'cloud' ? t.serviceFieldsCloud : t.serviceFieldsNoLocal));
+          return;
+        }
+        sheet.body.append(ui.h('div', 'gsv-detail', t.serviceFilterNote));
+        for (const f of properties) mountConfigField(ctx, sheet.body, f, resp.values[f.key]);
+        return;
+      }
       for (const f of resp.properties) mountConfigField(ctx, sheet.body, f, resp.values[f.key]);
     },
   };

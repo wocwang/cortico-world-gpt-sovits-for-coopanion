@@ -423,6 +423,14 @@ describe('SoftVoice 音色包、切换事务与配置重载', () => {
     expect(fake.synthCalls).toHaveLength(0);
   });
 
+  it('配置目录后若开启 autoStart 会提前拉起常驻 worker（避免首句冷启动）', async () => {
+    const root = runtimeDir();
+    const { w, fake } = world((cfg) => { cfg.autoStart = true; });
+    await w.invoke('voice', 'softvoiceSetDir', [root]);
+    await waitFor(() => fake.startCalls === 1 && w.panelState().softvoice.server.phase === 'ready');
+    expect(fake.spec[0]).toMatchObject({ dir: root, voiceKey: 'builtin' });
+  });
+
   it('setEngine 接受 softvoice，并停掉其他本机引擎', async () => {
     const { w, cfg, fake } = readyWorld();
     await w.invoke('voice', 'setEngine', ['local', { localBackend: 'torch' }]);

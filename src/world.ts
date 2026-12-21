@@ -513,6 +513,18 @@ export class GptSovitsWorld implements World {
     }
   }
 
+  /**
+   * SoftVoice 已配置且允许自动启动时提前拉起常驻 worker（启动阶段包含引擎预热），
+   * 避免模型已选好却等到第一句台词才加载模型/首次编译，气泡出来后十几秒没声音。
+   */
+  private maybeAutoStartSoftvoice(): void {
+    if (!this.softvoiceActive() || this.stopped) return;
+    if (!this.cfg.autoStart || this.serviceHeld || this.sleeping) return;
+    if (this.url() || this.launching || this.softvoiceSwitching || this.softvoiceReloading) return;
+    if (!this.canStart()) return;
+    void this.startServer().finally(() => { this.launching = false; });
+  }
+
   /** 仅用于 playLine 形参的 SoftVoice 参考；SoftVoice 请求不会把参考 WAV 发给 worker。 */
   private softvoiceReference(): VoiceRef | null {
     const key = this.softvoiceVoiceKey();
@@ -3316,6 +3328,7 @@ export class GptSovitsWorld implements World {
     this.opts.persist(patch as DeepPartial<GptSovitsConfigSection>);
     // 接口开关、端口与令牌即时生效：关掉就停、改端口/令牌就重绑（端口被占时由面板说原因）。
     if (key === `${prefix}httpApi` || key === `${prefix}httpPort` || key === `${prefix}httpToken`) void this.reconcileHttpApi();
+    this.maybeAutoStartSoftvoice();
     return { ok: true, key, value };
   }
 
@@ -3475,6 +3488,7 @@ export class GptSovitsWorld implements World {
         this.softvoiceLastSwitchError = null;
         this.opts.persist({ softvoiceDir: dir });
         this.reconcileSoftvoiceConfig();
+        this.maybeAutoStartSoftvoice();
         return this.panelState();
       }
       case 'softvoiceInstall': {
@@ -3484,6 +3498,7 @@ export class GptSovitsWorld implements World {
           if (this.softvoiceJob.status().phase === 'ready') {
             this.softvoiceFailedSpec = null;
             this.softvoiceLastSwitchError = null;
+            this.maybeAutoStartSoftvoice();
           }
         });
         return this.panelState();
@@ -3499,6 +3514,7 @@ export class GptSovitsWorld implements World {
           if (this.softvoiceJob.status().phase === 'ready') {
             this.softvoiceFailedSpec = null;
             this.softvoiceLastSwitchError = null;
+            this.maybeAutoStartSoftvoice();
           }
         });
         return this.panelState();
