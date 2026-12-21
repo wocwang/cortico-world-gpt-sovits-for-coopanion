@@ -17,7 +17,7 @@ import { GptSovitsWorld, LANGUAGE_EVENT, STATE_EVENT } from './world.ts';
 
 const DESCRIBE: WorldDescribe = {
   tools: describeTools(SOVITS_TOOL_DECLS, {
-    sovits_speak: { zh: '用 GPT-SoVITS 把一句台词念出来，排在没念完的句子后面。', en: 'Says a line aloud with GPT-SoVITS, after any line still playing.' },
+    sovits_speak: { zh: '用当前语音引擎（GPT-SoVITS、gsv.cpp、SoftVoice 或云端）把一句台词念出来，排在没念完的句子后面。', en: 'Says a line aloud with the configured speech engine (GPT-SoVITS, gsv.cpp, SoftVoice or cloud), after any line still playing.' },
     sovits_hush: { zh: '停下正在念的句子并清空队列。', en: 'Stops the line playing and drops the queue.' },
   }),
   events: [{

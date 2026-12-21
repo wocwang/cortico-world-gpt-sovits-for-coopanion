@@ -6,7 +6,7 @@
 再安装新包 `@beitawang/cortico-world-voice-allinone`（两个包 id 相同，不能共存；扩展 id 仍为 `gpt-sovits`，原配置与数据可直接继承）。
 
 现已全面支持**本地 / 云端双引擎**与 **NVIDIA / AMD（ROCm，实验性）/ CPU** 三种方案；本地可选
-GPT-SoVITS（PyTorch）或 gsv.cpp 加速（实验，仅 V5），云端支持自定义 OpenAI 兼容与多家厂商接口（填自己的 Key）。
+GPT-SoVITS（PyTorch）、gsv.cpp 加速（实验，仅 V5）或 SoftVoice 轻核语音（实验，Windows + Vulkan），云端支持自定义 OpenAI 兼容与多家厂商接口（填自己的 Key）。
 
 给 Coopanion 桌宠配上真实的 GPT-SoVITS 语音：桌宠每次说话，插件就在**你自己的电脑上**把这句话合成出来、从声卡播出，全程本机运行、不上传任何录音。不想装运行时或这台机器跑不动本地模型时，也可以手动切到**云端接口**（OpenAI 兼容及多家厂商，填自己的 API Key；切到云端后，台词文字会发给所选服务商）。**AMD 与 NVIDIA 显卡都能用**——NVIDIA 走 V5 turbo；AMD 名单内的型号自动走 ROCm 档（**实验性功能，欢迎反馈**），名单外会提示「当前显卡不在支持名单内」，没有独显或 Intel 显卡走 CPU 档（v2ProPlus，慢一些但能用）。PyTorch 档在 CPU / 核显（或实测 RTF 持续大于 1）时，**播放预缓冲默认取 0.4**，减少「生成慢于播放」的断续；GPU 档维持关闭，手动调过的值不会被覆盖。语音页的状态卡会显示最近几句的**实测 RTF 与首包延迟**，引擎下拉旁给出**推荐与理由**（只建议，不会自动切引擎）。
 
@@ -534,6 +534,30 @@ worlds.qqbot.voice.tts       = true
   内存约 1.6 GB；对比 PyTorch CPU 档的 4–6 GB 内存，16 GB 机器更不容易被吃满。
 - **局限**：默认 AR Q8，音质略低于 PyTorch；项目较新，接口可能变化。
   随时可在同一位置切回「本地（PyTorch）」。
+
+### SoftVoice 轻核语音后端（实验，Windows + Vulkan，P1 仅中文）
+
+「语音」页的语音引擎选「本地 · SoftVoice（轻核语音，实验）」后，本地推理改走
+[SoftVoice / coopanion-soft-voice v0.5.8](https://github.com/scarlet20252025-cloud/coopanion-soft-voice/tree/v0.5.8)
+的 Qwen3-TTS 0.6B Base Q8 Vulkan 运行时（原生引擎为 qwentts.cpp `51512f1`）：
+
+- **完整运行时**：必须使用完整运行时（含 `spk_enc` / `tok_enc` 的完整 Q8 模型）；上游官方
+  v0.5.8 便携包是固定音色精简便携包，插件会明确拒绝并提示改用完整运行时。
+- **托管下载**：「下载并安装完整运行时（约 2.4 GB）」会下载上游 v0.5.8 便携包（GitHub + 加速前缀），
+  再从 hf-mirror 下载完整 talker / tokenizer Q8 GGUF（Hugging Face 兜底），替换精简模型并生成
+  `native-runtime.json` 到 `runtimes/softvoice/0.5.8/`；不修改用户自己选择的运行时目录。
+  也可以直接填写已有的完整运行时目录（含 `native-runtime.json`）。
+- **音色包**：支持内置 `soft-child-design-2` 与自建音色包（3–15 秒、24 kHz 单声道 PCM16 WAV + 准确转录，
+  零样本参考克隆，不训练模型）。音色包 ZIP 与上游 `voice_pack.py` 格式互通；面板支持导入 ZIP 或从 WAV 创建。
+  音色包与特征缓存只写插件数据目录的 `<dataDir>/softvoice/voices/<key>/`，不写运行时目录。
+- **播放链路**：复用现有 `sovits_speak` / 面板试听 / 本机 HTTP `/tts` 与 `playLine` 播放、保存、附件链路；
+  固定增益 1.0，不套用 gsv 的 800 ms 提前量，也不使用 GPT-SoVITS 权重/参考校验。
+- **平台与兼容**：仅 Windows 10/11 x64 + Vulkan（macOS 不提供该选项）；P1 只支持中文 `zh`，
+  HTTP `/tts` 的 `voice` / `speed` / `seed` 会被忽略并记录日志。
+- **P1 边界**：worker 以 baseline 运行（不启用参考尾垫、Flash Attention、整句缓存、起播 gate /
+  开头静音裁剪；相关配置字段已预留，P2 再启用）；推荐卡仍按原逻辑，P3 再整合。
+- **许可**：worker 为独立 MIT 适配层，上游 `coopanion-soft-voice` / `softvoice-stream` MIT 声明见
+  `LICENSES/` 与 `THIRD_PARTY_NOTICES.md`；运行时模型权重遵循 Qwen3-TTS Apache-2.0，不随 npm 包分发。
 
 ### 自备训练权重细节
 

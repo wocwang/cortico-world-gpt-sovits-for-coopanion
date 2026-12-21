@@ -2,7 +2,7 @@
   "name": "@beitawang/cortico-world-voice-allinone",
   "version": "0.15.1",
   "type": "module",
-  "description": "原 Coopanion 语音插件 @wocwang/cortico-world-gpt-sovits-for-coopanion 的续作。老用户请先卸载旧包，再安装新包 @beitawang/cortico-world-voice-allinone（两个包 id 相同，不能共存）。本地与云端都支持：本地可用 GPT-SoVITS（PyTorch，支持 V5 turbo / V2 Pro Plus、自备权重与训练），也可选 gsv.cpp 加速（实验性，仅 V5）；云端支持自定义 OpenAI 兼容接口及 OpenAI、Azure、MiniMax、ElevenLabs、火山引擎、Gemini、Fish Audio 等多家服务商（填自己的 Key）。NVIDIA、AMD（ROCm，实验性）与 CPU 都能跑。内置大肥鱼、星落落等预设音色，支持自定义音色与情绪、QQ 语音条与唱歌联动；面板显示实测 RTF 与引擎推荐，CPU / 核显档默认自动开播放预缓冲（可手调或关闭）。",
+  "description": "原 Coopanion 语音插件 @wocwang/cortico-world-gpt-sovits-for-coopanion 的续作。老用户请先卸载旧包，再安装新包 @beitawang/cortico-world-voice-allinone（两个包 id 相同，不能共存）。本地与云端都支持：本地可用 GPT-SoVITS（PyTorch，支持 V5 turbo / V2 Pro Plus、自备权重与训练），也可选 gsv.cpp 加速（实验性，仅 V5）；云端支持自定义 OpenAI 兼容接口及 OpenAI、Azure、MiniMax、ElevenLabs、火山引擎、Gemini、Fish Audio 等多家服务商（填自己的 Key）。NVIDIA、AMD（ROCm，实验性）与 CPU 都能跑。另可选 SoftVoice 轻核语音（实验，Windows + Vulkan，支持内置音色与自建音色包，需完整运行时）。内置大肥鱼、星落落等预设音色，支持自定义音色与情绪、QQ 语音条与唱歌联动；面板显示实测 RTF 与引擎推荐，CPU / 核显档默认自动开播放预缓冲（可手调或关闭）。",
   "author": "wocwang",
   "contributors": [
     "Phantivia",
@@ -55,11 +55,11 @@
     "locales": {
       "zh": {
         "displayName": "大肥鱼语音全能包",
-        "description": "原 Coopanion 语音插件 @wocwang/cortico-world-gpt-sovits-for-coopanion 的续作。老用户请先卸载旧包，再安装新包 @beitawang/cortico-world-voice-allinone（两个包 id 相同，不能共存）。本地与云端都支持：本地可用 GPT-SoVITS（PyTorch，支持 V5 turbo / V2 Pro Plus、自备权重与训练），也可选 gsv.cpp 加速（实验性，仅 V5）；云端支持自定义 OpenAI 兼容接口及 OpenAI、Azure、MiniMax、ElevenLabs、火山引擎、Gemini、Fish Audio 等多家服务商（填自己的 Key）。NVIDIA、AMD（ROCm，实验性）与 CPU 都能跑。内置大肥鱼、星落落等预设音色，支持自定义音色与情绪、QQ 语音条与唱歌联动；面板显示实测 RTF 与引擎推荐，CPU / 核显档默认自动开播放预缓冲（可手调或关闭）。"
+        "description": "原 Coopanion 语音插件 @wocwang/cortico-world-gpt-sovits-for-coopanion 的续作。老用户请先卸载旧包，再安装新包 @beitawang/cortico-world-voice-allinone（两个包 id 相同，不能共存）。本地与云端都支持：本地可用 GPT-SoVITS（PyTorch，支持 V5 turbo / V2 Pro Plus、自备权重与训练），也可选 gsv.cpp 加速（实验性，仅 V5）；云端支持自定义 OpenAI 兼容接口及 OpenAI、Azure、MiniMax、ElevenLabs、火山引擎、Gemini、Fish Audio 等多家服务商（填自己的 Key）。NVIDIA、AMD（ROCm，实验性）与 CPU 都能跑。另可选 SoftVoice 轻核语音（实验，Windows + Vulkan，支持内置音色与自建音色包，需完整运行时）。内置大肥鱼、星落落等预设音色，支持自定义音色与情绪、QQ 语音条与唱歌联动；面板显示实测 RTF 与引擎推荐，CPU / 核显档默认自动开播放预缓冲（可手调或关闭）。"
       },
       "en": {
         "displayName": "Voice-All-in-one",
-        "description": "The successor to the Coopanion voice plugin @wocwang/cortico-world-gpt-sovits-for-coopanion. Existing users must uninstall the old package before installing the new package @beitawang/cortico-world-voice-allinone (both packages share the same id and cannot coexist). Supports both local and cloud: locally it runs GPT-SoVITS on PyTorch (V5 turbo / V2 Pro Plus, custom weights and training) or the optional gsv.cpp accelerator (experimental, V5 only); in the cloud it works with OpenAI-compatible endpoints and many providers (OpenAI, Azure, MiniMax, ElevenLabs, Volcengine, Gemini, Fish Audio and more) using your own API key. Runs on NVIDIA, AMD (ROCm, experimental) and CPU. Ships the Fatfish / Xll preset voices, supports custom voices and emotions, QQ voice bars and singing-plugin handoff, with measured RTF and engine recommendations in the panel and a playback pre-buffer on by default for CPU / iGPU tiers."
+        "description": "The successor to the Coopanion voice plugin @wocwang/cortico-world-gpt-sovits-for-coopanion. Existing users must uninstall the old package before installing the new package @beitawang/cortico-world-voice-allinone (both packages share the same id and cannot coexist). Supports both local and cloud: locally it runs GPT-SoVITS on PyTorch (V5 turbo / V2 Pro Plus, custom weights and training) or the optional gsv.cpp accelerator (experimental, V5 only); in the cloud it works with OpenAI-compatible endpoints and many providers (OpenAI, Azure, MiniMax, ElevenLabs, Volcengine, Gemini, Fish Audio and more) using your own API key. Runs on NVIDIA, AMD (ROCm, experimental) and CPU. Also offers SoftVoice (experimental, Windows + Vulkan) with the built-in voice and custom voice packs; it needs a full runtime. Ships the Fatfish / Xll preset voices, supports custom voices and emotions, QQ voice bars and singing-plugin handoff, with measured RTF and engine recommendations in the panel and a playback pre-buffer on by default for CPU / iGPU tiers."
       }
     },
     "tags": [
@@ -76,6 +76,7 @@
     "dist",
     "assets",
     "vendor",
+    "LICENSES",
     "README.md",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",

@@ -13,7 +13,7 @@ export const SOVITS_TOOL_DECLS: readonly ToolSpec[] = [
         text: { type: 'string', maxLength: 2000, description: 'The line to say.' },
         silent: { type: 'boolean', description: 'true synthesizes the line without playing it on this computer: use it for a line meant for another channel (a QQ voice bar sent through qqbot_send_message, for example) that should not be heard here. The result still carries the [blob …] audio handle for that send tool.' },
         emotion: { type: 'string', description: 'Optional emotion for this line (a name from the configured list). Only present when the user turned on model-chosen emotions and the current voice has emotions; omit it when unsure.' },
-        lang: { type: 'string', enum: ['zh', 'ja', 'en', 'yue', 'ko', 'auto'], description: 'Optional speech language for this line only: zh, ja, en, yue, ko, or auto (let the runtime detect mixed Chinese/Japanese/Korean lines segment by segment). Omit it to use the configured speech language; explicit values force the whole line, and invalid values are ignored.' },
+        lang: { type: 'string', enum: ['zh', 'ja', 'en', 'yue', 'ko', 'auto'], description: 'Optional speech language for this line only: zh, ja, en, yue, ko, or auto (let the runtime detect mixed Chinese/Japanese/Korean lines segment by segment). Omit it to use the configured speech language; explicit values force the whole line, and invalid values are ignored. The SoftVoice local engine currently supports zh only.' },
       },
       required: ['text'],
     },

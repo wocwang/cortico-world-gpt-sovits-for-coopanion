@@ -30,7 +30,7 @@
               "ko",
               "auto"
             ],
-            "description": "Optional speech language for this line only: zh, ja, en, yue, ko, or auto (let the runtime detect mixed Chinese/Japanese/Korean lines segment by segment). Omit it to use the configured speech language; explicit values force the whole line, and invalid values are ignored."
+            "description": "Optional speech language for this line only: zh, ja, en, yue, ko, or auto (let the runtime detect mixed Chinese/Japanese/Korean lines segment by segment). Omit it to use the configured speech language; explicit values force the whole line, and invalid values are ignored. The SoftVoice local engine currently supports zh only."
           }
         },
         "required": [
@@ -41,8 +41,8 @@
         "speak"
       ],
       "summary": {
-        "zh": "用 GPT-SoVITS 把一句台词念出来，排在没念完的句子后面。",
-        "en": "Says a line aloud with GPT-SoVITS, after any line still playing."
+        "zh": "用当前语音引擎（GPT-SoVITS、gsv.cpp、SoftVoice 或云端）把一句台词念出来，排在没念完的句子后面。",
+        "en": "Says a line aloud with the configured speech engine (GPT-SoVITS, gsv.cpp, SoftVoice or cloud), after any line still playing."
       }
     },
     {
