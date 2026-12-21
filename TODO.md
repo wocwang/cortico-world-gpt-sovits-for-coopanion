@@ -6,6 +6,49 @@
 > 开新会话的提示词见 [docs/handoff-prompt.md](docs/handoff-prompt.md)；ROCm 代验清单见 [docs/rocm-acceptance.md](docs/rocm-acceptance.md)。
 > 本机训练产物（「祀」音色）在 `D:/Program Files/Coopanion/data/home/companion/data/trainers/shi`，训练记录 `D:/Program Files/Coopanion/data/shi-training.md`。
 
+## 后续规划 — SoftVoice macOS（Apple Silicon + Metal）
+
+> 状态：**仅调研与规划，未开工**；当前 0.16.5 在 macOS 上仍不提供 SoftVoice 选项（仅云端 / PyTorch 自备运行时 / 可选连已有 gsv.cpp 服务）。调研日期：2026-12-21。
+
+### 调研结论
+
+- 上游轻核 `coopanion-soft-voice` 最新 **v0.5.9**（2026-12-21）仍定位「Windows Coopanion 的独立 Vulkan 语音扩展」，Release 资产只有 `coopanion-local-voice-0.5.9-windows-x64.zip`；仓库无 macOS 分支、Metal PR/发布。GitHub 上唯一可见 fork（`StevenZero58/coopanion-soft-voice`）仍是旧的 0.5.6 副本，没有 Metal 改动；公开 GitHub/npm 未找到可直接安装的「轻核 Mac 版」。
+- 底层引擎 `ServeurpersoCom/qwentts.cpp` 明确支持 **CPU / CUDA / Metal / Vulkan**，24 kHz 单声道、10+ 语言、零样本克隆、流式 PCM；GGML 的 SNAKE / COL2IM_1D 等算子都有 Metal kernel。Mac 上跑同款 Qwen3-TTS 0.6B Base 在技术上是可行的。
+- 公开第三方 macOS arm64 Metal 预编译：`Ise-Kaey/Remi-AI-Services` 的 qwentts 包（`qwentts-2edb35f-b3-macos-arm64.tar.gz`，构建于 macOS 26、目标 macOS 14+、M1 及以上、**无 Intel 版**；固定 commit `2edb35f`，非 qwentts 官方 Release）。自带 `tts-server`：OpenAI 兼容 `/v1/audio/speech`（`response_format: pcm` 流式 s16le 24 kHz 单声道 / `wav` 一次返回）、`/v1/audio/voices`（base64 WAV + `ref_text` 注册克隆音色，重启丢失）、`/health`；另有 `qwen-tts` CLI。
+- 另有 MLX / Rust Metal 等 Mac 原生 Qwen3-TTS 路径（同模型、不同运行时与权重格式），不作为本插件默认路线，但可作为对照/备选。
+- 我们 0.16.5 已具备 **音色包校验 + 任意常见 WAV 自动转 24 kHz 单声道 PCM16**，Mac 路线可直接复用；现有 macOS 播放层（系统 `afplay`）也无需重写。
+
+### 当前代码层面的阻塞
+
+- `src/config.ts`：`localBackendOptions` 仅在 `win32` 暴露 `softvoice`。
+- `src/softvoice.ts`：`inspectSoftvoiceRuntime` 对非 `win32` 直接报错；运行时探测只认 `.dll`；`SoftvoiceJob`/`softvoice-install.ts` 只下载 Windows 完整/便携整包并在非 `win32` 拒绝安装。
+- `vendor/softvoice/worker.py` 与上游 `coopanion_soft_voice`：依赖 `libqwen.dll`、`qt_extract_voice_ref`、Windows `C.WinDLL` / `windll.kernel32`（内存与优先级）、Windows 内嵌 Python，不能直接换成 `.dylib` 就跑。
+
+### 方案 A（推荐先做）：macOS 走 `qwentts.cpp` `tts-server` sidecar
+
+- **范围**：Apple Silicon（M1+、macOS 14+）本地 SoftVoice；不支持 Intel Mac。
+- **运行时**：固定 qwentts.cpp commit + Metal 构建，优先用 GitHub Actions macOS arm64 从源码自建（或使用第三方预编译但固定 commit 并校验 SHA256）；模型为 Qwen3-TTS 0.6B Base Q8 GGUF talker + tokenizer（`qwen3-tts.spk_enc.sample_rate=24000`，与现有模型同源；需核对现有 ModelScope 完整包内 GGUF 是否可直接复用，Mac 运行时单独打包到托管目录，不能复用 Windows 整包）。
+- **接入方式**：`SoftvoiceServer` 增加 `darwin` 分支：启动 `tts-server` sidecar（随机本地端口、只监听 `127.0.0.1`、`/health` 就绪检查）；音色包经 `/v1/audio/voices` 注册（进程重启后自动重注册内存音色表）；`/v1/audio/speech` 用 `response_format: pcm` 读 s16le 24 kHz 单声道流；播放复用现有 macOS 系统播放器（`afplay`）。
+- **功能分期**：一期先打通引擎选项、目录/下载、内置/预设/自建音色、参考语言 zh/en/ja、基础流式与试听、现有 `sovits_speak` / HTTP `/tts` / QQ 联动；二期在 TS 侧或 Mac 专用 worker 补多情绪逐句切换、8 MiB 整句缓存、起播 gate 与开头静音裁剪、参考尾垫 / Flash Attention 等价开关（`tts-server` 有 `--no-fa`，需实测 Metal 下默认行为与稳定性）。
+- **UI/配置**：`localBackendOptions` 在 darwin 显示 SoftVoice（标注 Apple Silicon）；`inspectSoftvoiceRuntime` 支持 darwin 的 `native-runtime.json`（Metal 可执行文件 / dylib 字段）；「已安装模型」、删除/重装、路径提示按平台区分；README 与 `README.md` 的 macOS 章节同步。
+- **验收**：需要 Apple Silicon 真机（macOS 14+）：安装/选择运行时、内置/预设/自建音色与参考语言、多情绪、日语/英语、32 字分段、休眠/重启、RTF/首包统计、缓存命中；与云端/PyTorch 共用播放/保存/QQ/HTTP 接口回归。
+
+### 方案 B（功能与 Windows 完全对齐，工作量更大）：移植我们的 worker 到 macOS
+
+- 用 qwentts.cpp `-DQWEN_SHARED=ON` + Metal 构建 `libqwen.dylib`；`worker.py` 改为 `ctypes.CDLL` 加载 dylib，去掉 Windows `kernel32` / `BELOW_NORMAL_PRIORITY_CLASS` / `.dll` 假设，用 soundfile 读取 24 kHz 单声道参考并调用 `qt_extract_voice_ref` / `qt_synthesize`；打包 macOS Python 环境（soundfile/numpy）或要求用户自备。
+- 可保留多情绪预加载、清单指纹防抖重载、8 MiB 缓存、gate/静音裁剪、参考尾垫/FA、低于普通优先级等全部现有设计；需真机验证 ABI 一致性、内存/显存占用与性能基线。
+
+### 临时验证路径（不改代码）
+
+- Mac 上自行编译/运行 qwentts.cpp 的 `tts-server`（Metal），在插件引擎选择「云端 → 自定义 OpenAI 兼容接口」，地址填 `http://127.0.0.1:<端口>/v1`（模型填服务 alias，音色填已注册的 voice 名），可先试同模型效果；没有 SoftVoice 面板、预设、多情绪与缓存/gate，仅作方案验证。
+
+### 待确认 / 前置
+
+- [ ] 找到用户提到的「Mac 上 Metal 轻核」具体实现/仓库，确认是 qwentts.cpp sidecar、MLX 还是其他，直接参考其运行时/性能数据，避免重复造轮子。
+- [ ] Apple Silicon 真机测试环境（M 系列 + macOS 14+）与性能基线（首包、RTF、内存/显存）。
+- [ ] Mac 运行时分发方式与许可确认（qwentts.cpp MIT、模型 Apache-2.0；第三方预编译需校验，长期用 CI 自建）。
+- [ ] 真机数据出来后再决定选 A（sidecar）或 B（dylib + worker 移植），排期与升版（不阻塞当前 0.16.x）。
+
 ## P1 — SoftVoice 第四种本机引擎（0.16.0，已装待验收）
 
 - [x] 新增 `src/softvoice.ts` 核心模块：完整运行时检查（拒绝 speechOnly）、音色包校验/存储（上游 `voice_pack` 格式与 key 算法）、≤60 字分句、裸 PCM 解码、`SoftvoiceServer` 生命周期/单并发队列/429 重试/取消。
