@@ -609,8 +609,15 @@ const voicePanel: WebUiPanel = {
     sfSwitchNote.hidden = true;
 
     const sfVoiceNote = ui.h('div', 'gsv-detail');
+    const sfCredit = ui.h('div', 'gsv-detail');
+    const sfCreditLink = document.createElement('a');
+    sfCreditLink.href = 'https://github.com/Kpect10086/softvoice-stream';
+    sfCreditLink.target = '_blank';
+    sfCreditLink.rel = 'noreferrer noopener';
+    sfCreditLink.textContent = 'https://github.com/Kpect10086/softvoice-stream';
+    sfCredit.append(document.createTextNode(t.sfCreditPrefix), sfCreditLink);
 
-    sfSec.append(sfNote, sfDirBox, sfDownloadBox, sfRows, sfEngineInfo, sfSwitchNote, sfVoiceNote);
+    sfSec.append(sfNote, sfDirBox, sfDownloadBox, sfRows, sfEngineInfo, sfSwitchNote, sfVoiceNote, sfCredit);
     sfSec.hidden = true;
 
     async function pickSfDir(): Promise<void> {

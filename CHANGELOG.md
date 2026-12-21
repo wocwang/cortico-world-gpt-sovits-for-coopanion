@@ -10,6 +10,7 @@
   - 基准脚本 `pnpm bench:softvoice` 支持 `--lang zh|en|ja` 与 `--rounds`（第二轮倒序抵消顺序偏差），输出 firstMs/onsetMs 中位数与缓存命中。
   - 引擎下拉选项与「语音引擎」下说明文案补充 SoftVoice 优点（低延迟、中/英/日、自定义音色）与模型/运行条件说明；文案精简为一眼区分 PyTorch / gsv.cpp / SoftVoice / 云端。
   - SoftVoice 随包新增 4 个内置预设音色：复用随包中文参考音频 `xll`、`dfy`（48→24 kHz 重采样）、`female`、`male`（零样本克隆，不训练；与 GPT-SoVITS 同参考但模型不同，听感需自行试听）；首次使用时复制到 `dataDir/softvoice/voices/`，不可删除，无需联网/魔搭。
+  - 选中 SoftVoice 后，语音页 SoftVoice 区块底部增加一行鸣谢并链接上游项目 `https://github.com/Kpect10086/softvoice-stream`。
   - 评估后暂不启用：低功耗休眠只卸载模型（现有停进程休眠释放更彻底，保留为兜底）；自适应播放缓冲（默认仍走 gate fast / 零预缓冲，`stable` 可按需抗欠载）。
 - 单测 588 例通过；`pnpm typecheck`、`pnpm build`、`check:audio`、`describe:extension`、`check:extension` 通过。
 - **SoftVoice P2 低延迟三件（fast 预设）**：
