@@ -169,19 +169,23 @@ const PANEL = {
     recommendLocalPrebuffer: '本地（建议开预缓冲）',
     recommendGsv: 'gsv.cpp',
     recommendCloud: '云端',
+    recommendSoftvoice: 'SoftVoice（轻核语音）',
     recommendPrior: (prior: string, samples: number, needed: number): string => {
       const head = `正在收集实测 ${samples}/${needed}…`;
+      if (prior === 'softvoice') return `${head}已装好 SoftVoice，先推荐 SoftVoice（需实测确认）。`;
       if (prior === 'gpu') return `${head}检测到独立显卡，先推荐本地。`;
       if (prior === 'gsv') return `${head}CPU 档且已装 gsv.cpp，先推荐 gsv.cpp。`;
       return `${head}CPU 档且未装 gsv.cpp，先推荐本地；也可以考虑云端。`;
     },
     recommendPriorIdle: (prior: string): string => {
+      if (prior === 'softvoice') return '已装好 SoftVoice，先推荐 SoftVoice（需实测确认）。';
       if (prior === 'gpu') return '检测到独立显卡，先推荐本地。';
       if (prior === 'gsv') return 'CPU 档且已装 gsv.cpp，先推荐 gsv.cpp。';
       return 'CPU 档且未装 gsv.cpp，先推荐本地；也可以考虑云端。';
     },
     recommendMeasured: (choice: string, rtf: number): string => {
       const value = rtf.toFixed(2);
+      if (choice === 'softvoice') return `实测 RTF ${value}：SoftVoice 合成快于播放，维持推荐。`;
       if (choice === 'local') return `实测 RTF ${value}：本机合成快于播放，推荐本地。`;
       if (choice === 'local-prebuffer') return `实测 RTF ${value}：本地可用但略慢，建议开播放预缓冲。`;
       if (choice === 'gsv') return `实测 RTF ${value}：本机偏慢，建议 gsv.cpp。`;
@@ -193,6 +197,7 @@ const PANEL = {
     statsRtf: (rtf: number): string => `RTF ${rtf.toFixed(2)}`,
     statsDetail: (firstMs: number, samples: number): string => `首包 ${Math.round(firstMs)} ms · 近 ${samples} 句`,
     statsCollecting: (samples: number, needed: number): string => `正在收集实测 ${samples}/${needed}…`,
+    statsSoftvoiceNote: ' · 缓存命中与冷启动不计入 RTF',
     streamOffTitle: '关闭流式输出',
     streamOffHint: '开启后要等整句合成完才开播，首音会推迟；默认关闭（首块就播）。只对 PyTorch 本地后端生效。',
     gsvTitle: 'gsv.cpp 加速（实验）',
@@ -466,7 +471,7 @@ const PANEL = {
     trainLogToggle: '显示/隐藏日志',
     trainArtifactsTip: '训好的权重在运行时的 GPT_weights* / SoVITS_weights* 目录，到「音色」面板当自备权重成对选用。',
     sfTitle: 'SoftVoice 轻核语音（实验）',
-    sfHint: 'Windows 10/11 x64 + Vulkan 的本机推理引擎：Qwen3-TTS Q8，支持内置音色与自建音色包（零样本克隆，不训练）。需要完整运行时，固定音色精简便携包不可用于自建音色。',
+    sfHint: 'Windows 10/11 x64 + Vulkan 的本机推理引擎：Qwen3-TTS Q8，支持中/英/日合成，内置音色与自建中文音色包（零样本克隆，不训练）。需要完整运行时，固定音色精简便携包不可用于自建音色；中文参考跨语言合成质量需自行试听。',
     sfRuntimeDir: '完整运行时目录',
     sfRuntimeDirPh: '例如 D:\\CoopanionVoice\\runtime（纯英文路径；留空则使用插件下载的托管运行时）',
     sfDownload: '下载并安装完整运行时（约 2.4 GB）',
@@ -508,7 +513,8 @@ const PANEL = {
     sfSwitching: '正在切换音色，请稍后…',
     sfSwitchFailed: (reason: string): string => `切换失败，已回退到旧音色：${reason}`,
     sfSwitchRolledBack: (reason: string): string => `切换失败且旧音色也未能恢复：${reason}`,
-    sfVoiceHint: '只使用本人或已获授权的参考音频；建议安静环境、单人、完整句、无背景音乐。当前版本仅支持中文音色包。',
+    sfVoiceHint: '只使用本人或已获授权的参考音频；建议安静环境、单人、完整句、无背景音乐。当前版本仅支持中文音色包（可跨语言合成英/日语）。',
+    sfLangUnsupported: (lang: string): string => `当前语音语言为 ${lang}，SoftVoice 仅支持中文、英语、日语（zh/en/ja）；请到配置页改语音语言为 zh/en/ja，或切回 PyTorch。`,
     sfPhaseStarting: '正在启动…',
     sfPhaseExtracting: '正在加载模型/提取参考特征/预热…',
     sfPhaseReady: '已就绪',
@@ -699,19 +705,23 @@ const PANEL = {
     recommendLocalPrebuffer: 'Local (pre-buffer suggested)',
     recommendGsv: 'gsv.cpp',
     recommendCloud: 'Cloud',
+    recommendSoftvoice: 'SoftVoice (Qwen3-TTS)',
     recommendPrior: (prior: string, samples: number, needed: number): string => {
       const head = `Collecting measurements ${samples}/${needed}… `;
+      if (prior === 'softvoice') return `${head}SoftVoice is installed; SoftVoice is the starting recommendation (confirm with measurements).`;
       if (prior === 'gpu') return `${head}Discrete GPU detected; local is the starting recommendation.`;
       if (prior === 'gsv') return `${head}CPU tier with gsv.cpp installed; gsv.cpp is the starting recommendation.`;
       return `${head}CPU tier without gsv.cpp; local is the starting recommendation, and cloud is another option.`;
     },
     recommendPriorIdle: (prior: string): string => {
+      if (prior === 'softvoice') return 'SoftVoice is installed; SoftVoice is the starting recommendation (confirm with measurements).';
       if (prior === 'gpu') return 'Discrete GPU detected; local is the starting recommendation.';
       if (prior === 'gsv') return 'CPU tier with gsv.cpp installed; gsv.cpp is the starting recommendation.';
       return 'CPU tier without gsv.cpp; local is the starting recommendation, and cloud is another option.';
     },
     recommendMeasured: (choice: string, rtf: number): string => {
       const value = rtf.toFixed(2);
+      if (choice === 'softvoice') return `Measured RTF ${value}: SoftVoice synthesis is faster than playback, so SoftVoice stays recommended.`;
       if (choice === 'local') return `Measured RTF ${value}: local synthesis is faster than playback, so local is recommended.`;
       if (choice === 'local-prebuffer') return `Measured RTF ${value}: local works but is a little slow; turning on playback pre-buffer is recommended.`;
       if (choice === 'gsv') return `Measured RTF ${value}: local synthesis is slow; gsv.cpp is recommended.`;
@@ -723,6 +733,7 @@ const PANEL = {
     statsRtf: (rtf: number): string => `RTF ${rtf.toFixed(2)}`,
     statsDetail: (firstMs: number, samples: number): string => `first audio ${Math.round(firstMs)} ms · last ${samples} lines`,
     statsCollecting: (samples: number, needed: number): string => `Collecting measurements ${samples}/${needed}…`,
+    statsSoftvoiceNote: ' · cache hits and cold starts are excluded from RTF',
     streamOffTitle: 'Disable streaming output',
     streamOffHint: 'When on, playback waits until the whole line is synthesized, so the first audio comes later; off by default (first chunk plays immediately). PyTorch local backend only.',
     gsvTitle: 'gsv.cpp accelerator (experimental)',
@@ -996,7 +1007,7 @@ const PANEL = {
     trainLogToggle: 'Show/hide log',
     trainArtifactsTip: 'Trained weights land in the runtime\'s GPT_weights* / SoVITS_weights* folders; pick them as own weights (as a pair) in the Voices panel.',
     sfTitle: 'SoftVoice (experimental)',
-    sfHint: 'On-device Vulkan speech engine for Windows 10/11 x64: Qwen3-TTS Q8 with the built-in voice and custom voice packs (zero-shot cloning, no training). A full runtime is required; the fixed-voice speech-only bundle cannot extract custom voices.',
+    sfHint: 'On-device Vulkan speech engine for Windows 10/11 x64: Qwen3-TTS Q8 speaks Chinese, English and Japanese with the built-in voice or custom Chinese voice packs (zero-shot cloning, no training). A full runtime is required; the fixed-voice speech-only bundle cannot extract custom voices. Cross-lingual quality from a Chinese reference should be checked by ear.',
     sfRuntimeDir: 'Full runtime folder',
     sfRuntimeDirPh: 'e.g. D:\\CoopanionVoice\\runtime (ASCII/English path only; empty uses the managed runtime downloaded by this plugin)',
     sfDownload: 'Download and install full runtime (~2.4 GB)',
@@ -1038,7 +1049,8 @@ const PANEL = {
     sfSwitching: 'Switching voice, please wait…',
     sfSwitchFailed: (reason: string): string => `Switch failed; reverted to the previous voice: ${reason}`,
     sfSwitchRolledBack: (reason: string): string => `Switch failed and the previous voice could not be restored: ${reason}`,
-    sfVoiceHint: 'Use only your own voice or reference audio you are authorized to use; choose a quiet, single-speaker, complete sentence without background music. This version only accepts Chinese voice packs.',
+    sfVoiceHint: 'Use only your own voice or reference audio you are authorized to use; choose a quiet, single-speaker, complete sentence without background music. This version only accepts Chinese voice packs (English/Japanese output from a Chinese reference is supported).',
+    sfLangUnsupported: (lang: string): string => `The current speech language is ${lang}; SoftVoice supports Chinese, English and Japanese (zh/en/ja) only. Change the speech language to zh/en/ja in the config or switch back to PyTorch.`,
     sfPhaseStarting: 'Starting…',
     sfPhaseExtracting: 'Loading model / extracting reference features / warming up…',
     sfPhaseReady: 'Ready',

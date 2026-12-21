@@ -26,7 +26,7 @@ import { cloudProvider, hiddenCloudProviderId, isVolcengineV3Cluster, providerId
 import { findFolders, inspectFolder, isLocalService, probeService } from './gptsovits-folder.ts';
 import { GsvCppServer, gsvSynthesize, inspectGsvDir, type GsvReport, type GsvServerState } from './gsv-cpp.ts';
 import { GsvJob } from './gsv-install.ts';
-import { SoftvoiceServer, createSoftvoicePack, importSoftvoiceZip, inspectSoftvoiceRuntime, listSoftvoicePacks, readSoftvoicePack, removeSoftvoicePack, softvoiceLangFor, softvoiceSpecFingerprint, type SoftvoicePackMeta, type SoftvoiceRuntimeReport, type SoftvoiceSnapshot, type SoftvoiceStartSpec } from './softvoice.ts';
+import { SoftvoiceServer, createSoftvoicePack, importSoftvoiceZip, inspectSoftvoiceRuntime, listSoftvoicePacks, readSoftvoicePack, removeSoftvoicePack, softvoiceLangFor, softvoiceSpecFingerprint, splitSoftvoiceText, type SoftvoicePackMeta, type SoftvoiceRuntimeReport, type SoftvoiceSnapshot, type SoftvoiceStartSpec } from './softvoice.ts';
 import { SoftvoiceJob } from './softvoice-install.ts';
 import { defaultCloudVoices, effectiveCloudVoiceId, effectiveCloudVoices, fetchCloudVoices, isOpenAiBase, OPENAI_VOICES, type CloudVoice } from './cloud-voices.ts';
 import { CloudKeyStore } from './secret-store.ts';
@@ -385,6 +385,8 @@ export class GptSovitsWorld implements World {
   private statsColdStart = true;
   /** 本次会话的引擎推荐：先验 → 实测最多改一次，之后锁定。 */
   private readonly recommendation = new RecommendationState();
+  /** 推荐上下文（引擎/本地后端/SoftVoice 可用性/音色）；变化时重置推荐，避免跨引擎或跨音色锁死。 */
+  private recommendContext = '';
 
   constructor(private readonly opts: GptSovitsWorldOptions) {
     this.runtime = new RuntimeJob(opts.runtimesRoot, () => this.tier(), async () => {
@@ -511,6 +513,24 @@ export class GptSovitsWorld implements World {
     } catch (err) {
       return `音色包不可用：${err instanceof Error ? err.message : String(err)}`;
     }
+  }
+
+  /**
+   * 推荐用 SoftVoice 可用性：Windows + 完整运行时检查通过 + 当前音色可用。
+   * 不启动 worker、不猜硬件性能；只表示「用户装好且能跑」，推荐文案也提示需实测。
+   */
+  private softvoiceAvailable(): boolean {
+    if (process.platform !== 'win32') return false;
+    const root = this.softvoiceRuntimeDir();
+    if (!root) return false;
+    if (this.softvoiceReport()?.ok !== true) return false;
+    return this.softvoicePackIssue() === null;
+  }
+
+  /** 按 §6.2 规则逐段早校验语言：speak/API 在入队或拉起 worker 前就拒绝不支持的 yue/ko。 */
+  private validateSoftvoiceLanguages(text: string, lineLang: SpeechLang): void {
+    const setting = synthLangFor(text, lineLang);
+    for (const piece of splitSoftvoiceText(text)) softvoiceLangFor(piece, setting);
   }
 
   /**
@@ -1220,6 +1240,9 @@ export class GptSovitsWorld implements World {
     const [speak, hush] = SOVITS_TOOL_DECLS;
     // 工具描述每次请求都会带上：把当前语音语言规则附在这里，前缀过期或被旧记忆带偏时也能纠正。
     const lang = languageWords('en', this.cfg.textLang, this.autoTranslate());
+    const softvoiceLimit = this.softvoiceActive()
+      ? ' SoftVoice only speaks Chinese, English or Japanese (zh/en/ja): Cantonese (yue) and Korean (ko) are rejected — switch back to PyTorch for those. Under auto, each clause chooses kana→Japanese, Han→Chinese, Latin→English.'
+      : '';
     // 补一句附件用法：模型才知道把回执里的 [blob …] 句柄填给别的发送工具。
     // 开了「交给其他插件」时整句都回附件；没开时 silent: true 也回，够旧 QQ 插件取语音条。
     const share = this.cfg.shareAudio
@@ -1248,7 +1271,7 @@ export class GptSovitsWorld implements World {
     return [
       {
         ...speak!,
-        description: `${speak!.description} Speech language: ${lang.name} — ${lang.rule}${share}${channel}${emotionPart}`,
+        description: `${speak!.description} Speech language: ${lang.name} — ${lang.rule}${softvoiceLimit}${share}${channel}${emotionPart}`,
         parameters: { ...speak!.parameters, properties },
         handler: async (args) => {
           const rawLang = args.lang;
@@ -1342,7 +1365,7 @@ export class GptSovitsWorld implements World {
       const issue = this.softvoiceIssue();
       if (issue) return { text: `Voice unavailable: ${issue}.`, failed: true };
       try {
-        softvoiceLangFor(text, synthLangFor(text, lineLang));
+        this.validateSoftvoiceLanguages(text, lineLang);
       } catch (err) {
         return { text: `Voice unavailable: ${err instanceof Error ? err.message : String(err)}`, failed: true };
       }
@@ -1611,13 +1634,24 @@ export class GptSovitsWorld implements World {
   private recommendationState(): PanelState['recommend'] {
     const stats = this.rtfWindows[this.localBackend()].summary();
     const gsvAvailable = this.gsvAvailable();
+    const softvoiceAvailable = this.softvoiceAvailable();
+    const context = `${this.engine()}|${this.localBackend()}|${softvoiceAvailable}|${this.softvoiceVoiceKey()}`;
+    if (context !== this.recommendContext) {
+      this.recommendContext = context;
+      this.recommendation.reset();
+    }
     const prior = priorRecommendation({
       discreteGpu: this.cuda === true || this.amd.kind === 'supported',
       gsvAvailable,
+      softvoiceAvailable,
     });
     this.recommendation.seed(prior);
     if (stats?.ready) {
-      const alt: RecommendChoice = this.localBackend() === 'gsv-cpp' || !gsvAvailable ? 'cloud' : 'gsv';
+      const backend = this.localBackend();
+      // SoftVoice 自身已有 gate，不需要「本地预缓冲」档；偏慢时直接降级到 gsv / 云端。
+      const alt: RecommendChoice = backend === 'softvoice'
+        ? (gsvAvailable ? 'gsv' : 'cloud')
+        : softvoiceAvailable ? 'softvoice' : (backend === 'gsv-cpp' || !gsvAvailable ? 'cloud' : 'gsv');
       this.recommendation.observe(stats.rtf, alt);
     }
     return {
@@ -2153,6 +2187,7 @@ export class GptSovitsWorld implements World {
   private async synthesizeForApi(job: TtsJob, signal: AbortSignal): Promise<SynthResult> {
     const lineLang = job.lang ?? this.cfg.textLang;
     if (this.engine() === 'none') throw new Error(`voice unavailable: ${this.stateFor(stateWords('en'))}`);
+    if (this.softvoiceActive()) this.validateSoftvoiceLanguages(job.text, lineLang);
     // 云端：音色由 cloudVoiceId 决定，调用方点名的本地音色/参考音频不参与。
     if (this.engine() === 'cloud') {
       if (!this.cloudReady()) throw new Error(`cloud not ready: ${this.cloudIssue()}`);
@@ -2223,9 +2258,9 @@ export class GptSovitsWorld implements World {
     if (this.softvoiceSwitching) throw new Error('正在切换 SoftVoice 音色，请稍后');
     const issue = this.softvoiceIssue();
     if (issue) throw new Error(issue);
-    // P1 仅中文：语言校验放在翻译/拉起服务之前，明确不支持的语言不重试。
+    // 语言校验放在翻译/拉起服务之前，明确不支持的语言不重试（错误已由 synthesizeForApi 早校验过）。
     try {
-      softvoiceLangFor(job.text, synthLangFor(job.text, lineLang));
+      this.validateSoftvoiceLanguages(job.text, lineLang);
     } catch (err) {
       throw new Error(err instanceof Error ? err.message : String(err));
     }
@@ -2489,6 +2524,7 @@ export class GptSovitsWorld implements World {
       cache: this.cfg.softvoiceCache === true,
       gateMode: normalizeSoftvoiceGate(this.cfg.softvoiceGateMode),
       headTrimMs: normalizeSoftvoiceHeadTrim(this.cfg.softvoiceHeadTrimMs),
+      verifyCacheDir: join(this.opts.dataDir, 'softvoice', 'verify-cache'),
     };
   }
 
@@ -3778,6 +3814,9 @@ export class GptSovitsWorld implements World {
         builtin: { key: 'builtin', name: 'soft-child-design-2' },
         lastSwitchError: this.softvoiceLastSwitchError,
         platformSupported: process.platform === 'win32',
+        languageUnsupported: this.softvoiceActive() && (this.cfg.textLang === 'yue' || this.cfg.textLang === 'ko')
+          ? this.cfg.textLang
+          : null,
       },
       mismatch: this.modelMismatch() ?? undefined,
       cloud: {
@@ -3972,7 +4011,7 @@ export interface PanelState {
   recommend: {
     choice: RecommendChoice;
     source: 'prior' | 'measured';
-    prior: 'gpu' | 'gsv' | 'cpu';
+    prior: 'gpu' | 'gsv' | 'cpu' | 'softvoice';
     /** CPU 且没有 gsv 时，界面额外提示云端可选。 */
     cloudHint: boolean;
     samples: number;
@@ -4011,6 +4050,8 @@ export interface PanelState {
     builtin: { key: 'builtin'; name: string };
     lastSwitchError: string | null;
     platformSupported: boolean;
+    /** 配置的语音语言是 SoftVoice 不支持的显式语言（yue/ko）时给出；面板引擎区警告。 */
+    languageUnsupported: 'yue' | 'ko' | null;
   };
   /** 当前推理模型与所选音色权重需要的版本不一致；启动兜底与面板提示共用。 */
   mismatch?: { want: ModelVersion; current: ModelVersion };

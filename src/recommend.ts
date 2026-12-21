@@ -6,8 +6,8 @@
  * 改一次到实测结果，之后锁定。
  */
 
-/** 推荐档：本地、本地但建议开预缓冲、gsv.cpp、云端。 */
-export type RecommendChoice = 'local' | 'local-prebuffer' | 'gsv' | 'cloud';
+/** 推荐档：本地、本地但建议开预缓冲、gsv.cpp、云端、SoftVoice。 */
+export type RecommendChoice = 'local' | 'local-prebuffer' | 'gsv' | 'cloud' | 'softvoice';
 
 /** 实测推荐阈值（进入 / 退出分开，构成迟滞）。 */
 export const RTF_ENTER_HIGH = 0.95;
@@ -15,21 +15,24 @@ export const RTF_EXIT_HIGH = 0.85;
 export const RTF_ENTER_LOW = 0.6;
 export const RTF_EXIT_LOW = 0.7;
 
-/** 硬件先验：有独立显卡推本地；CPU 且 gsv 可用推 gsv；否则本地但提示云端。 */
+/** 硬件先验：装好 SoftVoice 推 SoftVoice；有独立显卡推本地；CPU 且 gsv 可用推 gsv；否则本地但提示云端。 */
 export interface HardwarePrior {
   discreteGpu: boolean;
   gsvAvailable: boolean;
+  /** Windows + 完整运行时检查通过 + 至少一个可用音色；缺省 false 保持旧调用兼容。 */
+  softvoiceAvailable?: boolean;
 }
 
 export interface PriorRecommendation {
   choice: RecommendChoice;
-  /** 显示用的先验类别：gpu / gsv / cpu。 */
-  prior: 'gpu' | 'gsv' | 'cpu';
+  /** 显示用的先验类别：softvoice / gpu / gsv / cpu。 */
+  prior: 'softvoice' | 'gpu' | 'gsv' | 'cpu';
   /** CPU 且没有 gsv：本地仍是先验，但要提示云端可选。 */
   cloudHint: boolean;
 }
 
 export function priorRecommendation(hw: HardwarePrior): PriorRecommendation {
+  if (hw.softvoiceAvailable === true) return { choice: 'softvoice', prior: 'softvoice', cloudHint: false };
   if (hw.discreteGpu) return { choice: 'local', prior: 'gpu', cloudHint: false };
   if (hw.gsvAvailable) return { choice: 'gsv', prior: 'gsv', cloudHint: false };
   return { choice: 'local', prior: 'cpu', cloudHint: true };
@@ -40,6 +43,10 @@ export function priorRecommendation(hw: HardwarePrior): PriorRecommendation {
  * 阈值分开，避免在边界上抖动。
  */
 export function nextRecommendation(current: RecommendChoice, rtf: number, alt: RecommendChoice): RecommendChoice {
+  if (current === 'softvoice') {
+    // SoftVoice 自带 gate，不需要「本地预缓冲」档；实测明显偏慢时直接降级到 gsv / 云端。
+    return rtf > RTF_ENTER_HIGH ? alt : 'softvoice';
+  }
   const high = current === 'gsv' || current === 'cloud';
   if (high) {
     if (rtf > RTF_EXIT_HIGH) return current;
@@ -62,6 +69,12 @@ export class RecommendationState {
 
   get isMeasured(): boolean {
     return this.measured;
+  }
+
+  /** 引擎/后端/SoftVoice 可用性/音色等上下文变化时重建推荐状态。 */
+  reset(): void {
+    this.current = null;
+    this.measured = false;
   }
 
   /** 用先验初始化；已有状态时不覆盖。 */

@@ -408,7 +408,7 @@ const TEXT = {
     speed: { title: '语速', description: '1 为原速。' },
     textLang: {
       title: '语音语言',
-      description: '与界面语言无关。中文 / 粤语：直接照读聊天框里的这句文字（粤语需要模型在台词里写粤语口语）；English / 日本語：先把聊天文字翻译成该语言再念（气泡文字不变）；跟随原文：不翻译，按每行的字符判断语言（粤语特征字→粤语、纯汉字→中文、纯假名→日语、韩文→韩语、纯英文→英文）；假名与汉字混排、或谚文与汉字/假名混排的句子原样交给运行时按语言段切分、一次合成。',
+      description: '与界面语言无关。中文 / 粤语：直接照读聊天框里的这句文字（粤语需要模型在台词里写粤语口语）；English / 日本語：先把聊天文字翻译成该语言再念（气泡文字不变）；跟随原文：不翻译，按每行的字符判断语言（粤语特征字→粤语、纯汉字→中文、纯假名→日语、韩文→韩语、纯英文→英文）；假名与汉字混排、或谚文与汉字/假名混排的句子原样交给运行时按语言段切分、一次合成。SoftVoice 仅支持中文 / 英语 / 日语（zh/en/ja）：显式选粤语或韩语会被拒绝；跟随原文时 SoftVoice 按分段压平（假名→日语、汉字→中文、拉丁→英语、韩文拒绝）。',
       auto: '跟随原文（不翻译）', zh: '中文（直接照读）', yue: '粤语（直接照读）', en: 'English（先翻译）', ja: '日本語（先翻译）',
     },
     translateEndpoint: { title: '翻译模型地址', description: 'OpenAI 兼容接口的基址（如 https://api.deepseek.com/v1）。语音语言选「先翻译」时，聊天文字会先译成目标语言再念；留空则按原文念。' },
@@ -490,7 +490,7 @@ const TEXT = {
     speed: { title: 'Speech rate', description: '1 is the original rate.' },
     textLang: {
       title: 'Speech language',
-      description: 'Independent of the UI language. Chinese / Cantonese: reads the chat line as-is (the model must write colloquial Cantonese for the Cantonese option); English / Japanese: translates the chat line into that language first (the bubble text stays unchanged); Follow the text: no translation, the language is picked from each line (Cantonese markers → Cantonese, Han-only → Chinese, kana-only → Japanese, Hangul → Korean, Latin-only → English); lines mixing kana with Han, or Hangul with Han/kana, are passed to the runtime as-is for per-segment detection and synthesized in one go.',
+      description: 'Independent of the UI language. Chinese / Cantonese: reads the chat line as-is (the model must write colloquial Cantonese for the Cantonese option); English / Japanese: translates the chat line into that language first (the bubble text stays unchanged); Follow the text: no translation, the language is picked from each line (Cantonese markers → Cantonese, Han-only → Chinese, kana-only → Japanese, Hangul → Korean, Latin-only → English); lines mixing kana with Han, or Hangul with Han/kana, are passed to the runtime as-is for per-segment detection and synthesized in one go. SoftVoice supports Chinese / English / Japanese (zh/en/ja) only: explicit Cantonese or Korean is rejected; under Follow the text SoftVoice flattens each clause (kana → Japanese, Han → Chinese, Latin → English, Hangul rejected).',
       auto: 'Follow the text (no translation)', zh: 'Chinese (read as-is)', yue: 'Cantonese (read as-is)', en: 'English (translate first)', ja: '日本語 (translate first)',
     },
     translateEndpoint: { title: 'Translation API URL', description: 'Base URL of an OpenAI-compatible API (e.g. https://api.deepseek.com/v1). Used to translate the chat line before speaking when the speech language asks for translation; empty reads the text as-is.' },

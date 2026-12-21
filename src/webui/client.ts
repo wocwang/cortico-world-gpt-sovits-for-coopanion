@@ -124,13 +124,16 @@ const voicePanel: WebUiPanel = {
     const engineDisabled = ui.h('div', 'gsv-detail', t.engineDisabled);
     const engineCloudNote = ui.h('div', 'gsv-detail');
     const engineMismatch = ui.h('div', 'gsv-detail');
-    engineSec.append(engineSel, engineRecommend, engineUnset, engineDisabled, engineCloudNote, engineMismatch);
+    const engineLangWarn = ui.h('div', 'gsv-detail');
+    engineLangWarn.hidden = true;
+    engineSec.append(engineSel, engineRecommend, engineUnset, engineDisabled, engineCloudNote, engineMismatch, engineLangWarn);
 
     /** 引擎推荐文案：先验阶段带上「正在收集实测 n/N…」，实测结果只改一次。 */
     const recommendText = (r: PanelState['recommend']): string => {
       const choice = r.choice === 'local' ? t.recommendLocal
         : r.choice === 'local-prebuffer' ? t.recommendLocalPrebuffer
-          : r.choice === 'gsv' ? t.recommendGsv : t.recommendCloud;
+          : r.choice === 'gsv' ? t.recommendGsv
+            : r.choice === 'softvoice' ? t.recommendSoftvoice : t.recommendCloud;
       const reason = r.source === 'measured' && r.rtf !== null
         ? t.recommendMeasured(r.choice, r.rtf)
         : r.collecting ? t.recommendPrior(r.prior, r.samples, r.needed) : t.recommendPriorIdle(r.prior);
@@ -749,6 +752,7 @@ const voicePanel: WebUiPanel = {
       // 试听对三个本地后端都可用；云端与未选择时不显示。
       test.hidden = s.engine !== 'local';
       renderStats(statsRow, s.stats);
+      if (softvoice) statsRow.detail.textContent = `${statsRow.detail.textContent}${t.statsSoftvoiceNote}`;
       streamCheck.setChecked(s.streamingOff);
       if (softvoice) renderSf(s);
       if (gsv) {
@@ -812,6 +816,11 @@ const voicePanel: WebUiPanel = {
       const bad = s.engine === 'cloud' || s.engine === 'none' || gsv || softvoice ? null : s.mismatch;
       engineMismatch.hidden = !bad;
       if (bad) engineMismatch.textContent = t.modelMismatch(modelLabel(bad.want), modelLabel(bad.current));
+      engineLangWarn.hidden = !(softvoice && s.softvoice.languageUnsupported);
+      engineLangWarn.classList.toggle('gsv-bad', !!(softvoice && s.softvoice.languageUnsupported));
+      if (softvoice && s.softvoice.languageUnsupported) {
+        engineLangWarn.textContent = t.sfLangUnsupported(s.softvoice.languageUnsupported === 'yue' ? '粤语 / yue' : '韩语 / ko');
+      }
       // 推理档
       setPill(tierRow.pill, s.tier === 'cuda' ? t.tierCuda : s.tier === 'rocm' ? t.tierRocm : t.tierCpu, 'on');
       // 自动档说明实际选了哪一档；显式选了显卡档但机器不支持时提前警告，别等下了几个 GB 运行时才失败。

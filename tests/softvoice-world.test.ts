@@ -173,6 +173,43 @@ describe('SoftVoice world 状态与生命周期', () => {
     expect(w.envPromptVars()['sovits.state']).toBe(stateWords('zh').stopped);
   });
 
+  it('P3 推荐与语言告警：SoftVoice 可用时先验为 SoftVoice，yue 配置给面板告警', () => {
+    const { w, cfg } = readyWorld();
+    const ready = w.panelState();
+    expect(ready.recommend.choice).toBe('softvoice');
+    expect(ready.recommend.prior).toBe('softvoice');
+    expect(ready.stats.backend).toBe('softvoice');
+    expect(ready.softvoice.languageUnsupported).toBeNull();
+
+    cfg.textLang = 'yue';
+    expect(w.panelState().softvoice.languageUnsupported).toBe('yue');
+    cfg.textLang = 'zh';
+    cfg.softvoiceDir = '';
+    const noRuntime = w.panelState();
+    expect(noRuntime.recommend.prior).not.toBe('softvoice');
+    expect(noRuntime.recommend.source).toBe('prior');
+    expect(noRuntime.softvoice.languageUnsupported).toBeNull();
+  });
+
+  it('P3 SoftVoice 第三槽统计与推荐：3 句后给出实测，上下文变化后重置推荐', () => {
+    const { w, cfg } = readyWorld();
+    const priv = w as unknown as { rtfWindows: { softvoice: { add: (s: { chars: number; audioMs: number; synthMs: number; firstMs: number }) => void } } };
+    for (let i = 0; i < 3; i++) priv.rtfWindows.softvoice.add({ chars: 10, audioMs: 1000, synthMs: 300, firstMs: 80 });
+    const st = w.panelState();
+    expect(st.stats).toMatchObject({ backend: 'softvoice', samples: 3 });
+    expect(st.stats.rtf).toBeCloseTo(0.3, 5);
+    expect(st.recommend.source).toBe('measured');
+    expect(st.recommend.choice).toBe('softvoice');
+    expect(st.recommend.rtf).toBeCloseTo(0.3, 5);
+
+    // 切换本地后端：推荐状态重置为先验，不沿用之前锁定的 SoftVoice 实测。
+    cfg.localBackend = 'torch';
+    const after = w.panelState();
+    expect(after.recommend.source).toBe('prior');
+    expect(after.stats.backend).toBe('torch');
+    expect(after.stats.samples).toBe(0);
+  });
+
   it('启动/停止走 SoftvoiceServer，spec 带上目录、音色与 P2 fast 参数', async () => {
     const root = runtimeDir();
     const { w, fake } = world((cfg) => { cfg.softvoiceDir = root; });
@@ -312,16 +349,54 @@ describe('SoftVoice 播放与 HTTP /tts 链路', () => {
     expect(warns.some((m) => m.includes('seed'))).toBe(true);
   });
 
-  it('P1 非中文语言提前拒绝：speak 与 HTTP 都不调用 worker', async () => {
+  it('P3 显式 en/ja 可用；yue/ko 提前拒绝且不调用 worker', async () => {
     const { w, fake } = readyWorld();
+    const writes: Buffer[] = [];
+    (w as unknown as { player: unknown }).player = {
+      write: async (_rate: number, pcm: Buffer) => { writes.push(pcm); },
+      flush: () => {}, cut: () => {}, close: () => {}, usingSystemPlayer: false,
+    };
     const tool = w.tools().find((t) => t.name === 'sovits_speak')!;
-    const out = await tool.handler({ text: 'hello', lang: 'en' }, {} as never) as { text: string; failed?: boolean };
-    expect(out.failed).toBe(true);
-    expect(out.text).toContain('仅支持中文');
-    await expect((w as unknown as {
-      synthesizeForApi: (job: { text: string; lang: 'en' }, signal: AbortSignal) => Promise<unknown>;
-    }).synthesizeForApi({ text: 'hello', lang: 'en' }, new AbortController().signal)).rejects.toThrow(/仅支持中文/);
+    const en = await tool.handler({ text: 'hello', lang: 'en' }, {} as never) as { text: string; failed?: boolean };
+    expect(en.failed).toBeUndefined();
+    await waitFor(() => writes.length > 0);
+    expect(fake.synthCalls[0]).toEqual({ text: 'hello', setting: 'en' });
+    fake.synthChunks = [Buffer.alloc(2400, 1)];
+    await (w as unknown as {
+      synthesizeForApi: (job: { text: string; lang: 'ja' }, signal: AbortSignal) => Promise<{ wav: Buffer }>;
+    }).synthesizeForApi({ text: 'こんにちは', lang: 'ja' }, new AbortController().signal);
+    expect(fake.synthCalls[1]).toEqual({ text: 'こんにちは', setting: 'ja' });
+
+    fake.synthCalls = [];
+    for (const lang of ['yue', 'ko'] as const) {
+      const out = await tool.handler({ text: '你好', lang }, {} as never) as { text: string; failed?: boolean };
+      expect(out.failed).toBe(true);
+      expect(out.text).toContain('仅支持中文、英语、日语');
+      await expect((w as unknown as {
+        synthesizeForApi: (job: { text: string; lang: 'yue' | 'ko' }, signal: AbortSignal) => Promise<unknown>;
+      }).synthesizeForApi({ text: '你好', lang }, new AbortController().signal)).rejects.toThrow(/仅支持中文、英语、日语/);
+    }
     expect(fake.synthCalls).toHaveLength(0);
+  });
+
+  it('翻译后的英/日文本能送入 SoftVoice（早校验不拦截显式目标语言）', async () => {
+    const { w, fake } = readyWorld();
+    const writes: Buffer[] = [];
+    (w as unknown as { player: unknown }).player = {
+      write: async (_rate: number, pcm: Buffer) => { writes.push(pcm); },
+      flush: () => {}, cut: () => {}, close: () => {}, usingSystemPlayer: false,
+    };
+    (w as unknown as { prepareSpeechText: (text: string, lang: string) => Promise<string> }).prepareSpeechText =
+      async (_text, lang) => (lang === 'en' ? 'Hello there.' : 'こんにちは。');
+    const tool = w.tools().find((t) => t.name === 'sovits_speak')!;
+    const en = await tool.handler({ text: '你好', lang: 'en' }, {} as never) as { text: string; failed?: boolean };
+    expect(en.failed).toBeUndefined();
+    await waitFor(() => writes.length > 0);
+    expect(fake.synthCalls[0]).toEqual({ text: 'Hello there.', setting: 'en' });
+    const ja = await tool.handler({ text: '你好', lang: 'ja' }, {} as never) as { text: string; failed?: boolean };
+    expect(ja.failed).toBeUndefined();
+    await waitFor(() => writes.length > 1);
+    expect(fake.synthCalls[1]).toEqual({ text: 'こんにちは。', setting: 'ja' });
   });
 
   it('确定性错误不重试；连接断开重试一次；429 重试样本不计入 RTF', async () => {

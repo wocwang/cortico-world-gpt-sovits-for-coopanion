@@ -14,6 +14,12 @@ describe('引擎推荐的硬件先验', () => {
   it('CPU 无 gsv 推本地但提示云端', () => {
     expect(priorRecommendation({ discreteGpu: false, gsvAvailable: false })).toEqual({ choice: 'local', prior: 'cpu', cloudHint: true });
   });
+
+  it('SoftVoice 可用时优先先验 SoftVoice，其余条件不变', () => {
+    expect(priorRecommendation({ discreteGpu: true, gsvAvailable: true, softvoiceAvailable: true }))
+      .toEqual({ choice: 'softvoice', prior: 'softvoice', cloudHint: false });
+    expect(priorRecommendation({ discreteGpu: false, gsvAvailable: true, softvoiceAvailable: false }).choice).toBe('gsv');
+  });
 });
 
 describe('推荐阈值的迟滞', () => {
@@ -45,6 +51,15 @@ describe('推荐阈值的迟滞', () => {
     expect(nextRecommendation('local-prebuffer', .65, 'gsv')).toBe('local-prebuffer');
     expect(nextRecommendation('local-prebuffer', .59, 'gsv')).toBe('local');
   });
+
+  it('SoftVoice：快于阈值维持；高于 0.95 才降级到 alt（gsv 或云端），不经预缓冲档', () => {
+    expect(nextRecommendation('softvoice', .5, 'gsv')).toBe('softvoice');
+    expect(nextRecommendation('softvoice', .95, 'gsv')).toBe('softvoice');
+    expect(nextRecommendation('softvoice', .96, 'gsv')).toBe('gsv');
+    expect(nextRecommendation('softvoice', .96, 'cloud')).toBe('cloud');
+    expect(nextRecommendation('local', .96, 'softvoice')).toBe('softvoice');
+    expect(nextRecommendation('local-prebuffer', .96, 'softvoice')).toBe('softvoice');
+  });
 });
 
 describe('一次会话最多改一次建议', () => {
@@ -65,5 +80,17 @@ describe('一次会话最多改一次建议', () => {
     state.seed({ choice: 'local', prior: 'gpu', cloudHint: false });
     expect(state.observe(.4, 'gsv')).toBe('local');
     expect(state.observe(1.5, 'gsv')).toBe('local');
+  });
+
+  it('reset 后重新按先验 seed 并允许再次实测', () => {
+    const state = new RecommendationState();
+    expect(state.seed({ choice: 'softvoice', prior: 'softvoice', cloudHint: false })).toBe('softvoice');
+    expect(state.observe(1.2, 'gsv')).toBe('gsv');
+    expect(state.isMeasured).toBe(true);
+    state.reset();
+    expect(state.choice).toBeNull();
+    expect(state.isMeasured).toBe(false);
+    expect(state.seed({ choice: 'local', prior: 'gpu', cloudHint: false })).toBe('local');
+    expect(state.observe(.4, 'gsv')).toBe('local');
   });
 });

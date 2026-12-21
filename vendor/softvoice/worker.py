@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""SoftVoice 配套 sidecar worker（P1 baseline，中文）。
+"""SoftVoice 配套 sidecar worker（完整运行时，支持 zh/en/ja）。
 
 独立进程，只监听 127.0.0.1 的随机端口：
   GET  /health              健康检查（Host + Bearer token）
-  POST /v1/audio/speech     单段 ≤60 字中文合成，返回裸 s16le / 24 kHz / mono PCM
+  POST /v1/audio/speech     单段 ≤60 字合成（zh/en/ja），返回裸 s16le / 24 kHz / mono PCM
 
-P1 只做正确性闭环：用完整运行时加载完整 Q8 模型，支持内置音色与自建音色包
-（自建包的特征缓存写入音色包目录的 features.json），不启用参考尾垫、Flash
-Attention、整句缓存和起播 gate / 开头静音裁剪；P2 再补低延迟三件。
+用完整运行时加载完整 Q8 模型，支持内置音色与自建音色包（自建包的特征缓存写入
+音色包目录的 features.json）；P2 起启用参考尾垫 / Flash Attention / 8 MiB 整句缓存 /
+起播 gate 与开头静音裁剪，P3 起支持英语/日语标记（参考音色仍为中文）、混合语言
+段落补句号、低于普通优先级与校验回执缓存。
 
 改编/参考自 Asryto 的 coopanion-soft-voice v0.5.8（MIT, Copyright (c) 2026
 Asryto）与 Kpect10086 的 softvoice-stream（MIT）；上游许可证见仓库 LICENSES/ 与
@@ -23,6 +24,7 @@ import importlib
 import json
 import math
 import os
+import re
 import signal
 import socket
 import sys
@@ -40,7 +42,7 @@ MAX_BODY = 16 * 1024
 MAX_CHARS = 60
 MAX_NEW_TOKENS = 360
 HOP = 1920  # 与上游 NativeEngine 的生成上限单位一致（MAX_NEW_TOKENS * 1920 samples）
-LANG_MAP = {"zh": "Chinese"}  # P1 仅中文
+LANG_MAP = {"zh": "Chinese", "en": "English", "ja": "Japanese"}  # P3 支持中/英/日
 VOICE_KEY_BUILTIN = "builtin"
 VOICE_NAME_BUILTIN = "soft-child-design-2"
 
@@ -208,6 +210,37 @@ def validate_input(value: object) -> str:
     return text
 
 
+def complete_native_piece(text: str) -> str:
+    """混合语言片段以悬空逗号/冒号/分号结尾时补句号（移植自上游 speech_text）。
+
+    固定参考模型在文本耗尽后可能继续生成；只处理含拉丁字母的片段，纯中文片段
+    与已完成句子逐字节不变。
+    """
+    if not re.search(r"[A-Za-z]", text):
+        return text
+    value = text.rstrip()
+    if not value:
+        return value
+    if value[-1] in "，,：:；;":
+        return value[:-1] + "。"
+    if value[-1] not in "。！？!?.…—":
+        return value + "。"
+    return value
+
+
+def lower_process_priority() -> None:
+    """与桌宠/游戏共享 CPU 时把 worker 降到普通以下优先级（移植自 softvoice-stream）。"""
+    if os.name != "nt":
+        return
+    try:
+        kernel = C.windll.kernel32
+        kernel.GetCurrentProcess.restype = C.c_void_p
+        kernel.SetPriorityClass.argtypes = [C.c_void_p, C.c_ulong]
+        kernel.SetPriorityClass(kernel.GetCurrentProcess(), 0x4000)  # BELOW_NORMAL_PRIORITY_CLASS
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def quiet_native_logs() -> None:
     """原生 loader 会往 stderr 打很多逐帧日志；把 fd2 引到 null，保留 Python stderr。"""
     if sys.stderr is None or not hasattr(sys.stderr, "fileno"):
@@ -263,10 +296,12 @@ class SoftvoiceEngine:
     """一次加载一个模型上下文；一个 HTTP 请求只做一段 ≤60 字的 render。"""
 
     def __init__(self, runtime: Path, voice_pack_dir: str = "", device: str = "", *,
-                 ref_pad_frames: int = 0, flash_attention: bool = False):
+                 ref_pad_frames: int = 0, flash_attention: bool = False,
+                 verify_cache_dir: str = ""):
         self.runtime = runtime.resolve()
         self.voice_pack_dir = Path(voice_pack_dir).resolve() if voice_pack_dir else None
         self.requested_device = (device or "").strip() or None
+        self.verify_cache_dir = Path(verify_cache_dir).resolve() if verify_cache_dir else None
         self.ref_pad_frames = max(0, min(16, int(ref_pad_frames)))
         self.flash_attention = bool(flash_attention)
         self.applied_pad = 0
@@ -376,6 +411,31 @@ class SoftvoiceEngine:
             os.environ.pop("QWEN_TTS_ADAPTIVE_KV", None)
         if device.get("vendorId") == 0x10DE:
             os.environ.setdefault("GGML_VK_MAX_NODES_PER_SUBMIT", "36")
+        lower_process_priority()
+
+    def _settings_with_verify_cache(self, native_engine, runtime: Path, *, device_name=None):
+        """校验回执缓存存到插件数据目录（不写只读运行时目录），重启免重算大文件哈希。"""
+        if not self.verify_cache_dir:
+            return native_engine.settings(runtime, device_name=device_name)
+        try:
+            integrity = importlib.import_module("coopanion_soft_voice.integrity_cache")
+            original = integrity.verify
+        except Exception:  # noqa: BLE001
+            return native_engine.settings(runtime, device_name=device_name)
+        cache_dir = self.verify_cache_dir
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return native_engine.settings(runtime, device_name=device_name)
+
+        def cached_verify(path, expected, _cache=None):
+            return original(path, expected, cache_dir)
+
+        integrity.verify = cached_verify
+        try:
+            return native_engine.settings(runtime, device_name=device_name)
+        finally:
+            integrity.verify = original
 
     def _load_library(self, native_engine, abi, config: dict):
         dll_path = Path(config["dll"])
@@ -589,8 +649,8 @@ class SoftvoiceEngine:
         self.device_type = device.get("kind")
 
         stage("validating", "正在校验模型哈希与参考音频")
-        # 注意：调用默认 cached_verification=False，避免往只读运行时目录写完整性缓存。
-        config = native_engine.settings(runtime, device_name=self.device_name)
+        # 不往只读运行时目录写缓存；指定 --verify-cache 时把校验回执放到插件数据目录。
+        config = self._settings_with_verify_cache(native_engine, runtime, device_name=self.device_name)
         if config.get("speechOnly"):
             raise RuntimeError("这是固定音色精简运行时（speechOnly），不能提取新音色；请改用完整运行时")
         self.config = config
@@ -646,7 +706,7 @@ class SoftvoiceEngine:
         dll = self.dll
         p = abi.Params()
         dll.qt_tts_default_params(C.byref(p))
-        p.text = text.encode("utf-8")
+        p.text = complete_native_piece(text).encode("utf-8")
         p.lang = LANG_MAP[language].encode("utf-8")
         p.ref_text = self.reference_text.encode("utf-8")
         p.speaker = None
@@ -1064,6 +1124,7 @@ def parse_args(argv=None):
     ap.add_argument("--cache", type=int, choices=[0, 1], default=1)
     ap.add_argument("--gate", choices=["fast", "stable", "flush"], default="fast")
     ap.add_argument("--head-trim-ms", type=int, default=8)
+    ap.add_argument("--verify-cache", default="")
     args = ap.parse_args(argv)
     if not (1 <= args.port <= 65535):
         ap.error("--port 必须在 1..65535")
@@ -1091,6 +1152,7 @@ def main(argv=None) -> int:
         args.device,
         ref_pad_frames=args.ref_pad_frames,
         flash_attention=args.flash_attention == 1,
+        verify_cache_dir=args.verify_cache,
     )
     worker = SoftvoiceWorker(
         engine,

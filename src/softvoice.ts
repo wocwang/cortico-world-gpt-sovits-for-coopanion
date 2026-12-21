@@ -77,20 +77,36 @@ export interface SoftvoicePackManifest {
 
 export type SoftvoiceLang = 'zh' | 'en' | 'ja';
 
-/** P1 只支持中文；设置成其他语言时抛出带用户可读原因的错误。 */
+/** SoftVoice 不支持的显式语言（粤语/韩语等）；抛出带用户可读原因的错误。 */
 export class SoftvoiceUnsupportedLanguage extends Error {
   constructor(setting: string) {
-    super(`SoftVoice 当前仅支持中文（zh）；暂不支持 ${setting}，请将本句语言改为中文，或切回 PyTorch / 云端。`);
+    const label = setting === 'yue' ? '粤语（yue）'
+      : setting === 'ko' ? '韩语（ko）'
+        : setting;
+    super(`SoftVoice 当前仅支持中文、英语、日语（zh/en/ja）；不支持 ${label}。请把本句语言改为 zh/en/ja，或切回 PyTorch / 云端。`);
     this.name = 'SoftvoiceUnsupportedLanguage';
   }
 }
 
+const SF_KANA = /[\u3041-\u3096\u3099\u309a\u30a1-\u30fa\u30fc]/;
+const SF_HANGUL = /[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]/;
+const SF_HAN = /[\u3400-\u4dbf\u4e00-\u9fff]/;
+
 /**
- * P1 语言入口：只接受中文。世界层已先用 `synthLangFor` 把 `auto` 按整行压平，
- * 纯中文行会得到 `zh`；日英与完整 `auto` 规则留到 P3。
+ * 把一片 ≤32 字片段与设置压平成 worker 能接受的 zh/en/ja（§6.2）：
+ * - 显式 zh/en/ja 原样透传（尊重显式覆盖，即使混排）；
+ * - `auto`：假名→ja；否则韩文→拒绝；否则汉字→zh；否则拉丁→en；否则 zh；
+ * - `yue` / `ko` 等显式覆盖：明确拒绝，不静默用中文冒充。
  */
-export function softvoiceLangFor(_piece: string, setting: SpeechLang | string): SoftvoiceLang {
-  if (setting === 'zh') return 'zh';
+export function softvoiceLangFor(piece: string, setting: SpeechLang | string): SoftvoiceLang {
+  if (setting === 'zh' || setting === 'en' || setting === 'ja') return setting;
+  if (setting === 'auto') {
+    if (SF_KANA.test(piece)) return 'ja';
+    if (SF_HANGUL.test(piece)) throw new SoftvoiceUnsupportedLanguage('ko');
+    if (SF_HAN.test(piece)) return 'zh';
+    if (/[a-z]/i.test(piece)) return 'en';
+    return 'zh';
+  }
   throw new SoftvoiceUnsupportedLanguage(String(setting || 'unknown'));
 }
 
@@ -592,13 +608,16 @@ export function removeSoftvoicePack(dataDir: string, key: string, activeKey = ''
 // ---------------------------------------------------------------- 分句与裸 PCM 流
 
 /**
- * 按 Unicode 码点切成 ≤60 字片段：优先句末标点，其次逗号/空白，最后硬切；
- * 不改写原文，返回非空片段。
+ * 按 Unicode 码点切成 ≤32 字片段（P3 起采用上游稳定分段：长句目标约 24 字、
+ * 上限 32 字，减少长回复后半段音色漂移；短句 ≤32 字不拆）。
+ * 优先后在自然标点/空白切开，长句优先选离 24 字最近的边界，最后硬切；
+ * 不改写原文，返回非空片段。worker 本身仍允许 ≤60 字。
  */
 export function splitSoftvoiceText(text: string): string[] {
   const chars = [...String(text ?? '')];
   if (!chars.length) return [];
-  const MAX = 60;
+  const MAX = 32;
+  const TARGET = 24;
   const sentenceChars: string[][] = [];
   const enders = new Set(['。', '！', '？', '!', '?', '；', ';', '\n']);
   let cur: string[] = [];
@@ -620,12 +639,18 @@ export function splitSoftvoiceText(text: string): string[] {
   const cutLong = (sentence: string[]): string[] => {
     const out: string[] = [];
     let rest = sentence;
+    const minCut = Math.min(12, TARGET);
     while (rest.length > MAX) {
-      let cut = MAX;
-      for (let i = MAX - 1; i >= 1; i--) {
-        const ch = rest[i]!;
-        if (clauses.has(ch) || /\s/.test(ch)) { cut = i + 1; break; }
+      let cut = 0;
+      let bestScore = Infinity;
+      for (let i = 1; i <= MAX; i++) {
+        const ch = rest[i - 1]!;
+        if (!(clauses.has(ch) || /\s/.test(ch))) continue;
+        if (i < minCut) continue;
+        const score = Math.abs(i - TARGET) * 100 - i;
+        if (score < bestScore) { bestScore = score; cut = i; }
       }
+      if (!cut) cut = MAX;
       const left = rest.slice(0, cut).join('');
       if (left.trim()) out.push(left);
       rest = rest.slice(cut);
@@ -635,31 +660,15 @@ export function splitSoftvoiceText(text: string): string[] {
   };
 
   for (const sentence of sentenceChars) {
-    if (current.length + sentence.length > MAX) flush();
     if (sentence.length > MAX) {
-      const parts = cutLong(sentence);
-      for (let i = 0; i < parts.length; i++) {
-        const partChars = [...parts[i]!];
-        if (i < parts.length - 1) {
-          if (current.length + partChars.length > MAX) flush();
-          if (partChars.length > MAX) {
-            // 理论上不会发生；兜底再切
-            for (const p of cutLong(partChars)) {
-              flush();
-              if (p.trim()) pieces.push(p);
-            }
-          } else {
-            current = current.concat(partChars);
-            flush();
-          }
-        } else {
-          if (current.length + partChars.length > MAX) flush();
-          current = current.concat(partChars);
-        }
+      flush();
+      for (const part of cutLong(sentence)) {
+        if (part.trim()) pieces.push(part);
       }
-    } else {
-      current = current.concat(sentence);
+      continue;
     }
+    if (current.length + sentence.length > MAX) flush();
+    current = current.concat(sentence);
   }
   flush();
   return pieces;
@@ -705,6 +714,8 @@ export interface SoftvoiceStartSpec {
   cache?: boolean;
   gateMode?: 'fast' | 'stable';
   headTrimMs?: number;
+  /** 模型/DLL 校验回执缓存目录（插件数据目录，不写只读运行时目录）；空 = 不缓存。 */
+  verifyCacheDir?: string;
   /** 覆盖 worker 入口；测试时可指向假 worker。 */
   workerEntry?: string;
 }
@@ -791,6 +802,7 @@ export function softvoiceWorkerArgs(
     '--gate', gate,
     '--head-trim-ms', String(headTrim),
   ];
+  if (spec.verifyCacheDir?.trim()) args.push('--verify-cache', spec.verifyCacheDir.trim());
   if (spec.device?.trim()) args.push('--device', spec.device.trim());
   return args;
 }
