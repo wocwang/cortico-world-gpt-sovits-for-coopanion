@@ -535,7 +535,7 @@ worlds.qqbot.voice.tts       = true
 - **局限**：默认 AR Q8，音质略低于 PyTorch；项目较新，接口可能变化。
   随时可在同一位置切回「本地（PyTorch）」。
 
-### SoftVoice 轻核语音后端（实验，Windows + Vulkan，P1 仅中文）
+### SoftVoice 轻核语音后端（实验，Windows + Vulkan，支持中/英/日）
 
 「语音」页的语音引擎选「本地 · SoftVoice（轻核语音，实验）」后，本地推理改走
 [SoftVoice / coopanion-soft-voice v0.5.8](https://github.com/scarlet20252025-cloud/coopanion-soft-voice/tree/v0.5.8)
@@ -553,14 +553,18 @@ worlds.qqbot.voice.tts       = true
   音色包与特征缓存只写插件数据目录的 `<dataDir>/softvoice/voices/<key>/`，不写运行时目录。
 - **播放链路**：复用现有 `sovits_speak` / 面板试听 / 本机 HTTP `/tts` 与 `playLine` 播放、保存、附件链路；
   固定增益 1.0，不套用 gsv 的 800 ms 提前量，也不使用 GPT-SoVITS 权重/参考校验。
-- **平台与兼容**：仅 Windows 10/11 x64 + Vulkan（macOS 不提供该选项）；P1 只支持中文 `zh`，
-  HTTP `/tts` 的 `voice` / `speed` / `seed` 会被忽略并记录日志。
+- **平台与兼容**：仅 Windows 10/11 x64 + Vulkan（macOS 不提供该选项）；HTTP `/tts` 的 `voice` / `speed` / `seed` 会被忽略并记录日志。
+- **语言（P3）**：支持中文 / 英语 / 日语（`zh/en/ja`），参考音色包仍为中文（跨语言克隆质量请自行试听）。显式 `zh/en/ja` 直接生效；`auto` 按分段压平（假名→日语、汉字→中文、拉丁→英语、其余中文，韩文拒绝）；显式粤语 `yue` / 韩语 `ko` 会明确拒绝并提示改用 zh/en/ja 或切回 PyTorch，不静默用中文冒充。配置页语音语言为 yue/ko 且选中 SoftVoice 时引擎区显示警告；翻译模式产生的英/日文本可正常送入 SoftVoice。
 - **低延迟（P2 fast 预设）**：默认参考尾垫 8 帧（内置 55→63 帧，超过 187 帧自动降级并写日志）+ Flash Attention 开启；
   固定 fast 采样（seed 21 / 0.81 / 0.68）；8 MiB 整句内存缓存（响应头 `X-Softvoice-Cache: hit|miss`，命中不重算、不计 RTF）；
   起播 gate（`fast` / `stable`，默认 `fast`）+ 开头静音裁剪（阈值 0.0005，保留 `8 ms` 预卷）。关闭尾垫/FA 或关闭缓存即可回到 baseline；FA 不兼容会明确启动失败，不静默降级。
+- **长回复与上游细节（P3）**：分句上限 32 字、长句优先在自然标点处靠近 24 字切开（短句不拆），减少长回复后半段音色漂移；
+  混合语言片段以悬空逗号/冒号/分号结尾时补句号；worker 使用低于普通优先级；模型/DLL 的 SHA256 校验回执缓存在插件数据目录 `softvoice/verify-cache`（不写只读运行时目录）。
 - **启动预热与常驻**：worker 加载模型后先跑一次短句预热再报告 ready，避免第一句台词才触发 Vulkan 内核编译；
   配置好目录或托管安装完成且 `autoStart` 开启时会提前拉起常驻 worker。配置页「推理服务」只显示「语音」页当前引擎对应的设置项。
-- **同机 A/B 基准**：`pnpm bench:softvoice -- --runtime <完整运行时目录> [--voice-pack <音色包目录>] [--count 12]` 可对比 baseline 与 fast 的 firstMs/onsetMs 及缓存命中（运行时需先空闲，避免与宿主同时占用 GPU）。推荐卡仍按原逻辑，P3 再整合日英与推荐。
+- **推荐与统计（P3）**：SoftVoice 装好且运行时/音色可用时，引擎推荐先验优先 SoftVoice；实测 RTF 高于 0.95 时建议降级到 gsv.cpp（无则云端），其他本地引擎偏慢且 SoftVoice 可用时建议 SoftVoice；切换引擎/本地后端/SoftVoice 可用性/音色时重建推荐，**始终只是建议、不会自动切换**。统计卡显示 SoftVoice 首包/RTF，缓存命中与冷启动不计入 RTF。
+- **同机 A/B 基准**：`pnpm bench:softvoice -- --runtime <完整运行时目录> [--voice-pack <音色包目录>] [--lang zh|en|ja] [--count 12] [--rounds 1]` 可对比 baseline 与 fast 的 firstMs/onsetMs 中位数及缓存命中；`--rounds 2` 第二轮倒序执行抵消顺序偏差（运行时需先空闲，避免与宿主同时占用 GPU）。
+- **暂未启用**：低功耗休眠只卸载模型（现有停进程休眠释放更彻底，保留为兜底）与自适应播放缓冲（默认 gate fast / 零预缓冲，`stable` 可按需抗欠载）已评估，暂不默认开启。
 - **许可**：worker 为独立 MIT 适配层，上游 `coopanion-soft-voice` / `softvoice-stream` MIT 声明见
   `LICENSES/` 与 `THIRD_PARTY_NOTICES.md`；运行时模型权重遵循 Qwen3-TTS Apache-2.0，不随 npm 包分发。
 

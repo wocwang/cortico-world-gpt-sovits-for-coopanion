@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.18.0
+
+- **SoftVoice P3 语言与推荐整合**：
+  - 语言：worker 支持 `Chinese / English / Japanese`（`zh/en/ja`）；`softvoiceLangFor` 实现全量规则——显式 zh/en/ja 透传；`auto` 按片段压平（假名→ja、汉字→zh、拉丁→en、其余 zh，韩文拒绝）；显式 `yue`/`ko` 明确拒绝并提示改用 zh/en/ja 或切回 PyTorch；`sovits_speak` 与 HTTP `/tts` 都在入队/拉服务前逐段早校验，翻译后的英/日文本照常送入 SoftVoice。
+  - 长回复稳定分段：SoftVoice 分句上限改为 32 字、长句优先在自然标点/空白处靠近 24 字切开（短句不拆），减少长回复后半段音色漂移；worker 仍接受 ≤60 字。
+  - 推荐与统计：`RecommendChoice` 新增 `softvoice`；Windows + 完整运行时 + 当前音色可用时先验优先 SoftVoice；SoftVoice 实测 RTF 高于 0.95 时建议降级到 gsv.cpp（无则云端），其他本地引擎偏慢且 SoftVoice 可用时建议 SoftVoice；引擎/本地后端/SoftVoice 可用性/音色变化时重建推荐；仍绝不自动切换引擎。面板统计行注明缓存命中与冷启动不计入 RTF；配置 `textLang` 为 yue/ko 且选中 SoftVoice 时在引擎区显示警告。
+  - softvoice-stream 剩余细节：复用/移植 `complete_native_piece`（含拉丁字母的悬空逗号/冒号/分号补句号，纯中文片段不变）；worker 设为低于普通优先级（`BELOW_NORMAL_PRIORITY_CLASS`）；模型/DLL 的 SHA256 校验回执缓存到插件数据目录 `softvoice/verify-cache`（不写只读运行时目录），缩短重启/休眠唤醒。
+  - 基准脚本 `pnpm bench:softvoice` 支持 `--lang zh|en|ja` 与 `--rounds`（第二轮倒序抵消顺序偏差），输出 firstMs/onsetMs 中位数与缓存命中。
+  - 评估后暂不启用：低功耗休眠只卸载模型（现有停进程休眠释放更彻底，保留为兜底）；自适应播放缓冲（默认仍走 gate fast / 零预缓冲，`stable` 可按需抗欠载）。
+- 单测 588 例通过；`pnpm typecheck`、`pnpm build`、`check:audio`、`describe:extension`、`check:extension` 通过。
+
 ## 0.17.0
 
 - **SoftVoice P2 低延迟三件（fast 预设）**：

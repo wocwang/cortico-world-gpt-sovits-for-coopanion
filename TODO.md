@@ -1,7 +1,7 @@
 # TODO — 更好的GPTSovits 语音（Coopanion 插件）
 
 > 最后更新：2026-12-21（Asia/Shanghai）
-> 工作区版本：**0.17.0（未发布）**；本机 `data\extensions` 已安装 **0.17.0** 供 P2 验收
+> 工作区版本：**0.18.0（未发布）**；本机 `data\extensions` 已安装 **0.18.0** 供 P3 验收
 > 详细交接见 [HANDOFF.md](HANDOFF.md)；机器可读的状态见 [docs/STATE.md](docs/STATE.md)（`node scripts/handoff.mjs --write` 重新生成）；
 > 开新会话的提示词见 [docs/handoff-prompt.md](docs/handoff-prompt.md)；ROCm 代验清单见 [docs/rocm-acceptance.md](docs/rocm-acceptance.md)。
 > 本机训练产物（「祀」音色）在 `D:/Program Files/Coopanion/data/home/companion/data/trainers/shi`，训练记录 `D:/Program Files/Coopanion/data/shi-training.md`。
@@ -22,7 +22,10 @@
 - [ ] 真实完整运行时下载（约 2.4 GB）与真实 Vulkan GPU 合成联调；P1 代码与单测使用伪 worker。
 - [x] P2 低延迟三件（0.17.0）：参考尾垫默认 8 帧（55→63、上限 187 自动降级）、Flash Attention 默认开启、fast 采样固定（21/0.81/0.68）；8 MiB 整句缓存 + `X-Softvoice-Cache` + 缓存命中不计 RTF；gate fast/stable + 开头静音裁剪（8ms 预卷）+ flush/定时器清理；面板显示引擎实际参数；`pnpm bench:softvoice` A/B 基准脚本。
 - [ ] P2 真机 A/B（36 句 baseline vs fast、缓存命中、stable 负载）用户验收。
-- [ ] P3（日英、推荐整合，含追加的上游优化）另行推进：`complete_native_piece` 混语结尾补句号、worker 低于普通优先级、校验回执缓存、长回复 32 字自然分段、休眠只卸载模型、自适应播放缓冲、基准口径对齐。
+- [x] P3 语言与推荐整合（0.18.0）：worker `zh/en/ja`；`softvoiceLangFor` 全量规则（显式透传、auto 压平、yue/ko 拒绝）；speak/API 逐段早校验与翻译文本对接；`RecommendChoice` 增 `softvoice`、先验/实测降级/上下文重置；面板统计注记与 yue/ko 引擎区警告；`sovits_speak` 工具描述补充 SoftVoice 语言限制。
+- [x] P3 上游优化移植（0.18.0）：`complete_native_piece` 混语悬空标点补句号；worker `BELOW_NORMAL_PRIORITY_CLASS`；模型/DLL SHA256 回执缓存到 `dataDir/softvoice/verify-cache`；长回复 24/32 字自然分段；`pnpm bench:softvoice` 支持 `--lang` 与 `--rounds` 配对顺序。
+- [ ] P3 评估后暂不默认启用：低功耗休眠只卸载模型（保留停进程休眠兜底）、自适应播放缓冲（保留 gate fast / `stable`）；如需再单独做真机 A/B。
+- [ ] P3 真机验收（重启宿主）：面板先验 SoftVoice、日/英显式与 auto 混排、yue/ko 拒绝、译文送入、32 字分段、缓存/RTF 统计、A/B 基准。
 
 
 
