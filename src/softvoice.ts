@@ -668,6 +668,8 @@ export function splitSoftvoiceText(text: string): string[] {
 export interface SoftvoiceChunk extends PcmChunk {
   /** 这一段经历过 429 重试（世界层据此不记 RTF 样本）。 */
   retried?: boolean;
+  /** 这一段的响应头 `X-Softvoice-Cache: hit`（整行任一段命中都不记 RTF）。 */
+  cacheHit?: boolean;
 }
 
 /** 把 HTTP 响应里的 s16le/24k/mono 裸 PCM 字节流解成偶数字节对齐的 PcmChunk。 */
@@ -1179,13 +1181,15 @@ export class SoftvoiceServer {
       }
       const rate = Number(res.headers.get('x-softvoice-sample-rate') ?? 24_000);
       const sampleRate = Number.isFinite(rate) && rate > 0 ? rate : 24_000;
+      const cacheHit = res.headers.get('x-softvoice-cache')?.toLowerCase() === 'hit';
       if (!res.body) {
         cleanup();
         throw new SoftvoiceError('SoftVoice 回应为空（缺少音频流）', { code: 'empty' });
       }
       try {
         for await (const chunk of rawPcmChunks(res.body as unknown as AsyncIterable<Uint8Array>, sampleRate)) {
-          yield retried ? { ...chunk, retried: true } : chunk;
+          const out: SoftvoiceChunk = cacheHit ? { ...chunk, cacheHit: true } : chunk;
+          yield retried ? { ...out, retried: true } : out;
         }
       } finally {
         cleanup();

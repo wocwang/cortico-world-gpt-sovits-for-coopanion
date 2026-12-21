@@ -21,6 +21,7 @@ import hashlib
 import hmac
 import importlib
 import json
+import math
 import os
 import signal
 import socket
@@ -29,6 +30,8 @@ import threading
 import time
 import traceback
 from pathlib import Path
+
+from collections import OrderedDict
 
 import numpy as np
 
@@ -45,6 +48,153 @@ VOICE_NAME_BUILTIN = "soft-child-design-2"
 def pcm16(samples: np.ndarray) -> bytes:
     """float32 [-1,1] -> 小端 s16le，与上游/softvoice-stream 的转换一致。"""
     return (np.clip(samples, -1, 0.99996) * 32768).astype("<i2").tobytes()
+
+
+def quiet_prefix(x: np.ndarray, pre_roll: int) -> int:
+    """首个超过 -66 dBFS 的样本位置往前保留 pre_roll 个样本。"""
+    first = np.flatnonzero(np.abs(x) > 0.0005)
+    return max(0, int(first[0]) - max(0, int(pre_roll))) if first.size else 0
+
+
+class Gate:
+    """起播 gate 与开头静音裁剪：移植自 softvoice-stream buffer.py（MIT）。"""
+
+    def __init__(self, send, stable=False, recent=0.0, timer=None, pre_roll=8 * 24):
+        self.send = send
+        self.stable = stable
+        self.buf = []
+        self.last = None
+        self.skip = 0
+        self.started = False
+        self.max_peak_removed = 0.0
+        self.recent = recent
+        self.timer = timer
+        self.pending = None
+        self.schedule = "immediate"
+        self.failure = None
+        self.pre_roll = max(0, int(pre_roll))
+        self.mutex = threading.Lock()
+
+    def _emit(self, y, cut):
+        self.skip = cut
+        if cut:
+            self.max_peak_removed = float(np.max(np.abs(y[:cut])))
+        self.started = True
+        self.buf.clear()
+        self.send(y[cut:])
+
+    def _cancel_pending(self):
+        if self.pending is not None:
+            self.pending.cancel()
+            self.pending = None
+
+    def abort(self):
+        with self.mutex:
+            self._cancel_pending()
+
+    def push(self, x, stamp=None, done=False):
+        with self.mutex:
+            if self.pending is not None:
+                self.schedule = "completed" if done else "refill"
+            self._cancel_pending()
+            if self.failure:
+                raise self.failure
+            self._push(x, stamp, done)
+
+    def _push(self, x, stamp, done):
+        if self.started:
+            if len(x):
+                self.send(x)
+            return
+        if len(x):
+            stamp = time.perf_counter() if stamp is None else stamp
+            self.buf.append(x)
+            gap = stamp - self.last if self.last is not None else 0.0
+            self.last = stamp
+        if not self.buf:
+            return
+        count = len(self.buf)
+        if not done and count < 2:
+            return
+        y = np.concatenate(self.buf)
+        if not done:
+            if not np.any(np.abs(y) > 0.002) and len(y) < int(1.5 * SR):
+                return
+            # 与 softvoice-stream 一致的保守余量；stable 再加一档。
+            mult = 2 if count < 4 else 1
+            reserve = max(0.099, gap * mult + 0.043)
+            if count == 2:
+                reserve = max(reserve, self.recent + 0.016)
+                if gap > 0.036:
+                    reserve = max(reserve, 2 * gap + 0.054)
+            if self.stable:
+                reserve = max(0.275, reserve + 0.085)
+            need = math.ceil(reserve * SR)
+            if len(y) < need:
+                return
+        else:
+            need = 0
+        lead = quiet_prefix(y, self.pre_roll)
+        cut = min(lead, len(y) - need)
+        extra = lead - cut
+        if self.timer and not done and count == 2 and extra >= 0.055 * SR:
+            pad = min(4 * 24, self.pre_roll)
+
+            def release():
+                with self.mutex:
+                    if self.pending is not alarm:
+                        return
+                    self.pending = None
+                    self.schedule = "deadline"
+                    try:
+                        self._emit(y, lead - pad)
+                    except BaseException as exc:  # noqa: BLE001
+                        self.failure = exc
+
+            alarm = self.timer((extra - pad) / SR, release)
+            self.pending = alarm
+            alarm.daemon = True
+            alarm.start()
+            return
+        self._emit(y, cut)
+
+    def flush(self):
+        self.push([], done=True)
+
+
+class SimplePCMCache:
+    """与 softvoice-stream PCMCache 等价的进程内 8 MiB LRU（按字节计）。"""
+
+    def __init__(self, maximum=8 * 1024**2):
+        self.maximum = int(maximum)
+        self.entries: OrderedDict = OrderedDict()
+        self.bytes = 0
+
+    def get(self, key):
+        blocks = self.entries.get(key)
+        if blocks is None:
+            return None
+        self.entries.move_to_end(key)
+        return blocks
+
+    def put(self, key, blocks):
+        blocks = tuple(np.asarray(block, dtype=np.float32) for block in blocks)
+        size = sum(int(block.nbytes) for block in blocks)
+        if not size or size > self.maximum:
+            return
+        old = self.entries.pop(key, ())
+        self.bytes -= sum(int(block.nbytes) for block in old)
+        while self.entries and self.bytes + size > self.maximum:
+            _, removed = self.entries.popitem(last=False)
+            self.bytes -= sum(int(block.nbytes) for block in removed)
+        for block in blocks:
+            block.setflags(write=False)
+        self.entries[key] = blocks
+        self.bytes += size
+
+    def clear(self):
+        self.entries.clear()
+        self.bytes = 0
 
 
 def validate_input(value: object) -> str:
@@ -112,10 +262,15 @@ def _decode(value: bytes | None, fallback: str = "native engine error") -> str:
 class SoftvoiceEngine:
     """一次加载一个模型上下文；一个 HTTP 请求只做一段 ≤60 字的 render。"""
 
-    def __init__(self, runtime: Path, voice_pack_dir: str = "", device: str = ""):
+    def __init__(self, runtime: Path, voice_pack_dir: str = "", device: str = "", *,
+                 ref_pad_frames: int = 0, flash_attention: bool = False):
         self.runtime = runtime.resolve()
         self.voice_pack_dir = Path(voice_pack_dir).resolve() if voice_pack_dir else None
         self.requested_device = (device or "").strip() or None
+        self.ref_pad_frames = max(0, min(16, int(ref_pad_frames)))
+        self.flash_attention = bool(flash_attention)
+        self.applied_pad = 0
+        self.raw_frames: int | None = None
         self.voice_info = {
             "key": self.voice_pack_dir.name if self.voice_pack_dir else VOICE_KEY_BUILTIN,
             "name": None,
@@ -275,7 +430,7 @@ class SoftvoiceEngine:
         init.talker_path = str(Path(config["model"])).encode("utf-8")
         init.codec_path = str(Path(config["codec"])).encode("utf-8")
         init.max_batch = 1
-        init.use_fa = False  # P1 baseline: 不启用 Flash Attention
+        init.use_fa = self.flash_attention
         return dll, init
 
     def _last_error(self) -> str:
@@ -312,14 +467,18 @@ class SoftvoiceEngine:
         frames = int(voice.ref_T)
         embedding = [float(voice.ref_spk_emb[i]) for i in range(voice.ref_spk_dim)]
         codes = [int(voice.ref_codes[i]) for i in range(16 * frames)]
-        # 提取后释放编码器临时资源：重建上下文（与上游 NativeEngine 一致；voice 由原生层 malloc 持有，仍有效）
+        try:
+            dll.qt_voice_ref_free(C.byref(voice))
+        except Exception:  # noqa: BLE001
+            pass
+        # 提取后释放编码器临时资源：重建上下文，后续统一从 Python 数组（含尾垫）构建参考。
         dll.qt_free(ctx)
         self.ctx = None
         self.ctx = dll.qt_init(C.byref(self.init))
         if not self.ctx:
             raise RuntimeError(f"重建原生推理上下文失败：{self._last_error()}")
-        self.voice = voice
-        self._voice_from_dll = True
+        self.voice = None
+        self._voice_from_dll = False
         self._python_arrays = None
         return embedding, codes, frames
 
@@ -329,6 +488,19 @@ class SoftvoiceEngine:
         self._python_arrays = (emb, codes_arr)
         self.voice = abi.Voice(emb, len(embedding), codes_arr, int(frames), 16)
         self._voice_from_dll = False
+
+    def _apply_ref_pad(self, codes: list[int], frames: int) -> tuple[list[int], int, int]:
+        """参考 codes 尾部按最后一帧重复 padFrames 帧（mode='edge'），总帧数上限 187。"""
+        requested = self.ref_pad_frames
+        max_total = 187
+        pad = min(requested, max(0, max_total - frames))
+        if requested > 0 and pad < requested:
+            print(f"[softvoice] 参考帧数 {frames}，尾垫从 {requested} 帧降为 {pad} 帧（上限 {max_total} 帧）", file=sys.stderr, flush=True)
+        if pad <= 0:
+            return codes, frames, 0
+        arr = np.asarray(codes, dtype=np.int32).reshape(16, frames)
+        padded = np.pad(arr, ((0, 0), (0, pad)), mode="edge")
+        return padded.reshape(-1).tolist(), frames + pad, pad
 
     def _prepare_voice_features(self, native_engine, abi, config, reference_cache, voice_pack_module) -> None:
         if self.voice_pack_dir:
@@ -356,7 +528,6 @@ class SoftvoiceEngine:
                     pass
             else:
                 embedding, codes, frames = features
-                self._build_voice_from_features(abi, embedding, codes, frames)
         else:
             self.reference_path = Path(native_engine.reference())
             self.reference_text = str(native_engine.REFERENCE_TEXT)
@@ -377,13 +548,18 @@ class SoftvoiceEngine:
                     soundfile = importlib.import_module("soundfile")
                 except Exception as exc:  # noqa: BLE001
                     raise RuntimeError(f"运行时缺少 soundfile，无法提取内置音色特征：{exc}") from exc
-                self._extract_features(abi, soundfile)
+                embedding, codes, frames = self._extract_features(abi, soundfile)
             else:
                 embedding, codes, frames = features
-                self._build_voice_from_features(abi, embedding, codes, frames)
+        raw_frames = int(frames)
+        padded_codes, padded_frames, applied = self._apply_ref_pad(list(codes), raw_frames)
+        self.raw_frames = raw_frames
+        self.applied_pad = applied
+        self._build_voice_from_features(abi, embedding, padded_codes, padded_frames)
         if self.voice is None or not self.voice.ref_spk_emb or self.voice.ref_spk_dim != 1024 or not self.voice.ref_codes:
             raise RuntimeError("没有可用的参考音色特征")
         self.voice_info["frames"] = int(self.voice.ref_T)
+        print(f"[softvoice] 参考帧 {raw_frames} -> {int(self.voice.ref_T)}（尾垫 {applied}），Flash Attention={'on' if self.flash_attention else 'off'}", file=sys.stderr, flush=True)
 
     def load(self, on_stage=None) -> None:
         stage = on_stage or (lambda phase, detail: None)
@@ -429,7 +605,8 @@ class SoftvoiceEngine:
         self.dll, self.init = self._load_library(native_engine, abi, config)
         self.ctx = self.dll.qt_init(C.byref(self.init))
         if not self.ctx:
-            raise RuntimeError(f"加载模型失败：{self._last_error()}")
+            hint = "（Flash Attention 已开启，若驱动/模型不支持请在配置中关闭 softvoiceFlashAttention）" if self.flash_attention else ""
+            raise RuntimeError(f"加载模型失败{hint}：{self._last_error()}")
 
         stage("extracting", "正在准备参考音色特征")
         self._prepare_voice_features(native_engine, abi, config, reference_cache, voice_pack)
@@ -456,9 +633,9 @@ class SoftvoiceEngine:
 
     def warm(self) -> None:
         """启动时常驻预热：跑一小段短句编译 Vulkan 管线/内核，避免第一句真正台词卡十几秒。"""
-        self.synthesize("你好。", "zh", lambda _data: None, warming=True)
+        self.synthesize("你好。", "zh", lambda _samples: None, warming=True)
 
-    def synthesize(self, text: str, language: str, on_pcm, cancel_event=None, *, warming: bool = False) -> dict:
+    def synthesize(self, text: str, language: str, on_samples, cancel_event=None, *, warming: bool = False) -> dict:
         if not self.ctx or self.voice is None or (not warming and not self._ready):
             raise RuntimeError("SoftVoice 引擎尚未就绪")
         if language not in LANG_MAP:
@@ -477,20 +654,21 @@ class SoftvoiceEngine:
         p.ref_spk_dim = self.voice.ref_spk_dim
         p.ref_codes = self.voice.ref_codes
         p.ref_T = self.voice.ref_T
-        # P1 baseline：与上游完整运行时一致（seed 44 / 0.9 / 0.9），不套用 P2 fast 采样。
-        p.seed = 44
+        # P2 fast 预设：沿用 softvoice-stream 的采样口径（seed 21 / 0.81 / 0.68）。
+        p.seed = 21
         p.max_new_tokens = 9 if warming else MAX_NEW_TOKENS
-        p.temperature = 0.9
+        p.temperature = 0.81
         p.top_k = 50
         p.top_p = 1.0
         p.repetition_penalty = 1.05
-        p.subtalker_temperature = 0.9
+        p.subtalker_temperature = 0.68
         p.subtalker_top_k = 50
         p.subtalker_top_p = 1.0
 
         errors: list[BaseException] = []
         total_samples = 0
         first_chunk_ms = None
+        trace: list[tuple[float, int]] = []
         started = time.perf_counter()
 
         @abi.Cancel
@@ -509,11 +687,10 @@ class SoftvoiceEngine:
                 if not np.isfinite(samples).all():
                     raise RuntimeError("Non-finite audio")
                 total_samples += int(n)
-                data = pcm16(samples)
-                if data:
-                    if first_chunk_ms is None:
-                        first_chunk_ms = (time.perf_counter() - started) * 1000.0
-                    on_pcm(data)
+                trace.append((time.perf_counter() - started, int(n)))
+                if first_chunk_ms is None:
+                    first_chunk_ms = (time.perf_counter() - started) * 1000.0
+                on_samples(samples)
                 return True
             except BaseException as exc:  # noqa: BLE001
                 errors.append(exc)
@@ -543,6 +720,7 @@ class SoftvoiceEngine:
             "seconds": total_samples / SR,
             "firstChunkMs": first_chunk_ms,
             "synthesisMs": elapsed_ms,
+            "trace": trace,
         }
 
     def close(self) -> None:
@@ -572,15 +750,102 @@ class SoftvoiceEngine:
         self.dll = None
 
 
+class SoftvoiceWorker:
+    """P2 低延迟三件：整句缓存（8 MiB）、起播 gate（fast/stable）、开头静音裁剪。"""
+
+    def __init__(self, engine: SoftvoiceEngine, *, cache_enabled: bool, gate_mode: str, head_trim_ms: int):
+        self.engine = engine
+        self.cache_enabled = bool(cache_enabled)
+        self.gate_mode = gate_mode if gate_mode in ("fast", "stable") else "fast"
+        self.head_trim_ms = max(0, min(40, int(head_trim_ms)))
+        self.pre_roll = int(round(self.head_trim_ms * SR / 1000.0))
+        self.cache = SimplePCMCache(8 * 1024**2)
+        self.lock = threading.Lock()
+        self.recent = 0.0
+
+    def cache_key(self, line: str, language: str):
+        info = self.engine.voice_info
+        return (
+            str(info.get("key") or VOICE_KEY_BUILTIN),
+            str(info.get("sha256") or ""),
+            language,
+            line.strip(),
+        )
+
+    def synth(self, line: str, language: str, send, on_meta=None) -> dict:
+        if not isinstance(line, str) or not (1 <= len(line.strip()) <= MAX_CHARS) or "\0" in line:
+            raise ValueError("Expected 1-60 characters")
+        if language not in LANG_MAP:
+            raise ValueError("unsupported language")
+        line = line.strip()
+        with self.lock:
+            key = self.cache_key(line, language)
+            hit = self.cache.get(key) if self.cache_enabled else None
+            if hit is not None:
+                if on_meta is not None:
+                    on_meta(True)
+                for block in hit:
+                    send(pcm16(block))
+                return {"hit": True}
+            if on_meta is not None:
+                on_meta(False)
+            emitted: list[np.ndarray] = []
+            peak = 0.0
+
+            def gate_send(samples: np.ndarray) -> None:
+                if samples is None or len(samples) == 0:
+                    return
+                arr = np.asarray(samples, dtype=np.float32)
+                if self.cache_enabled:
+                    emitted.append(arr.copy())
+                send(pcm16(arr))
+
+            gate = Gate(
+                gate_send,
+                stable=self.gate_mode == "stable",
+                recent=self.recent,
+                timer=threading.Timer,
+                pre_roll=self.pre_roll,
+            )
+
+            def receive(samples: np.ndarray) -> None:
+                nonlocal peak
+                if samples is None or len(samples) == 0:
+                    return
+                arr = np.asarray(samples, dtype=np.float32)
+                peak = max(peak, float(np.max(np.abs(arr))))
+                gate.push(arr)
+
+            try:
+                trace = self.engine.synthesize(line, language, receive)["trace"]
+                if peak <= 0.002:
+                    raise RuntimeError("模型输出静音")
+                gate.flush()
+            finally:
+                gate.abort()
+            if len(trace) > 2:
+                self.recent = min(0.215, max(0.90 * self.recent, trace[2][0] - trace[1][0]))
+            if self.cache_enabled and emitted:
+                self.cache.put(key, emitted)
+            return {
+                "hit": False,
+                "trace": trace,
+                "skip": gate.skip,
+                "removedPeak": gate.max_peak_removed,
+                "schedule": gate.schedule,
+            }
+
+
 class SoftvoiceHTTPServer:
     """独立 HTTP 服务：ThreadingHTTPServer + 全局合成锁，保证 GPU 一次只算一段。"""
 
-    def __init__(self, port: int, token: str, engine: SoftvoiceEngine, status: dict):
+    def __init__(self, port: int, token: str, worker: SoftvoiceWorker, status: dict):
         import http.server
 
         self.port = port
         self.token = token
-        self.engine = engine
+        self.worker = worker
+        self.engine = worker.engine
         self.status = status
         self.synth_lock = threading.Lock()
         self.httpd = None
@@ -679,7 +944,12 @@ class SoftvoiceHTTPServer:
                     self._json(429, {"error": "busy", "retryAfterMs": 150}, **{"Retry-After": "1"})
                     return
                 begun = False
+                cache_hit = False
                 try:
+                    def on_meta(hit: bool):
+                        nonlocal cache_hit
+                        cache_hit = bool(hit)
+
                     def on_pcm(data: bytes):
                         nonlocal begun
                         if not begun:
@@ -689,14 +959,14 @@ class SoftvoiceHTTPServer:
                                 "Transfer-Encoding": "chunked",
                                 "X-Softvoice-Sample-Rate": str(SR),
                                 "X-Softvoice-Voice": str(outer.health_voice().get("key") or VOICE_KEY_BUILTIN),
-                                "X-Softvoice-Cache": "miss",
+                                "X-Softvoice-Cache": "hit" if cache_hit else "miss",
                             })
                         for offset in range(0, len(data), 30720):
                             block = data[offset:offset + 30720]
                             self.wfile.write(f"{len(block):x}\r\n".encode("ascii") + block + b"\r\n")
                         self.wfile.flush()
 
-                    outer.engine.synthesize(text, language, on_pcm)
+                    outer.worker.synth(text, language, on_pcm, on_meta)
                     if not begun:
                         raise RuntimeError("模型没有返回声音")
                     self.wfile.write(b"0\r\n\r\n")
@@ -762,10 +1032,16 @@ class SoftvoiceHTTPServer:
             "sampleRate": SR,
             "language": list(LANG_MAP.keys()),
             "backend": "vulkan",
-            # P1 baseline：实际未启用参考尾垫 / FA / 整句缓存 / gate；P2 再打开。
-            "fast": {"refPadFrames": 0, "flashAttention": False},
-            "cache": {"enabled": False, "bytes": 0, "maxBytes": 0},
-            "gate": "flush",
+            "fast": {
+                "refPadFrames": int(self.engine.applied_pad),
+                "flashAttention": bool(self.engine.flash_attention),
+            },
+            "cache": {
+                "enabled": bool(self.worker.cache_enabled),
+                "bytes": int(self.worker.cache.bytes),
+                "maxBytes": int(self.worker.cache.maximum),
+            },
+            "gate": str(self.worker.gate_mode),
         }
         if st.get("problem"):
             payload["problem"] = st["problem"]
@@ -777,15 +1053,15 @@ class SoftvoiceHTTPServer:
 
 
 def parse_args(argv=None):
-    ap = argparse.ArgumentParser(description="SoftVoice worker (P1 baseline)")
+    ap = argparse.ArgumentParser(description="SoftVoice worker (P2 fast preset)")
     ap.add_argument("--runtime", required=True)
     ap.add_argument("--voice-pack", default="")
     ap.add_argument("--port", type=int, required=True)
     ap.add_argument("--token", required=True)
     ap.add_argument("--device", default="")
-    ap.add_argument("--ref-pad-frames", type=int, default=0)
-    ap.add_argument("--flash-attention", type=int, choices=[0, 1], default=0)
-    ap.add_argument("--cache", type=int, choices=[0, 1], default=0)
+    ap.add_argument("--ref-pad-frames", type=int, default=8)
+    ap.add_argument("--flash-attention", type=int, choices=[0, 1], default=1)
+    ap.add_argument("--cache", type=int, choices=[0, 1], default=1)
     ap.add_argument("--gate", choices=["fast", "stable", "flush"], default="fast")
     ap.add_argument("--head-trim-ms", type=int, default=8)
     args = ap.parse_args(argv)
@@ -809,8 +1085,20 @@ def main(argv=None) -> int:
         status["phase"] = phase
         print(f"[softvoice] {detail}", file=sys.stderr, flush=True)
 
-    engine = SoftvoiceEngine(runtime, args.voice_pack, args.device)
-    server = SoftvoiceHTTPServer(args.port, args.token, engine, status)
+    engine = SoftvoiceEngine(
+        runtime,
+        args.voice_pack,
+        args.device,
+        ref_pad_frames=args.ref_pad_frames,
+        flash_attention=args.flash_attention == 1,
+    )
+    worker = SoftvoiceWorker(
+        engine,
+        cache_enabled=args.cache == 1,
+        gate_mode=args.gate,
+        head_trim_ms=args.head_trim_ms,
+    )
+    server = SoftvoiceHTTPServer(args.port, args.token, worker, status)
     try:
         server.bind()
     except Exception as exc:  # noqa: BLE001

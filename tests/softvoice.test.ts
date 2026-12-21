@@ -455,7 +455,7 @@ const server = http.createServer((req, res) => {
       active++;
       maxActive = Math.max(maxActive, active);
       if (cfg.slowMs) await new Promise((r) => setTimeout(r, Number(cfg.slowMs)));
-      res.writeHead(200, { 'content-type': 'audio/pcm', 'x-softvoice-sample-rate': '24000', 'x-softvoice-voice': cfg.voiceKey || 'builtin', 'x-softvoice-cache': 'miss', 'cache-control': 'no-store' });
+      res.writeHead(200, { 'content-type': 'audio/pcm', 'x-softvoice-sample-rate': '24000', 'x-softvoice-voice': cfg.voiceKey || 'builtin', 'x-softvoice-cache': cfg.cache === 'hit' ? 'hit' : 'miss', 'cache-control': 'no-store' });
       const pcm = Buffer.from(cfg.pcmHex || '0100020003000400', 'hex');
       if (cfg.odd) {
         for (let i = 0; i < pcm.length; i += 3) res.write(pcm.subarray(i, i + 3));
@@ -523,6 +523,20 @@ describe('SoftvoiceServer（伪 worker）', () => {
     expect(stats.inputs.map((i) => i.input).sort()).toEqual(['第一句。', '第二句。']);
     await server.stop();
     expect(server.state().phase).toBe('stopped');
+  });
+
+  it('响应头 X-Softvoice-Cache: hit 时每个块带 cacheHit 标记', async () => {
+    const runtime = runtimeDir();
+    const fake = fakeWorkerDir({ pcmHex: '0100020003000400', cache: 'hit' });
+    const server = new SoftvoiceServer(log, () => {}, {
+      launch: launchFrom(fake.script), pollMs: 10, readyTimeoutMs: 3000,
+    });
+    await server.start({ dir: runtime, workerEntry: fake.script });
+    const chunks = [];
+    for await (const c of server.synthesize('你好。', 'zh')) chunks.push(c);
+    expect(chunks.length).toBeGreaterThan(0);
+    expect(chunks.every((c) => c.cacheHit === true)).toBe(true);
+    await server.stop();
   });
 
   it('长句分片后每段都 ≤60 字发给 worker', async () => {

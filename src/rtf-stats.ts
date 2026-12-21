@@ -48,11 +48,12 @@ export function shouldRecordRtf(opts: {
   coldStart: boolean;
   retried: boolean;
   aborted: boolean;
+  cacheHit?: boolean;
   firstMs: number;
   synthMs: number;
   audioMs: number;
 }): boolean {
-  if (opts.coldStart || opts.retried || opts.aborted) return false;
+  if (opts.coldStart || opts.retried || opts.aborted || opts.cacheHit) return false;
   return opts.firstMs > 0 && opts.synthMs > 0 && opts.audioMs > 0;
 }
 

@@ -245,7 +245,7 @@ export const GSV_LEAD_MAX_MS = 2000;
 /** SoftVoice 低延迟参数范围；P1 阶段默认值保持 baseline（0 / false / false）。 */
 export const SOFTVOICE_PAD_MIN = 0;
 export const SOFTVOICE_PAD_MAX = 16;
-export const SOFTVOICE_PAD_DEFAULT = 0;
+export const SOFTVOICE_PAD_DEFAULT = 8;
 export const SOFTVOICE_HEAD_TRIM_MIN = 0;
 export const SOFTVOICE_HEAD_TRIM_MAX = 40;
 export const SOFTVOICE_HEAD_TRIM_DEFAULT = 8;
@@ -307,8 +307,8 @@ export const GPT_SOVITS_DEFAULTS: GptSovitsConfigSection = {
   softvoiceDir: '',
   softvoiceVoiceId: '',
   softvoiceRefPadFrames: SOFTVOICE_PAD_DEFAULT,
-  softvoiceFlashAttention: false,
-  softvoiceCache: false,
+  softvoiceFlashAttention: true,
+  softvoiceCache: true,
   softvoiceGateMode: 'fast',
   softvoiceHeadTrimMs: SOFTVOICE_HEAD_TRIM_DEFAULT,
   cloudBaseUrl: 'https://api.openai.com/v1',
@@ -384,11 +384,11 @@ const TEXT = {
     gsvCppUrl: { title: '已有的 gsv.cpp 服务地址', description: '已经自己启动了 gsv_server 时填这里（如 http://127.0.0.1:9880），插件只连接、不再启动进程。' },
     gsvCppDevice: { title: 'gsv.cpp 推理设备', vulkan: 'Vulkan（推荐）', cpu: 'CPU（很慢）', description: '有 Vulkan 1.2 驱动就选 Vulkan；老显卡或核显跑不起来时，可切 CPU 兜底（约为实时的十分之一，不建议日常使用）。' },
     softvoiceDir: { title: 'SoftVoice 完整运行时目录', description: '完整运行时根目录（含 native-runtime.json、DLL、Python 与完整 Q8 模型，不能是固定音色精简便携包；路径必须是纯英文/ASCII，含中文时会被拒绝并提示切换路径）。留空则使用插件下载安装的托管运行时；填了就只读使用该目录。' },
-    softvoiceRefPadFrames: { title: 'SoftVoice 参考尾垫帧数', description: '对参考 codes 尾部重复最后一帧的帧数（0–16）。P1 阶段默认 0 且 worker 尚未启用；P2 再启用 fast 预设（默认 8）。' },
-    softvoiceFlashAttention: { title: 'SoftVoice Flash Attention', description: '开启后原生推理使用 Flash Attention。P1 阶段默认关闭且 worker 尚未启用；P2 再启用。' },
-    softvoiceCache: { title: 'SoftVoice 整句缓存', description: '同一音色下重复句子的内存缓存（8 MiB）。P1 阶段默认关闭；P2 再启用。' },
-    softvoiceGateMode: { title: 'SoftVoice 起播 gate', fast: 'fast（默认）', stable: 'stable（更稳，起音更晚）', description: 'P1 阶段 worker 尚未启用起播 gate；P2 再按 fast / stable 生效。' },
-    softvoiceHeadTrimMs: { title: 'SoftVoice 开头静音保留（毫秒）', description: '开头静音预卷保留时长（0–40 ms）。P1 阶段 worker 尚未启用裁剪；P2 再生效。' },
+    softvoiceRefPadFrames: { title: 'SoftVoice 参考尾垫帧数', description: '对参考 codes 尾部重复最后一帧的帧数（0–16，默认 8；内置 55 帧→63 帧，0 即 baseline）。修改后自动重载 worker。' },
+    softvoiceFlashAttention: { title: 'SoftVoice Flash Attention', description: '开启后原生推理使用 Flash Attention（默认开启，false 回到 baseline）。若驱动/模型不支持会明确启动失败并提示关闭此项，不静默降级。' },
+    softvoiceCache: { title: 'SoftVoice 整句缓存', description: '同一音色下重复句子的内存缓存（上限 8 MiB，默认开启）；缓存命中不记入 RTF，切换音色/停止 worker 会清空。' },
+    softvoiceGateMode: { title: 'SoftVoice 起播 gate', fast: 'fast（默认）', stable: 'stable（更稳，起音更晚）', description: '起播 gate：fast 或 stable（默认 fast）；stable 抗欠载更稳但起音更晚。修改后自动重载 worker。' },
+    softvoiceHeadTrimMs: { title: 'SoftVoice 开头静音保留（毫秒）', description: '开头静音预卷保留时长（0–40 ms，默认 8 ms；0 不保留）。修改后自动重载 worker。' },
     cloudBase: { title: '云端地址', description: 'OpenAI 兼容接口的基址，填到 /v1 这一层（如 https://api.openai.com/v1）；也可以直接填完整的 …/audio/speech。Azure 用下面的区域拼主机，不用这一栏。' },
     cloudProvider: { title: '云端语音服务商', description: '「音色」页云端卡顶部选中哪家，就按哪家的默认地址、字段、鉴权与请求体发送。选「自定义（OpenAI 兼容）」保持原行为；认不出的服务或老配置也按它处理。' },
     cloudRegion: { title: 'Azure 区域', description: '只给 Azure 用，如 eastus、eastasia；决定 https://{区域}.tts.speech.microsoft.com。' },
@@ -466,11 +466,11 @@ const TEXT = {
     gsvCppUrl: { title: 'Existing gsv.cpp service URL', description: 'If you already run gsv_server yourself, put its URL here (e.g. http://127.0.0.1:9880); the plugin only connects and starts no process.' },
     gsvCppDevice: { title: 'gsv.cpp device', vulkan: 'Vulkan (recommended)', cpu: 'CPU (very slow)', description: 'Use Vulkan when a Vulkan 1.2 driver is available; if an old GPU or iGPU cannot run it, CPU is a fallback (about a tenth of real time, not for daily use).' },
     softvoiceDir: { title: 'SoftVoice full runtime folder', description: 'Root of a complete runtime (with native-runtime.json, DLL, Python and full Q8 models; a fixed-voice speech-only bundle is rejected; the path must be ASCII/English only — paths with Chinese characters are rejected with a prompt to move it). Empty uses the managed runtime downloaded by this plugin; when set, the folder is read-only and never written to.' },
-    softvoiceRefPadFrames: { title: 'SoftVoice reference tail pad frames', description: 'Number of repeated final frames appended to reference codes (0–16). P1 default is 0 and the worker does not enable it yet; P2 turns on the fast preset (default 8).' },
-    softvoiceFlashAttention: { title: 'SoftVoice Flash Attention', description: 'Use Flash Attention in native inference. P1 default is off and the worker does not enable it yet; P2 turns it on.' },
-    softvoiceCache: { title: 'SoftVoice utterance cache', description: 'In-memory cache for repeated lines with the same voice (8 MiB). P1 default is off; P2 enables it.' },
-    softvoiceGateMode: { title: 'SoftVoice start gate', fast: 'fast (default)', stable: 'stable (steadier, later start)', description: 'P1 worker does not implement the start gate yet; P2 applies fast / stable.' },
-    softvoiceHeadTrimMs: { title: 'SoftVoice leading silence kept (ms)', description: 'Pre-roll kept before the first voiced sample (0–40 ms). P1 worker does not trim yet; P2 enables it.' },
+    softvoiceRefPadFrames: { title: 'SoftVoice reference tail pad frames', description: 'Final reference frames repeated at the tail of reference codes (0–16, default 8; builtin 55→63 frames, 0 = baseline). Reloads the worker.' },
+    softvoiceFlashAttention: { title: 'SoftVoice Flash Attention', description: 'Use Flash Attention in native inference (default on; false = baseline). If unsupported it fails startup with a clear message instead of silently downgrading.' },
+    softvoiceCache: { title: 'SoftVoice utterance cache', description: 'In-memory cache for repeated lines with the same voice (8 MiB cap, default on); cache hits are excluded from RTF and cleared on voice switch/worker stop.' },
+    softvoiceGateMode: { title: 'SoftVoice start gate', fast: 'fast (default)', stable: 'stable (steadier, later start)', description: 'Start gate: fast or stable (default fast); stable is steadier under load but starts later. Reloads the worker.' },
+    softvoiceHeadTrimMs: { title: 'SoftVoice leading silence kept (ms)', description: 'Pre-roll kept before the first voiced sample (0–40 ms, default 8 ms; 0 keeps none). Reloads the worker.' },
     cloudBase: { title: 'Cloud base URL', description: 'Base URL of the OpenAI-compatible API up to /v1 (for example https://api.openai.com/v1); a full …/audio/speech endpoint also works. Azure builds the host from the region below instead.' },
     cloudProvider: { title: 'Cloud speech provider', description: 'The provider picked at the top of the cloud card switches defaults, visible fields, auth and request shape. "Custom (OpenAI-compatible)" keeps the old behaviour and is also the fallback for unknown providers or old configs.' },
     cloudRegion: { title: 'Azure region', description: 'Azure only, e.g. eastus or eastasia; determines https://{region}.tts.speech.microsoft.com.' },

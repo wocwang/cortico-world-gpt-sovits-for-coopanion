@@ -93,12 +93,13 @@ describe('配置页的 x-options（下拉选项）', () => {
     expect(field?.enum).toEqual(['torch', 'gsv-cpp', 'softvoice']);
   });
 
-  it('SoftVoice 配置字段有 P1 baseline 默认值、范围校验与非法值归一', () => {
+  it('SoftVoice 配置字段有 P2 fast 默认值、范围校验与非法值归一', () => {
     expect(GPT_SOVITS_DEFAULTS.softvoiceDir).toBe('');
     expect(GPT_SOVITS_DEFAULTS.softvoiceVoiceId).toBe('');
     expect(GPT_SOVITS_DEFAULTS.softvoiceRefPadFrames).toBe(SOFTVOICE_PAD_DEFAULT);
-    expect(GPT_SOVITS_DEFAULTS.softvoiceFlashAttention).toBe(false);
-    expect(GPT_SOVITS_DEFAULTS.softvoiceCache).toBe(false);
+    expect(GPT_SOVITS_DEFAULTS.softvoiceRefPadFrames).toBe(8);
+    expect(GPT_SOVITS_DEFAULTS.softvoiceFlashAttention).toBe(true);
+    expect(GPT_SOVITS_DEFAULTS.softvoiceCache).toBe(true);
     expect(GPT_SOVITS_DEFAULTS.softvoiceGateMode).toBe('fast');
     expect(GPT_SOVITS_DEFAULTS.softvoiceHeadTrimMs).toBe(SOFTVOICE_HEAD_TRIM_DEFAULT);
 

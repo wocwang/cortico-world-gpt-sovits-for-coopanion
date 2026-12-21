@@ -42,6 +42,8 @@ export interface SynthRequest {
 export interface PcmChunk {
   sampleRate: number;
   pcm: Buffer;
+  /** SoftVoice 整句缓存命中标记（其他引擎不填）。 */
+  cacheHit?: boolean;
 }
 
 /** 头至少要读到 `data` 块的起点;api_v2 的头是标准 44 字节。 */

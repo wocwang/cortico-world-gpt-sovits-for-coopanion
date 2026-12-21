@@ -102,7 +102,7 @@ interface VoiceRef { audio: string; text: string; preset: string | null; emotion
 /** SoftVoice 请求只保留文本与解析后的语言，不带 GPT-SoVITS 参考/采样字段。 */
 interface SoftvoiceLineRequest { text: string; textLang: SpeechLang; softvoice: true }
 type LineRequest = SynthRequest | SoftvoiceLineRequest;
-type LineChunk = PcmChunk & { retried?: boolean };
+type LineChunk = PcmChunk & { retried?: boolean; cacheHit?: boolean };
 
 /**
  * 预热一句：只热当前语音语言的文本前端。以前中英日各来一句,但中文那句会把 BERT(约 622 MB)拉进显存,
@@ -1494,8 +1494,10 @@ export class GptSovitsWorld implements World {
       if (hadAudio && !first) { first = Date.now(); this.lastSoundAt = first; onFirst(); }
     };
     let softRetried = false;
+    let softCacheHit = false;
     for await (const c of this.synthStream(url, this.request(spoken, voice, textLang), signal)) {
       if ((c as LineChunk).retried === true) softRetried = true;
+      if ((c as LineChunk).cacheHit === true) softCacheHit = true;
       if (!firstChunkAt) firstChunkAt = Date.now();
       const ms = (c.pcm.length / 2 / c.sampleRate) * 1000;
       audioMs += ms;
@@ -1522,6 +1524,7 @@ export class GptSovitsWorld implements World {
       synthMs: Date.now() - began,
       firstMs: firstChunkAt ? firstChunkAt - began : 0,
       retried: retried || softRetried,
+      cacheHit: softCacheHit,
       aborted: signal.aborted,
     });
     if (!archive?.chunks.length) return { first, wav: null };
@@ -1572,7 +1575,7 @@ export class GptSovitsWorld implements World {
    */
   private recordRtfSample(sample: {
     chars: number; audioMs: number; synthMs: number; firstMs: number;
-    retried: boolean; aborted: boolean;
+    retried: boolean; aborted: boolean; cacheHit?: boolean;
   }): void {
     const cold = this.statsColdStart;
     if (!sample.aborted) this.statsColdStart = false;
@@ -2254,9 +2257,11 @@ export class GptSovitsWorld implements World {
       let rate = 24_000;
       let audioMs = 0;
       let softRetried = false;
+      let softCacheHit = false;
       for await (const c of this.softvoice.synthesize(spoken, setting, signal)) {
         if (firstMs === undefined) firstMs = Date.now() - started;
         if ((c as LineChunk).retried === true) softRetried = true;
+        if ((c as LineChunk).cacheHit === true) softCacheHit = true;
         rate = c.sampleRate;
         audioMs += (c.pcm.length / 2 / c.sampleRate) * 1000;
         chunks.push(c.pcm);
@@ -2268,6 +2273,7 @@ export class GptSovitsWorld implements World {
         synthMs: Date.now() - started,
         firstMs: firstMs ?? 0,
         retried: isRetry || softRetried,
+        cacheHit: softCacheHit,
         aborted: signal.aborted,
       });
       return { wav: wavBytes(Buffer.concat(chunks), rate), firstMs, totalMs: Date.now() - started };

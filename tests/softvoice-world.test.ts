@@ -58,6 +58,7 @@ interface FakeSoftvoice {
   synthChunks: Buffer[];
   synthErrors: Array<Error | null>;
   synthRetried: boolean;
+  synthCacheHit: boolean;
   failVoiceKeys: Set<string>;
   state(): FakeSoftvoiceState;
   snapshot(): FakeSoftvoiceState & { health: null; tail: string[] };
@@ -74,7 +75,7 @@ interface FakeSoftvoice {
 function makeFake(): FakeSoftvoice {
   const fake: FakeSoftvoice = {
     spec: [], startCalls: 0, stopCalls: 0, synthCalls: [], synthChunks: [Buffer.from([0x01, 0x00, 0x02, 0x00])],
-    synthErrors: [], synthRetried: false, failVoiceKeys: new Set<string>(),
+    synthErrors: [], synthRetried: false, synthCacheHit: false, failVoiceKeys: new Set<string>(),
     st: { phase: 'stopped', url: null, pid: null, detail: null, startMs: null, voiceKey: 'builtin', voiceName: null, frames: null },
     state() { return { ...fake.st }; },
     snapshot() { return { ...fake.st, health: null, tail: [] }; },
@@ -107,7 +108,11 @@ function makeFake(): FakeSoftvoice {
       if (err) throw err;
       for (const pcm of fake.synthChunks) {
         if (signal?.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
-        yield fake.synthRetried ? { sampleRate: 24_000, pcm, retried: true } : { sampleRate: 24_000, pcm };
+        yield {
+          sampleRate: 24_000, pcm,
+          ...(fake.synthRetried ? { retried: true } : {}),
+          ...(fake.synthCacheHit ? { cacheHit: true } : {}),
+        };
       }
     },
   };
@@ -168,7 +173,7 @@ describe('SoftVoice world 状态与生命周期', () => {
     expect(w.envPromptVars()['sovits.state']).toBe(stateWords('zh').stopped);
   });
 
-  it('启动/停止走 SoftvoiceServer，spec 带上目录、音色与 P1 低延迟参数', async () => {
+  it('启动/停止走 SoftvoiceServer，spec 带上目录、音色与 P2 fast 参数', async () => {
     const root = runtimeDir();
     const { w, fake } = world((cfg) => { cfg.softvoiceDir = root; });
     expect(w.panelState().softvoice.dir).toBe(root);
@@ -180,9 +185,9 @@ describe('SoftVoice world 状态与生命周期', () => {
       dir: root,
       voiceKey: 'builtin',
       voicePackDir: null,
-      refPadFrames: 0,
-      flashAttention: false,
-      cache: false,
+      refPadFrames: 8,
+      flashAttention: true,
+      cache: true,
       gateMode: 'fast',
     });
     expect(w.envPromptVars()['sovits.state']).toBe(stateWords('zh').available);
@@ -347,6 +352,14 @@ describe('SoftVoice 播放与 HTTP /tts 链路', () => {
       synthesizeForApi: (job: { text: string }, signal: AbortSignal) => Promise<unknown>;
     }).synthesizeForApi({ text: '有缓存重试' }, new AbortController().signal);
     expect(w.panelState().stats.samples).toBe(0);
+
+    // P2 整句缓存命中：正常成功、非重试，但同样不进 RTF 窗口。
+    fake.synthRetried = false;
+    fake.synthCacheHit = true;
+    await (w as unknown as {
+      synthesizeForApi: (job: { text: string }, signal: AbortSignal) => Promise<unknown>;
+    }).synthesizeForApi({ text: '命中缓存' }, new AbortController().signal);
+    expect(w.panelState().stats.samples).toBe(0);
   });
 });
 
@@ -445,10 +458,10 @@ describe('SoftVoice 音色包、切换事务与配置重载', () => {
     const { w, cfg, fake } = readyWorld();
     await w.invoke('voice', 'start', []);
     await waitFor(() => fake.startCalls === 1 && w.panelState().softvoice.server.phase === 'ready');
-    cfg.softvoiceRefPadFrames = 8;
+    cfg.softvoiceRefPadFrames = 12;
     w.panelState();
     await waitFor(() => fake.startCalls === 2, 2000);
-    expect(fake.spec.at(-1)).toMatchObject({ refPadFrames: 8 });
+    expect(fake.spec.at(-1)).toMatchObject({ refPadFrames: 12 });
     expect(w.panelState().softvoice.server.phase).toBe('ready');
   });
 

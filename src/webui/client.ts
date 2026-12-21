@@ -600,12 +600,14 @@ const voicePanel: WebUiPanel = {
     const sfStopBtn = ui.button(t.sfStop, { size: 'sm', onClick: () => void call('softvoiceStop') });
     const sfRestartBtn = ui.button(t.sfRestart, { size: 'sm', onClick: () => void call('softvoiceRestart') });
     sfServiceRow.acts.append(sfStartBtn, sfStopBtn, sfRestartBtn);
+    const sfEngineInfo = ui.h('div', 'gsv-detail');
+    sfEngineInfo.hidden = true;
     const sfSwitchNote = ui.h('div', 'gsv-detail');
     sfSwitchNote.hidden = true;
 
     const sfVoiceNote = ui.h('div', 'gsv-detail');
 
-    sfSec.append(sfNote, sfDirBox, sfDownloadBox, sfRows, sfSwitchNote, sfVoiceNote);
+    sfSec.append(sfNote, sfDirBox, sfDownloadBox, sfRows, sfEngineInfo, sfSwitchNote, sfVoiceNote);
     sfSec.hidden = true;
 
     async function pickSfDir(): Promise<void> {
@@ -698,6 +700,15 @@ const voicePanel: WebUiPanel = {
       sfServiceRow.detail.textContent = sf.switching
         ? (sf.pendingVoiceKey ? `${t.sfSwitching} (${sf.pendingVoiceKey})` : t.sfSwitching)
         : sv.phase === 'ready' && sv.startMs ? `${t.sfPhaseReady} · ${t.startMs(Math.round(sv.startMs / 1000))}` : sv.detail ?? '';
+      const health = sv.health;
+      sfEngineInfo.hidden = !health;
+      if (health) {
+        const frames = sv.frames ?? health.voice?.frames;
+        const pad = health.fast?.refPadFrames ?? 0;
+        const fa = health.fast?.flashAttention === true;
+        const cache = health.cache?.enabled === true ? sizeText(health.cache.maxBytes ?? 8 * 1024 * 1024) : t.sfOff;
+        sfEngineInfo.textContent = t.sfEngineInfo(frames == null ? '—' : String(frames), pad, fa, cache, health.gate ?? '—');
+      }
       const busy = sf.switching || working;
       sfStartBtn.hidden = sv.phase === 'ready' || sv.phase === 'starting';
       sfStopBtn.hidden = sv.phase === 'stopped';

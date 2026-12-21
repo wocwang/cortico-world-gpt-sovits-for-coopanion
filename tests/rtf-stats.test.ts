@@ -63,10 +63,11 @@ describe('实测样本排除规则', () => {
     expect(shouldRecordRtf(ok)).toBe(true);
   });
 
-  it('冷启动首句 / 走过重试 / 被打断都排除', () => {
+  it('冷启动首句 / 走过重试 / 被打断 / 整句缓存命中都排除', () => {
     expect(shouldRecordRtf({ ...ok, coldStart: true })).toBe(false);
     expect(shouldRecordRtf({ ...ok, retried: true })).toBe(false);
     expect(shouldRecordRtf({ ...ok, aborted: true })).toBe(false);
+    expect(shouldRecordRtf({ ...ok, cacheHit: true })).toBe(false);
   });
 
   it('没有首包或没有音频的句子不算样本', () => {
