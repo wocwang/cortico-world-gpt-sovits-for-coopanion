@@ -3389,6 +3389,10 @@ export class GptSovitsWorld implements World {
         case 'setCloudVoices':
         case 'refreshCloudVoices':
         case 'useCloudVoice':
+        case 'softvoiceUseVoice':
+        case 'softvoiceImport':
+        case 'softvoiceCreate':
+        case 'softvoiceRemoveVoice':
           return this.invoke('voice', method, args);
         default: throw new Error(`未知方法 ${method}`);
       }
@@ -3684,6 +3688,21 @@ export class GptSovitsWorld implements World {
     }
   }
 
+  /** 全局路径检查：只看模型/运行时目录（方案 A：SoftVoice 已单独硬拒绝，其它只提示）。 */
+  private localPathWarnings(): LocalPathWarning[] {
+    const out: LocalPathWarning[] = [];
+    const check = (target: LocalPathTarget, value: string | null | undefined): void => {
+      const path = (value ?? '').trim();
+      if (path && /[^\x00-\x7F]/.test(path)) out.push({ target, path });
+    };
+    check('runtimesRoot', this.opts.runtimesRoot());
+    check('modelsRoot', this.opts.modelsRoot());
+    check('runtimeDir', this.cfg.runtimeDir);
+    check('gsvCppDir', this.cfg.gsvCppDir);
+    check('softvoiceDir', this.cfg.softvoiceDir);
+    return out;
+  }
+
   panelState(): PanelState {
     this.syncLanguage();
     this.settlePreset();
@@ -3693,6 +3712,7 @@ export class GptSovitsWorld implements World {
     this.reconcileSoftvoiceConfig();
     return {
       backend: b.kind,
+      pathWarnings: this.localPathWarnings(),
       engine: this.engineSelected(),
       localBackend: this.localBackend(),
       /** 只在 PyTorch 档有意义的「关闭流式输出」开关。 */
@@ -3897,8 +3917,12 @@ export type PanelNotice =
   /** 点「使用」选中了某个云端音色（id 已写入配置）。 */
   | { code: 'cloudVoiceSelected'; name: string };
 
+export type LocalPathTarget = 'runtimesRoot' | 'modelsRoot' | 'runtimeDir' | 'gsvCppDir' | 'softvoiceDir';
+export interface LocalPathWarning { target: LocalPathTarget; path: string }
 export interface PanelState {
   backend: Backend['kind'];
+  /** 模型/运行时目录含中文或非 ASCII 字符时的全局提示列表；只提示，不拦截（SoftVoice 自身仍硬拒绝）。 */
+  pathWarnings: LocalPathWarning[];
   /** 当前合成引擎：本地 / 云端 / 不启用（手动切换）；`null` = 还没选，面板只显示选择提示。 */
   engine: 'local' | 'cloud' | 'none' | null;
   /** 本地这一侧是怎么接上的：托管下载 / 自备目录 / 已有服务。 */

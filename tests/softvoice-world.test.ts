@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -220,6 +220,25 @@ describe('SoftVoice world 状态与生命周期', () => {
     };
     expect(priv.leadTargetMs('你好', false)).toBe(0);
     expect(priv.effectivePlaybackLeadRatio()).toBe(0);
+  });
+
+  it('全局路径提示只检查模型/运行时目录（方案 A：SoftVoice 硬拒绝，其余仅提示）', () => {
+    const { w, cfg } = readyWorld();
+    expect(w.panelState().pathWarnings).toEqual([]);
+    cfg.runtimeDir = 'D:\\中文\\GPTSoVITS';
+    cfg.gsvCppDir = 'D:\\语音\\gsv';
+    const cnRoot = join(tempDir('sf-world-cn-'), '中文运行时');
+    renameSync(runtimeDir(), cnRoot);
+    cfg.softvoiceDir = cnRoot;
+    const warnings = w.panelState().pathWarnings;
+    expect(warnings.map((x) => x.target)).toEqual(['runtimeDir', 'gsvCppDir', 'softvoiceDir']);
+    expect(warnings[0]!.path).toContain('中文');
+    expect(w.envPromptVars()['sovits.state']).toContain('非 ASCII');
+    // 权重/参考音频/保存目录不在检查范围
+    cfg.weights = { gpt: 'D:\\中文\\a.ckpt', sovits: 'D:\\中文\\a.pth' };
+    cfg.saveDir = 'D:\\中文\\saved';
+    cfg.voice.audio = 'D:\\中文\\ref.wav';
+    expect(w.panelState().pathWarnings.map((x) => x.target)).toEqual(['runtimeDir', 'gsvCppDir', 'softvoiceDir']);
   });
 
   it('panelState 返回 softvoice 状态块与内置音色信息', () => {

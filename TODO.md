@@ -12,7 +12,8 @@
 - [x] 新增 `vendor/softvoice/worker.py`（P1 baseline，仅中文）：完整运行时加载与模型哈希校验、内置/自建音色特征提取与包内 `features.json` 缓存、`qt_synthesize` 裸 PCM 流、Host/token/16 KiB 限制、429 busy；P1 不启用参考尾垫/FA/缓存/gate/静音裁剪。
 - [x] 配置与托管下载：`localBackend='softvoice'`、7 个 SoftVoice 配置项、平台过滤与归一；`SoftvoiceJob` 下载上游 v0.5.8 便携包 + hf-mirror 完整 Q8 模型并生成完整 `native-runtime.json`；用户自备运行时目录只读使用。
 - [x] `world.ts`：状态机/生命周期/休眠唤醒、`speak/pump/playLine/request/synthStream/synthesizeForApi` 接入、固定增益 1.0 与 `leadTargetMs=0`、音色包 invoke 动作、切换事务与失败回退、配置指纹防抖重载、托管运行时 usage 条目。
-- [x] WebUI：引擎下拉 `local:softvoice`、SoftVoice `sfSec` 区块（运行时/下载/服务/音色列表/ZIP 导入/WAV 创建/切换确认）、隐藏 GPT/gsv 专属项、隐藏 GPT 音色卡。
+- [x] WebUI：引擎下拉 `local:softvoice`、SoftVoice `sfSec` 区块（运行时/下载/服务与当前音色摘要）；SoftVoice 音色管理移到「音色」页，沿用 GPT-SoVITS 本地音色卡的列表 + 使用/删除 + 添加表单交互，支持 ZIP 导入/WAV 创建/切换确认。
+- [x] 全局路径提示（方案 A）：检查托管运行时/模型根目录、GPT-SoVITS 自备目录、gsv.cpp 目录、SoftVoice 目录中的中文/非 ASCII 路径，在「语音」「音色」页顶部横幅列出；SoftVoice 仍硬拒绝启动，其余引擎仅提示不拦截；权重/参考音频/保存目录不检查。
 - [x] 文档与许可：README SoftVoice 章节、`LICENSES/`/`THIRD_PARTY_NOTICES.md`、`describe.json` 重新生成。
 - [x] 仓库级验证：`pnpm typecheck`、`pnpm test`（41 文件 574 例）、`pnpm build`、`pnpm check:audio`、`pnpm describe:extension`、`pnpm check:extension`、`python -m py_compile vendor/softvoice/worker.py` 通过。
 - [ ] 真机验收（用户重启宿主）：SoftVoice 入口可见；完整运行时下载/选择；内置音色 + 自建音色包能出声；切换失败回退；停止/休眠/重启；非中文拒绝。

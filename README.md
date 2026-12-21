@@ -547,6 +547,7 @@ worlds.qqbot.voice.tts       = true
   再从 hf-mirror 下载完整 talker / tokenizer Q8 GGUF（Hugging Face 兜底），替换精简模型并生成
   `native-runtime.json` 到 `runtimes/softvoice/0.5.8/`；不修改用户自己选择的运行时目录。
   也可以直接填写已有的完整运行时目录（含 `native-runtime.json`）；路径必须是纯英文/ASCII（上游 Windows 原生文件接口限制），含中文时会被拒绝并提示把运行时移到英文路径。
+- **全局路径提示**：「语音」页与「音色」页顶部会对所有本地模型/运行时目录做检查（托管 `runtimesRoot`/`modelsRoot`、GPT-SoVITS 自备目录、gsv.cpp 目录、SoftVoice 目录）；检测到中文或非 ASCII 字符时给出全局提示，SoftVoice 直接拒绝启动，GPT-SoVITS 与 gsv.cpp 仅提示不拦截。权重文件、参考音频与保存目录不在检查范围。
 - **音色包**：支持内置 `soft-child-design-2` 与自建音色包（3–15 秒、24 kHz 单声道 PCM16 WAV + 准确转录，
   零样本参考克隆，不训练模型）。音色包 ZIP 与上游 `voice_pack.py` 格式互通；面板支持导入 ZIP 或从 WAV 创建。
   音色包与特征缓存只写插件数据目录的 `<dataDir>/softvoice/voices/<key>/`，不写运行时目录。

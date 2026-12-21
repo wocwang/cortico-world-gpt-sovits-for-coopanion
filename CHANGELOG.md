@@ -9,6 +9,8 @@
   - 复用现有 `sovits_speak`、面板试听、本机 HTTP `/tts` 与 `playLine` 播放/保存/附件链路；不要求 GPT-SoVITS voice/权重，不调用权重热换；固定增益 1.0、不使用 gsv 提前量。
   - P1 仅支持中文 `zh`；非中文在工具/API 提前拒绝；HTTP `/tts` 的 `voice` / `speed` / `seed` 忽略并记录日志。P1 worker 为 baseline，不启用参考尾垫、Flash Attention、整句缓存、起播 gate / 开头静音裁剪（配置字段已预留，P2 再启用），推荐整合留 P3。
   - 许可：worker 为独立 MIT 适配层，登记上游 `coopanion-soft-voice` / `softvoice-stream` MIT 声明（`LICENSES/` 与 `THIRD_PARTY_NOTICES.md`）；运行时权重遵循 Qwen3-TTS Apache-2.0，不随插件包分发。
+- **全局路径提示**：检查所有本地模型/运行时目录（托管运行时/模型根目录、GPT-SoVITS 自备运行时、gsv.cpp、SoftVoice），路径含中文/非 ASCII 时在「语音」「音色」页顶部给出全局提示；SoftVoice 仍硬拒绝启动，GPT-SoVITS / gsv.cpp 仅提示不拦截。权重文件、参考音频、保存目录不检查。
+- **SoftVoice 音色管理**：移到「音色」页，沿用 GPT-SoVITS 本地音色卡的列表 + 使用/删除 + 添加表单交互；支持内置音色、上游 ZIP 导入、从 WAV 创建和切换确认；「语音」页只保留当前音色摘要。
 - 更新 README、中英文案、`describe.json` 与扩展元数据；新增 SoftVoice 相关单测与伪 worker 播放/切换/回退测试；`pnpm typecheck`、`pnpm test`、`pnpm build`、`check:audio`、`check:extension` 通过。
 
 ## 0.15.1
