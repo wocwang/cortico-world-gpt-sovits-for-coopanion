@@ -549,7 +549,7 @@ worlds.qqbot.voice.tts       = true
   另提供可选的「下载便携版（固定音色，约 1.1 GB）」，装到独立的 `runtimes/softvoice/0.5.8-portable/`；完整版与便携版可在「已安装模型」里分别删除，互不影响；不修改用户自己选择的运行时目录。
   也可以直接填写已有的完整运行时目录（含 `native-runtime.json`）；路径必须是纯英文/ASCII（上游 Windows 原生文件接口限制），含中文时会被拒绝并提示把运行时移到英文路径。
 - **全局路径提示**：「语音」页与「音色」页顶部会对所有本地模型/运行时目录做检查（托管 `runtimesRoot`/`modelsRoot`、GPT-SoVITS 自备目录、gsv.cpp 目录、SoftVoice 目录）；检测到中文或非 ASCII 字符时给出全局提示，SoftVoice 直接拒绝启动，GPT-SoVITS 与 gsv.cpp 仅提示不拦截。权重文件、参考音频与保存目录不在检查范围。
-- **音色包**：支持内置 `soft-child-design-2`、随包 4 个预设音色（复用 GPT-SoVITS 的中文参考音频：`xll`、`dfy`、`female`、`male`，随 npm 包分发、无需额外下载或魔搭）与自建音色包（3–15 秒 WAV + 准确转录，
+- **音色包**：支持内置 `soft-child-design-2`、随包 2 个预设音色（复用 GPT-SoVITS 的中文参考音频：`xll`、`dfy`，随 npm 包分发、无需额外下载或魔搭）与自建音色包（3–15 秒 WAV + 准确转录，
   零样本参考克隆，不训练模型）。音色包 ZIP 与上游 `voice_pack.py` 格式互通；面板支持导入 ZIP 或从 WAV 创建；参考音频可点选或直接拖进文件框，台本为空时会像 GPT-SoVITS 音色/情绪表单一样自动取文件名（不含扩展名）。
   常见 WAV（44.1/48/96 kHz、立体声、8/16/24/32-bit 或 float）在创建音色包与添加 SoftVoice 情绪参考时会**自动下混单声道并重采样为 24 kHz PCM16**，无需手动转格式；标准 24 kHz 单声道 PCM16 原样保留。ZIP 导入仍按上游格式严格校验。
   **参考音频与台本支持中文 / 英语 / 日语**（`voice.json.language` 为 `Chinese` / `English` / `Japanese`，创建表单可选），需与参考音频实际内容一致；上游工具目前仍只接受 `Chinese` 音色包，所以非中文包与上游工具是单向兼容。

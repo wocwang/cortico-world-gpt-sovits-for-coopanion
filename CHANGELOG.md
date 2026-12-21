@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.16.6
+
+- **SoftVoice 预设音色精简**：
+  - 移除 SoftVoice 随包预设 `female` / `male`，仅保留 `xll`、`dfy`；GPT-SoVITS 的 `xll/dfy/female/male` 四个预设不受影响。
+  - 首次读取预设时自动清理旧版本复制到 `<dataDir>/softvoice/voices/` 的 `female-8a3a3d8cf04d` / `male-2a09a33f5afa` 目录、对应情绪清单目录与挂在这两个退役预设上的情绪配置/音频文件。
+  - 若配置里的 `softvoiceVoiceId` 仍指向已退役的 `female` / `male`，自动回退到内置音色 `soft-child-design-2` 并写回空值，避免切到 SoftVoice 时报音色包不可用。
+  - 同步单测、README 与第三方说明；验证：`pnpm typecheck`、599 单测、`pnpm build`、`check:audio`、`describe:extension`、`check:extension` 通过。
+
 ## 0.16.5
 
 - **SoftVoice 参考/情绪 WAV 自动重采样**：

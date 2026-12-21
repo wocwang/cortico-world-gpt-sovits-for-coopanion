@@ -26,7 +26,7 @@ import { cloudProvider, hiddenCloudProviderId, isVolcengineV3Cluster, providerId
 import { findFolders, inspectFolder, isLocalService, probeService } from './gptsovits-folder.ts';
 import { GsvCppServer, gsvSynthesize, inspectGsvDir, type GsvReport, type GsvServerState } from './gsv-cpp.ts';
 import { GsvJob } from './gsv-install.ts';
-import { SoftvoiceServer, createSoftvoicePack, importSoftvoiceZip, inspectSoftvoiceRuntime, listSoftvoicePacks, listSoftvoicePresets, normalizeSoftvoiceRefWav, readSoftvoicePack, removeSoftvoicePack, softvoiceLangFor, softvoiceSpecFingerprint, splitSoftvoiceText, validateSoftvoiceWav, type SoftvoicePackMeta, type SoftvoiceRuntimeReport, type SoftvoiceSnapshot, type SoftvoiceStartSpec } from './softvoice.ts';
+import { SoftvoiceServer, RETIRED_SOFTVOICE_PRESET_KEYS, createSoftvoicePack, importSoftvoiceZip, inspectSoftvoiceRuntime, isRetiredSoftvoicePresetKey, listSoftvoicePacks, listSoftvoicePresets, normalizeSoftvoiceRefWav, readSoftvoicePack, removeSoftvoicePack, softvoiceLangFor, softvoiceSpecFingerprint, splitSoftvoiceText, validateSoftvoiceWav, type SoftvoicePackMeta, type SoftvoiceRuntimeReport, type SoftvoiceSnapshot, type SoftvoiceStartSpec } from './softvoice.ts';
 import { SoftvoiceJob } from './softvoice-install.ts';
 import { defaultCloudVoices, effectiveCloudVoiceId, effectiveCloudVoices, fetchCloudVoices, isOpenAiBase, OPENAI_VOICES, type CloudVoice } from './cloud-voices.ts';
 import { CloudKeyStore } from './secret-store.ts';
@@ -298,7 +298,7 @@ export class GptSovitsWorld implements World {
   private softvoiceSwitching = false;
   private softvoicePendingVoiceKey: string | null = null;
   private softvoiceLastSwitchError: string | null = null;
-  /** 随包预设音色（xll/dfy/female/male）元数据缓存；首次访问时复制到 dataDir。 */
+  /** 随包预设音色（xll/dfy）元数据缓存；首次访问时复制到 dataDir。 */
   private softvoicePresetCache: SoftvoicePackMeta[] | null = null;
   /** 当前 worker 实际运行的 spec；用于配置变更时比较指纹并按需重载。 */
   private softvoiceRunningSpec: SoftvoiceStartSpec | null = null;
@@ -516,9 +516,10 @@ export class GptSovitsWorld implements World {
     return report;
   }
 
-  /** 当前配置选中的 SoftVoice 音色 key；空 = 内置。 */
+  /** 当前配置选中的 SoftVoice 音色 key；空 = 内置；已退役的预设 key 视作内置。 */
   private softvoiceVoiceKey(): string {
-    return (this.cfg.softvoiceVoiceId ?? '').trim();
+    const key = (this.cfg.softvoiceVoiceId ?? '').trim();
+    return isRetiredSoftvoicePresetKey(key) ? '' : key;
   }
 
   /** 当前选中的自建音色包或随包预设（内置或无效返回 null）。 */
@@ -529,9 +530,23 @@ export class GptSovitsWorld implements World {
     return readSoftvoicePack(this.opts.dataDir, key);
   }
 
-  /** 随包内置预设（xll/dfy/female/male）；首次调用把包复制到 dataDir，之后用缓存。 */
+  /** 随包内置预设（xll/dfy）；首次调用把包复制到 dataDir、清理已退役 female/male 残留并修正配置。 */
   private softvoicePresets(): SoftvoicePackMeta[] {
-    this.softvoicePresetCache ??= listSoftvoicePresets(this.opts.dataDir);
+    if (this.softvoicePresetCache === null) {
+      this.softvoicePresetCache = listSoftvoicePresets(this.opts.dataDir);
+      const retired = new Set<string>(RETIRED_SOFTVOICE_PRESET_KEYS);
+      if (retired.has((this.cfg.softvoiceVoiceId ?? '').trim())) {
+        this.opts.persist({ softvoiceVoiceId: '' });
+      }
+      const emotions = this.cfg.emotions ?? [];
+      const removed = emotions.filter((e) => retired.has((e.voice ?? '').trim()));
+      if (removed.length) {
+        for (const e of removed) {
+          try { rmSync(e.audio, { force: true }); } catch { /* 忽略清理失败 */ }
+        }
+        this.opts.persist({ emotions: emotions.filter((e) => !retired.has((e.voice ?? '').trim())) });
+      }
+    }
     return this.softvoicePresetCache;
   }
 
@@ -2483,7 +2498,7 @@ export class GptSovitsWorld implements World {
     return audio;
   }
 
-  /** 接口点名的音色：自定义音色的 id 或名字、预设 id（xll/dfy/female/male）；认不出返回 null。
+  /** 接口点名的音色：自定义音色的 id 或名字、预设 id（xll/dfy）；认不出返回 null。
    *  `warn` 为 false 用于 `voice_desc` 这种描述性文字：对不上就安静地用当前音色。 */
   private voiceByName(name?: string, warn = true): VoiceRef | null {
     const want = (name ?? '').trim().toLowerCase();
@@ -3665,7 +3680,7 @@ export class GptSovitsWorld implements World {
         case 'use': {
           const id = String(args[0] ?? '');
           const cv = selectedCustomVoice(this.cfg.voices ?? [], id);
-          // 预设音色（xll / dfy / female / male）也能从这里直接选中，不必只走配置页。
+          // 预设音色（xll / dfy）也能从这里直接选中，不必只走配置页。
           if (id && !cv && !isPreset(id)) throw new Error('找不到这个自定义音色。');
           this.opts.persist({ voice: { preset: id || DEFAULT_PRESET, name: cv?.name ?? '', audio: cv?.audio ?? '', text: cv?.text ?? '', emotion: '' } });
           // 换成自带权重的音色时，推理模型跟着对齐，并在回执里明确告诉用户。
@@ -4356,7 +4371,7 @@ export interface PanelState {
     /** 当前手动选中的 SoftVoice 情绪 id（自动模式或未选为空）。 */
     emotion: string;
     voices: SoftvoicePackMeta[];
-    /** 随包内置的预设音色（xll / dfy / female / male，中文参考；首次使用时落到 dataDir）。 */
+    /** 随包内置的预设音色（xll / dfy，中文参考；首次使用时落到 dataDir）。 */
     presets: SoftvoicePackMeta[];
     builtin: { key: 'builtin'; name: string };
     lastSwitchError: string | null;
