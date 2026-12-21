@@ -1,6 +1,6 @@
 # 当前状态快照
 
-生成时间：2026-12-21T07:32:24.022Z
+生成时间：2026-12-21T07:56:57.204Z
 仓库：D:\Users\HW W\Documents\pr-gpt-sovits\repo
 
 ## 版本
@@ -11,14 +11,14 @@
 ## 提交
 
 ```
+314e99b fix(softvoice): warm up worker and filter service settings by engine
+ffb0e97 docs(state): refresh snapshot after path warning and voice tab update
 614b37e feat(webui): add global local-path warnings and SoftVoice voice tab
 7426187 docs(state): refresh snapshot after 0.16.0 install
 cff8eeb chore(release): 0.16.0 SoftVoice P1 with ASCII path prompt
 66cc575 docs(softvoice): update metadata, readme and extension describe
 a277af4 feat(webui): add SoftVoice engine panel and voice pack UI
 2dd13c4 feat(softvoice): add pack actions, switching transaction and config reload
-d7cdfba feat(softvoice): add P1 core, worker, runtime download and world playback
-9cee4ca chore(release): set English display name to Voice-All-in-one (0.15.1)
 ```
 
 ## 工作树
@@ -30,7 +30,7 @@ d7cdfba feat(softvoice): add P1 core, worker, runtime download and world playbac
 ## 本机安装
 
 - 已装版本：**0.16.0**（与工作区一致）
-- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-21T07:29:08.364Z）
+- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-21T07:45:48.319Z）
 
 ## 宿主配置（gpt-sovits）
 
