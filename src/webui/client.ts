@@ -78,6 +78,7 @@ const voicePanel: WebUiPanel = {
         if (!v) return;
         if (v === 'none') void call('setEngine', ['none']);
         else if (v === 'local:gsv') void call('setEngine', ['local', { localBackend: 'gsv-cpp' }]);
+        else if (v === 'local:softvoice') void call('setEngine', ['local', { localBackend: 'softvoice' }]);
         else void call('setEngine', [v, { localBackend: 'torch' }]);
       },
     });
@@ -86,6 +87,7 @@ const voicePanel: WebUiPanel = {
       ['none', t.engineNone],
       ['local', t.engineLocal],
       ['local:gsv', t.engineLocalGsv],
+      ['local:softvoice', t.engineLocalSoftvoice],
       ['cloud', t.engineCloud],
     ] as const) {
       const option = ui.h('option', null, label);
@@ -173,10 +175,12 @@ const voicePanel: WebUiPanel = {
     const labelOf = (item: UsageItem) => (item.kind === 'weights' ? t.weightsBase
       : item.kind === 'gsv' ? t.usageGsv
         : item.kind === 'gsv-partial' ? t.usageGsvPartial
-          : item.kind === 'partial' ? t.runtimePartial
-            : item.kind === 'stale' ? t.runtimeStale
-              : item.id === 'cuda' ? t.runtimeCuda
-                : item.id === 'rocm' ? t.runtimeRocm : t.runtimeCpu);
+          : item.kind === 'softvoice' ? t.usageSoftvoice
+            : item.kind === 'softvoice-partial' ? t.usageSoftvoicePartial
+              : item.kind === 'partial' ? t.runtimePartial
+                : item.kind === 'stale' ? t.runtimeStale
+                  : item.id === 'cuda' ? t.runtimeCuda
+                    : item.id === 'rocm' ? t.runtimeRocm : t.runtimeCpu);
 
     const itemSize = (item: UsageItem) => `${item.estimated ? '≈' : ''}${sizeText(item.bytes)}`;
 
@@ -540,10 +544,145 @@ const voicePanel: WebUiPanel = {
       } catch { /* 选择器不可用：保留手动输入 */ }
     }
 
+    // ---- SoftVoice（轻核语音，实验）：只有选中「本地 · SoftVoice」时显示
+    const sfSec = ui.section(t.sfTitle, t.sfHint);
+    const sfNote = ui.h('div', 'gsv-detail');
+    const sfDirBox = ui.h('div', 'gsv-cfg');
+    const sfDirInput = ui.input({ placeholder: t.sfRuntimeDirPh });
+    const sfDirActs = ui.actions();
+    const sfChooseDir = ui.button(t.sfChooseDir, { size: 'sm', onClick: () => void pickSfDir() });
+    const sfCheckBtn = ui.button(t.sfCheck, { size: 'sm', onClick: () => void inspectSfDir() });
+    const sfSaveBtn = ui.button(t.sfSave, { size: 'sm', onClick: () => void call('softvoiceSetDir', [sfDirInput.value]) });
+    const sfInspectNote = ui.h('div', 'gsv-detail');
+    sfDirActs.append(sfChooseDir, sfCheckBtn, sfSaveBtn);
+    sfDirBox.append(ui.h('div', 'gsv-detail', t.sfRuntimeDir), sfDirInput, sfDirActs, sfInspectNote);
+
+    const sfDownloadBox = ui.h('div', 'gsv-cfg');
+    const sfInstallBtn = ui.button(t.sfDownload, { variant: 'primary', size: 'sm', onClick: () => void call('softvoiceInstall') });
+    const sfReinstallBtn = ui.button(t.sfReinstall, {
+      size: 'sm',
+      onClick: () => {
+        void (async () => {
+          if (!(await ui.confirm({ title: t.sfReinstall, body: t.sfReinstallConfirm }))) return;
+          await call('softvoiceReinstall');
+        })();
+      },
+    });
+    const sfCancelBtn = ui.button(t.sfCancelDownload, { size: 'sm', onClick: () => void call('softvoiceCancelInstall') });
+    const sfDownloadActs = ui.actions();
+    sfDownloadActs.append(sfInstallBtn, sfReinstallBtn, sfCancelBtn);
+    const sfJobNote = ui.h('div', 'gsv-detail');
+    sfJobNote.hidden = true;
+    sfDownloadBox.append(ui.h('div', 'gsv-detail', t.sfDownloadNote), sfDownloadActs, sfJobNote);
+
+    const sfRows = ui.h('div');
+    const sfServiceRow = row(t.sfStatus, sfRows);
+    const sfStartBtn = ui.button(t.sfStart, { size: 'sm', onClick: () => void call('softvoiceStart') });
+    const sfStopBtn = ui.button(t.sfStop, { size: 'sm', onClick: () => void call('softvoiceStop') });
+    const sfRestartBtn = ui.button(t.sfRestart, { size: 'sm', onClick: () => void call('softvoiceRestart') });
+    sfServiceRow.acts.append(sfStartBtn, sfStopBtn, sfRestartBtn);
+    const sfSwitchNote = ui.h('div', 'gsv-detail');
+    sfSwitchNote.hidden = true;
+
+    const sfVoicesBox = ui.h('div', 'gsv-cfg');
+    const sfVoiceList = ui.h('div');
+    const sfImportInput = ui.input({});
+    sfImportInput.type = 'file';
+    sfImportInput.accept = '.zip,application/zip';
+    const sfImportBtn = ui.button(t.sfImportBtn, { size: 'sm', onClick: () => void importSfZip() });
+    const sfImportActs = ui.actions();
+    sfImportActs.append(ui.h('span', 'gsv-detail', t.sfImportZip), sfImportInput, sfImportBtn);
+
+    const sfCreateBox = ui.h('div', 'gsv-cfg');
+    const sfCreateWav = ui.input({});
+    sfCreateWav.type = 'file';
+    sfCreateWav.accept = '.wav,audio/wav';
+    const sfCreateName = ui.input({ placeholder: t.sfCreateNamePh });
+    const sfCreateId = ui.input({ placeholder: t.sfCreateIdPh });
+    const sfCreateText = ui.textarea({ placeholder: t.sfCreateTextPh });
+    sfCreateText.rows = 2;
+    const sfCreateBtn = ui.button(t.sfCreateBtn, { variant: 'primary', size: 'sm', onClick: () => void createSfPack() });
+    const sfCreateActs = ui.actions();
+    sfCreateActs.append(sfCreateBtn);
+    sfCreateBox.append(
+      ui.h('div', 'gsv-detail', t.sfCreateTitle),
+      ui.field(t.sfCreateWav, sfCreateWav),
+      ui.field(t.sfCreateName, sfCreateName),
+      ui.field(t.sfCreateText, sfCreateText),
+      ui.field(t.sfCreateId, sfCreateId),
+      sfCreateActs,
+    );
+    sfVoicesBox.append(ui.h('div', 'gsv-detail', t.sfVoices), sfVoiceList, sfImportActs, sfCreateBox, ui.h('div', 'gsv-detail gsv-warn', t.sfVoiceHint));
+
+    sfSec.append(sfNote, sfDirBox, sfDownloadBox, sfRows, sfSwitchNote, sfVoicesBox);
+    sfSec.hidden = true;
+
+    const readFileB64 = (file: File): Promise<string> => new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const value = String(reader.result ?? '');
+        resolve(value.includes(',') ? value.slice(value.indexOf(',') + 1) : value);
+      };
+      reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'));
+      reader.readAsDataURL(file);
+    });
+
+    async function pickSfDir(): Promise<void> {
+      if (typeof ctx.pickPath !== 'function') return;
+      try {
+        const picked = await ctx.pickPath({ kind: 'directory', title: t.sfChooseDir, currentPath: sfDirInput.value.trim() || undefined });
+        if (!picked) return;
+        sfDirInput.value = picked;
+        await call('softvoiceSetDir', [picked]);
+      } catch { /* 选择器不可用：保留手动输入 */ }
+    }
+
+    async function inspectSfDir(): Promise<void> {
+      try {
+        const report = await ctx.invoke<PanelState['softvoice']['runtime']>('softvoiceInspect', [sfDirInput.value.trim()]);
+        if (!report) { sfInspectNote.textContent = t.sfRuntimeMissing; return; }
+        sfInspectNote.textContent = report.ok ? t.sfRuntimeReady(report.root)
+          : report.full === false ? t.sfRuntimeSlim(report.problem ?? '') : report.problem ?? '';
+        sfInspectNote.classList.toggle('gsv-bad', !report.ok);
+      } catch (err) {
+        sfInspectNote.textContent = errText(err);
+        sfInspectNote.classList.add('gsv-bad');
+      }
+    }
+
+    async function importSfZip(): Promise<void> {
+      const file = sfImportInput.files?.[0];
+      if (!file) { msg.textContent = t.sfImportZip; msg.classList.add('bad'); return; }
+      try {
+        const b64 = await readFileB64(file);
+        await call('softvoiceImport', [file.name, b64]);
+        sfImportInput.value = '';
+      } catch (err) {
+        msg.textContent = errText(err);
+        msg.classList.add('bad');
+      }
+    }
+
+    async function createSfPack(): Promise<void> {
+      const file = sfCreateWav.files?.[0];
+      if (!file) { msg.textContent = t.sfCreateWav; msg.classList.add('bad'); return; }
+      try {
+        const b64 = await readFileB64(file);
+        await call('softvoiceCreate', [b64, sfCreateName.value, sfCreateText.value, sfCreateId.value]);
+        sfCreateWav.value = '';
+        sfCreateName.value = '';
+        sfCreateText.value = '';
+        sfCreateId.value = '';
+      } catch (err) {
+        msg.textContent = errText(err);
+        msg.classList.add('bad');
+      }
+    }
+
     // 未选引擎时整组本地设置隐藏；msg 留在外面，引擎相关的报错仍能看到。
     const localBox = ui.h('div');
     localBox.append(setup, status, models);
-    ctx.root.append(engineSec, gsvSec, localBox, test, restartBar, msg);
+    ctx.root.append(engineSec, gsvSec, sfSec, localBox, test, restartBar, msg);
 
     const setPill = (el: HTMLElement, label: string, tone: 'on' | 'off' | 'warn' | 'bad') => {
       el.textContent = label;
@@ -561,22 +700,133 @@ const voicePanel: WebUiPanel = {
       }
     };
 
+    function renderSf(s: PanelState): void {
+      const sf = s.softvoice;
+      if (document.activeElement !== sfDirInput && sfDirInput.value !== sf.configuredDir) sfDirInput.value = sf.configuredDir;
+      sfNote.textContent = sf.platformSupported ? '' : t.sfPlatformUnsupported;
+      sfNote.classList.toggle('gsv-bad', !sf.platformSupported);
+      const report = sf.runtime;
+      if (!sf.dir) sfInspectNote.textContent = t.sfRuntimeMissing;
+      else if (!report) sfInspectNote.textContent = t.sfRuntimeMissing;
+      else if (report.ok) sfInspectNote.textContent = t.sfRuntimeReady(report.root);
+      else if (report.full === false) sfInspectNote.textContent = t.sfRuntimeSlim(report.problem ?? '');
+      else sfInspectNote.textContent = report.problem ?? '';
+      sfInspectNote.classList.toggle('gsv-bad', !!report && !report.ok);
+
+      const job = sf.job;
+      const working = job.phase === 'working';
+      const installed = !!report?.ok;
+      const managedReady = job.phase === 'ready';
+      sfInstallBtn.hidden = working || installed || managedReady;
+      sfReinstallBtn.hidden = working || !!sf.configuredDir || (!installed && !managedReady);
+      sfCancelBtn.hidden = !working;
+      if (working) {
+        sfJobNote.hidden = false;
+        sfJobNote.classList.remove('gsv-bad');
+        const totalBytes = job.total || job.bytes;
+        sfJobNote.textContent = `${t.sfInstalling} ${sizeText(job.done)} / ${sizeText(totalBytes)}${job.detail ? ` · ${job.detail}` : ''}`;
+      } else if (job.phase === 'error' && !installed) {
+        sfJobNote.hidden = false;
+        sfJobNote.classList.add('gsv-bad');
+        sfJobNote.textContent = t.sfDownloadFailed(job.detail ?? '');
+      } else {
+        sfJobNote.hidden = true;
+        sfJobNote.classList.remove('gsv-bad');
+      }
+
+      const sv = sf.server;
+      if (sf.switching) setPill(sfServiceRow.pill, t.sfSwitching, 'warn');
+      else if (sv.phase === 'ready' && sv.warmed) setPill(sfServiceRow.pill, t.sfPhaseReady, 'on');
+      else if (sv.phase === 'starting' || sv.warming) setPill(sfServiceRow.pill, sv.warming ? t.warming : t.starting, 'warn');
+      else if (sv.phase === 'error') setPill(sfServiceRow.pill, t.error, 'bad');
+      else setPill(sfServiceRow.pill, t.sfPhaseStopped, 'off');
+      sfServiceRow.detail.textContent = sf.switching
+        ? (sf.pendingVoiceKey ? `${t.sfSwitching} (${sf.pendingVoiceKey})` : t.sfSwitching)
+        : sv.phase === 'ready' && sv.startMs ? `${t.sfPhaseReady} · ${t.startMs(Math.round(sv.startMs / 1000))}` : sv.detail ?? '';
+      const busy = sf.switching || working;
+      sfStartBtn.hidden = sv.phase === 'ready' || sv.phase === 'starting';
+      sfStopBtn.hidden = sv.phase === 'stopped';
+      sfRestartBtn.hidden = sv.phase === 'stopped' && !installed;
+      sfStartBtn.disabled = busy || !sf.platformSupported;
+      sfStopBtn.disabled = sf.switching;
+      sfRestartBtn.disabled = busy || !sf.platformSupported;
+      sfSwitchNote.hidden = !sf.lastSwitchError;
+      if (sf.lastSwitchError) {
+        sfSwitchNote.textContent = sf.lastSwitchError;
+        sfSwitchNote.classList.add('gsv-bad');
+      }
+
+      sfVoiceList.replaceChildren();
+      const currentKey = sf.voiceKey || 'builtin';
+      const canUse = !busy && sf.platformSupported;
+      const confirmUse = (key: string, name: string): void => {
+        if (!canUse) return;
+        void (async () => {
+          if (!(await ui.confirm({ title: t.sfSwitchConfirmTitle, body: `${t.sfSwitchConfirm}\n\n${name}` }))) return;
+          await call('softvoiceUseVoice', [key]);
+        })();
+      };
+      const addVoiceRow = (key: string, name: string, detail: string, valid: boolean, current: boolean, problem?: string | null): void => {
+        const line = ui.h('div', 'gsv-row');
+        const pill = ui.h('span', 'gsv-pill');
+        const acts = ui.h('span', 'gsv-acts');
+        line.append(ui.h('span', 'gsv-name', name), pill, ui.h('span', 'gsv-detail', problem ? `${detail} · ${problem}` : detail), acts);
+        sfVoiceList.append(line);
+        if (!valid) setPill(pill, t.sfVoiceInvalid, 'bad');
+        else setPill(pill, current ? t.sfVoiceCurrent : t.sfVoiceUnused, current ? 'on' : 'off');
+        if (!current) {
+          const useBtn = ui.button(t.sfUseVoice, {
+            size: 'sm',
+            onClick: () => { useBtn.disabled = true; confirmUse(key, name); },
+          });
+          useBtn.disabled = !canUse || !valid;
+          acts.append(useBtn);
+        }
+        if (key !== 'builtin') {
+          const rmBtn = ui.button(t.sfRemoveVoice, {
+            size: 'sm',
+            onClick: () => { rmBtn.disabled = true; void call('softvoiceRemoveVoice', [key]); },
+          });
+          rmBtn.disabled = busy || current || !valid;
+          acts.append(rmBtn);
+        }
+      };
+      addVoiceRow('builtin', t.sfBuiltin, 'soft-child-design-2', true, currentKey === 'builtin');
+      for (const v of sf.voices) {
+        addVoiceRow(v.key, v.name || v.id, `${v.id} · ${v.duration.toFixed(1)}s${v.frames ? ` · ${v.frames} 帧` : ''}${v.hasFeatures ? '' : ' · 特征未生成'}`, v.valid, currentKey === v.key, v.problem);
+      }
+      if (!sf.voices.length) sfVoiceList.append(ui.h('div', 'gsv-detail', t.sfVoiceEmpty));
+      sfImportInput.disabled = busy || !sf.platformSupported;
+      sfImportBtn.disabled = busy || !sf.platformSupported;
+      sfCreateWav.disabled = busy || !sf.platformSupported;
+      sfCreateName.disabled = busy || !sf.platformSupported;
+      sfCreateText.disabled = busy || !sf.platformSupported;
+      sfCreateId.disabled = busy || !sf.platformSupported;
+      sfCreateBtn.disabled = busy || !sf.platformSupported;
+    }
+
     function render(s: PanelState) {
       state = s;
       // 引擎：未选择时只留顶部提示；选好后只显示所选引擎的设置。
       const gsv = s.engine === 'local' && s.localBackend === 'gsv-cpp';
-      engineSel.value = gsv ? 'local:gsv' : (s.engine ?? '');
+      const softvoice = s.engine === 'local' && s.localBackend === 'softvoice';
+      engineSel.value = softvoice ? 'local:softvoice' : gsv ? 'local:gsv' : (s.engine ?? '');
+      for (const option of Array.from(engineSel.options)) {
+        if (option.value === 'local:softvoice') option.hidden = s.platform !== 'win32';
+      }
       // 关闭后整行（含「不再提醒」入口）一起隐藏；恢复走配置页的「显示引擎推荐」。不启用时没有可推荐的引擎。
       engineRecommend.hidden = !s.recommendHints || s.engine === 'none';
       engineRecommendText.textContent = recommendText(s.recommend);
       engineUnset.hidden = s.engine !== null;
       engineDisabled.hidden = s.engine !== 'none';
-      localBox.hidden = s.engine !== 'local' || gsv;
+      localBox.hidden = s.engine !== 'local' || gsv || softvoice;
       gsvSec.hidden = !gsv;
-      // 试听对两个本地后端都可用；云端与未选择时不显示。
+      sfSec.hidden = !softvoice;
+      // 试听对三个本地后端都可用；云端与未选择时不显示。
       test.hidden = s.engine !== 'local';
       renderStats(statsRow, s.stats);
       streamCheck.setChecked(s.streamingOff);
+      if (softvoice) renderSf(s);
       if (gsv) {
         renderStats(gsvStatsRow, s.stats);
         const g = s.gsv;
@@ -635,7 +885,7 @@ const voicePanel: WebUiPanel = {
       if (!setupReady) setupExpanded = false;
       setupNow.textContent = t.setupCurrent(setupPath ? `${setupLabel} · ${setupPath}` : setupLabel);
       syncSetup();
-      const bad = s.engine === 'cloud' || s.engine === 'none' || gsv ? null : s.mismatch;
+      const bad = s.engine === 'cloud' || s.engine === 'none' || gsv || softvoice ? null : s.mismatch;
       engineMismatch.hidden = !bad;
       if (bad) engineMismatch.textContent = t.modelMismatch(modelLabel(bad.want), modelLabel(bad.current));
       // 推理档
@@ -699,7 +949,7 @@ const voicePanel: WebUiPanel = {
       // 页脚条：只在本地引擎运行/异常时出现；启动中/预热中保持禁用并给出文案。
       const starting = sv.phase === 'starting' || sv.warming;
       if (restartLock && Date.now() - restartLock > 1500 && !starting) restartLock = 0;
-      restartBar.hidden = gsv || s.engine !== 'local' || s.backend === 'remote' || sv.phase === 'stopped';
+      restartBar.hidden = gsv || softvoice || s.engine !== 'local' || s.backend === 'remote' || sv.phase === 'stopped';
       restartBtn.disabled = !!restartLock || starting;
       restartNote.hidden = !starting && sv.phase !== 'error';
       restartNote.textContent = starting
@@ -810,6 +1060,8 @@ const voicesPanel: WebUiPanel = {
     const disabledNote = ui.h('div', 'gsv-detail', t.engineDisabledVoices);
     // 推理模型与当前音色权重的版本冲突：保存不再拦，但这里要看得见。
     const mismatchNote = ui.h('div', 'gsv-detail');
+    const sfVoicesNote = ui.h('div', 'gsv-detail', t.sfVoicesInVoicePanel);
+    sfVoicesNote.hidden = true;
 
     // 旧宿主没有 foldSheet 时退回普通卡，不白屏。
     const foldSheet = (ui as unknown as {
@@ -1405,13 +1657,15 @@ const voicesPanel: WebUiPanel = {
     function renderCloud(s: PanelState): void {
       const c = s.cloud;
       // 没选引擎 / 不启用时两张卡都不显示，只留提示。
+      const softvoice = s.engine === 'local' && s.localBackend === 'softvoice';
       unsetNote.hidden = s.engine !== null;
       disabledNote.hidden = s.engine !== 'none';
-      localCard.el.hidden = s.engine !== 'local';
+      localCard.el.hidden = s.engine !== 'local' || softvoice;
       cloudCard.el.hidden = s.engine !== 'cloud';
+      sfVoicesNote.hidden = !softvoice;
       // 台词设置对本地和云端都生效，选了引擎才显示；不启用时整组隐藏。
       speechCard.el.hidden = s.engine === null || s.engine === 'none';
-      const bad = s.engine === 'cloud' || s.engine === 'none' || (s.engine === 'local' && s.localBackend === 'gsv-cpp') ? null : s.mismatch;
+      const bad = s.engine === 'cloud' || s.engine === 'none' || (s.engine === 'local' && s.localBackend === 'gsv-cpp') || softvoice ? null : s.mismatch;
       mismatchNote.hidden = !bad;
       if (bad) mismatchNote.textContent = t.modelMismatch(modelLabel(bad.want), modelLabel(bad.current));
       const summary = cloudSummary(s, t);
@@ -1580,7 +1834,7 @@ const voicesPanel: WebUiPanel = {
     void refresh();
     ctx.interval(() => void refresh(), 1000);
 
-    ctx.root.append(mismatchNote, unsetNote, disabledNote, localCard.el, cloudCard.el, speechCard.el, msg);
+    ctx.root.append(mismatchNote, unsetNote, disabledNote, sfVoicesNote, localCard.el, cloudCard.el, speechCard.el, msg);
   },
 };
 
