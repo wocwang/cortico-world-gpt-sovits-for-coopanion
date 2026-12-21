@@ -8,6 +8,7 @@
   - 推荐与统计：`RecommendChoice` 新增 `softvoice`；Windows + 完整运行时 + 当前音色可用时先验优先 SoftVoice；SoftVoice 实测 RTF 高于 0.95 时建议降级到 gsv.cpp（无则云端），其他本地引擎偏慢且 SoftVoice 可用时建议 SoftVoice；引擎/本地后端/SoftVoice 可用性/音色变化时重建推荐；仍绝不自动切换引擎。面板统计行注明缓存命中与冷启动不计入 RTF；配置 `textLang` 为 yue/ko 且选中 SoftVoice 时在引擎区显示警告。
   - softvoice-stream 剩余细节：复用/移植 `complete_native_piece`（含拉丁字母的悬空逗号/冒号/分号补句号，纯中文片段不变）；worker 设为低于普通优先级（`BELOW_NORMAL_PRIORITY_CLASS`）；模型/DLL 的 SHA256 校验回执缓存到插件数据目录 `softvoice/verify-cache`（不写只读运行时目录），缩短重启/休眠唤醒。
   - 基准脚本 `pnpm bench:softvoice` 支持 `--lang zh|en|ja` 与 `--rounds`（第二轮倒序抵消顺序偏差），输出 firstMs/onsetMs 中位数与缓存命中。
+  - 引擎下拉选项与「语音引擎」下说明文案补充 SoftVoice 优点（低延迟、中/英/日、自定义音色）与模型/运行条件说明。
   - 评估后暂不启用：低功耗休眠只卸载模型（现有停进程休眠释放更彻底，保留为兜底）；自适应播放缓冲（默认仍走 gate fast / 零预缓冲，`stable` 可按需抗欠载）。
 - 单测 588 例通过；`pnpm typecheck`、`pnpm build`、`check:audio`、`describe:extension`、`check:extension` 通过。
 - **SoftVoice P2 低延迟三件（fast 预设）**：
