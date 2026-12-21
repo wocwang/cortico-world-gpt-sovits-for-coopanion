@@ -1,16 +1,17 @@
 # 当前状态快照
 
-生成时间：2026-12-21T12:45:37.829Z
+生成时间：2026-12-21T12:55:23.217Z
 仓库：D:\Users\HW W\Documents\pr-gpt-sovits\repo
 
 ## 版本
 
-- 工作区：**0.16.0**（package.json）
+- 工作区：**0.16.1**（package.json）
 - npm latest：**0.15.1**（与工作区不同）
 
 ## 提交
 
 ```
+8a80261 feat(softvoice): mirror runtimes on ModelScope and support optional portable runtime
 f500772 feat(ui): credit SoftVoice Stream upstream in SoftVoice panel
 e7d6250 feat(softvoice): add bundled preset voices from GPT-SoVITS references
 c85e63a feat(ui): make engine options and hint concise
@@ -18,30 +19,20 @@ c85e63a feat(ui): make engine options and hint concise
 d0c0ad7 chore(release): fold SoftVoice P1-P3 into 0.16.0
 5249fd0 docs(state): refresh snapshot after 0.18.0 install
 c7e839a chore(release): 0.18.0 SoftVoice P3 metadata
-4713828 feat(softvoice): add P3 languages, recommendation and upstream optimizations
 ```
 
 ## 工作树
 
 - `M CHANGELOG.md`
-- ` M README.md`
 - ` M TODO.md`
-- ` M src/catalog.ts`
-- ` M src/i18n.ts`
-- ` M src/softvoice-install.ts`
-- ` M src/softvoice.ts`
-- ` M src/webui/client.ts`
-- ` M src/world.ts`
-- ` M tests/softvoice-world.test.ts`
-- ` M tests/softvoice.test.ts`
-- ` M vendor/softvoice/worker.py`
+- ` M package.json`
 - `?? AGENTS.md`（别的工具生成的，未跟踪）
 - `?? CLAUDE.md`（别的工具生成的，未跟踪）
 - `?? scripts/tmp-breeze-check.ts`
 
 ## 本机安装
 
-- 已装版本：**0.16.0**（与工作区一致）
+- 已装版本：**0.16.1**（与工作区一致）
 - 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-21T12:23:09.758Z）
 
 ## 宿主配置（gpt-sovits）

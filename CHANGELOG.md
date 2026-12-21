@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.16.1
+
+- **SoftVoice 预设音色与魔搭镜像**：
+  - 随包新增 4 个 SoftVoice 内置预设音色：复用随包中文参考音频 `xll`、`dfy`（48→24 kHz 重采样）、`female`、`male`（零样本克隆，不训练；与 GPT-SoVITS 同参考但模型不同，听感需自行试听）；首次使用时复制到 `dataDir/softvoice/voices/`，不可删除，无需联网/魔搭。
+  - 新建魔搭仓库 `wocwang/softvoice-for-coopanion`，上传完整运行时整包（`softvoice-0.5.8-full-win-x64.zip`，约 1.27 GB）与上游便携包（`coopanion-local-voice-0.5.8-windows-x64.zip`，约 1.17 GB）。安装器首选下载完整整包，失败自动退回「便携包 + hf-mirror 完整模型」旧流程；新增可选「下载便携版」（固定音色，仅内置音色）与独立托管目录 `0.5.8-portable/`，worker 支持便携运行时内置音色；完整版/便携版在「已安装模型」里可分别删除。
+  - 引擎下拉选项与「语音引擎」下说明文案精简为一眼区分 PyTorch / gsv.cpp / SoftVoice / 云端；选中 SoftVoice 后语音页底部增加鸣谢并链接上游项目 `https://github.com/Kpect10086/softvoice-stream`。
+  - 单测 590 例通过；`pnpm typecheck`、`pnpm build`、`check:audio`、`describe:extension`、`check:extension` 通过。
+
 ## 0.16.0
 
 - **SoftVoice P3 语言与推荐整合**：
