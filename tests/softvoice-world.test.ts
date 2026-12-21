@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { GPT_SOVITS_DEFAULTS, type GptSovitsConfigSection } from '../src/config.ts';
 import { stateWords } from '../src/i18n.ts';
 import { parseWavHeader } from '../src/synth.ts';
+import { wavBytes } from '../src/wav.ts';
 import { GptSovitsWorld } from '../src/world.ts';
 
 const dirs: string[] = [];
@@ -57,6 +58,7 @@ interface FakeSoftvoice {
   synthChunks: Buffer[];
   synthErrors: Array<Error | null>;
   synthRetried: boolean;
+  failVoiceKeys: Set<string>;
   state(): FakeSoftvoiceState;
   snapshot(): FakeSoftvoiceState & { health: null; tail: string[] };
   output(): string[];
@@ -72,7 +74,7 @@ interface FakeSoftvoice {
 function makeFake(): FakeSoftvoice {
   const fake: FakeSoftvoice = {
     spec: [], startCalls: 0, stopCalls: 0, synthCalls: [], synthChunks: [Buffer.from([0x01, 0x00, 0x02, 0x00])],
-    synthErrors: [], synthRetried: false,
+    synthErrors: [], synthRetried: false, failVoiceKeys: new Set<string>(),
     st: { phase: 'stopped', url: null, pid: null, detail: null, startMs: null, voiceKey: 'builtin', voiceName: null, frames: null },
     state() { return { ...fake.st }; },
     snapshot() { return { ...fake.st, health: null, tail: [] }; },
@@ -80,9 +82,17 @@ function makeFake(): FakeSoftvoice {
     async start(spec) {
       fake.startCalls++;
       fake.spec.push(spec);
+      const voiceKey = String(spec.voiceKey ?? 'builtin');
+      if (fake.failVoiceKeys.has(voiceKey)) {
+        fake.st = {
+          phase: 'error', url: null, pid: null, detail: `candidate failed: ${voiceKey}`, startMs: null,
+          voiceKey, voiceName: null, frames: null,
+        };
+        return;
+      }
       fake.st = {
         phase: 'ready', url: 'http://127.0.0.1:9999', pid: 123, detail: null, startMs: 10,
-        voiceKey: String(spec.voiceKey ?? 'builtin'), voiceName: 'soft-child-design-2', frames: 55,
+        voiceKey, voiceName: 'soft-child-design-2', frames: 55,
         ...(fake.readyState ?? {}),
       };
     },
@@ -318,5 +328,116 @@ describe('SoftVoice 播放与 HTTP /tts 链路', () => {
       synthesizeForApi: (job: { text: string }, signal: AbortSignal) => Promise<unknown>;
     }).synthesizeForApi({ text: '有缓存重试' }, new AbortController().signal);
     expect(w.panelState().stats.samples).toBe(0);
+  });
+});
+
+function voiceWav(seconds = 4): Buffer {
+  const pcm = Buffer.alloc(24_000 * seconds * 2);
+  for (let i = 0; i < pcm.length; i += 2) pcm.writeInt16LE(i % 4 === 0 ? 1200 : -1200, i);
+  return wavBytes(pcm, 24_000);
+}
+
+describe('SoftVoice 音色包、切换事务与配置重载', () => {
+  it('从 WAV 创建 / 导入 / 删除音色包，激活包拒绝删除', async () => {
+    const { w, cfg, fake } = readyWorld();
+    const b64 = voiceWav().toString('base64');
+    const created = await w.invoke('voice', 'softvoiceCreate', [b64, '小雨', '今天也辛苦啦。', 'xiaoyu']) as {
+      softvoice: { voices: Array<{ key: string; name: string; valid: boolean }> };
+    };
+    const pack = created.softvoice.voices.find((v) => v.key.startsWith('xiaoyu-'))!;
+    expect(pack).toBeTruthy();
+    expect(created.softvoice.voices[0]).toMatchObject({ key: pack.key, name: '小雨', valid: true });
+
+    fake.failVoiceKeys.clear();
+    const switched = await w.invoke('voice', 'softvoiceUseVoice', [pack.key]) as {
+      softvoice: { activeVoiceKey: string; lastSwitchError: string | null; switching: boolean };
+    };
+    expect(cfg.softvoiceVoiceId).toBe(pack.key);
+    expect(fake.spec.at(-1)).toMatchObject({ voiceKey: pack.key });
+    expect(switched.softvoice.activeVoiceKey).toBe(pack.key);
+    expect(switched.softvoice.lastSwitchError).toBeNull();
+    expect(switched.softvoice.switching).toBe(false);
+
+    await expect(w.invoke('voice', 'softvoiceRemoveVoice', [pack.key])).rejects.toThrow(/不能删除|激活/);
+    await w.invoke('voice', 'softvoiceUseVoice', ['builtin']);
+    expect(cfg.softvoiceVoiceId).toBe('');
+    await w.invoke('voice', 'softvoiceRemoveVoice', [pack.key]);
+    expect(w.panelState().softvoice.voices).toHaveLength(0);
+  });
+
+  it('切换失败回退旧音色、配置不变；两者都失败进入 error', async () => {
+    const { w, cfg, fake } = readyWorld();
+    const b64 = voiceWav().toString('base64');
+    const created = await w.invoke('voice', 'softvoiceCreate', [b64, '小雨', '今天也辛苦啦。', 'xiaoyu']) as {
+      softvoice: { voices: Array<{ key: string }> };
+    };
+    const key = created.softvoice.voices[0]!.key;
+
+    // 候选失败、旧音色恢复成功：配置保持旧值，状态可用并给出回退提示。
+    fake.failVoiceKeys.add(key);
+    const rollback = await w.invoke('voice', 'softvoiceUseVoice', [key]) as {
+      softvoice: { lastSwitchError: string | null };
+    };
+    expect(cfg.softvoiceVoiceId).toBe('');
+    expect(fake.spec.at(-1)).toMatchObject({ voiceKey: 'builtin' });
+    expect(rollback.softvoice.lastSwitchError).toContain('回退');
+    expect(w.envPromptVars()['sovits.state']).toBe(stateWords('zh').available);
+
+    // 新旧都失败：配置不变，进入明确 error。
+    fake.failVoiceKeys.add('builtin');
+    const failed = await w.invoke('voice', 'softvoiceUseVoice', [key]) as {
+      softvoice: { lastSwitchError: string | null };
+    };
+    expect(cfg.softvoiceVoiceId).toBe('');
+    expect(failed.softvoice.lastSwitchError).toContain('未能恢复');
+    expect(w.envPromptVars()['sovits.state']).toContain('切换失败');
+  });
+
+  it('切换中拒绝新句与再次切换', async () => {
+    const { w, fake } = readyWorld();
+    (w as unknown as { softvoiceSwitching: boolean }).softvoiceSwitching = true;
+    const tool = w.tools().find((t) => t.name === 'sovits_speak')!;
+    const out = await tool.handler({ text: '你好' }, {} as never) as { text: string; failed?: boolean };
+    expect(out.failed).toBe(true);
+    expect(out.text).toContain('正在切换');
+    await expect(w.invoke('voice', 'softvoiceUseVoice', ['builtin'])).rejects.toThrow(/正在切换/);
+    expect(fake.synthCalls).toHaveLength(0);
+  });
+
+  it('setEngine 接受 softvoice，并停掉其他本机引擎', async () => {
+    const { w, cfg, fake } = readyWorld();
+    await w.invoke('voice', 'setEngine', ['local', { localBackend: 'torch' }]);
+    expect(cfg.localBackend).toBe('torch');
+    expect(fake.stopCalls).toBeGreaterThan(0);
+    await w.invoke('voice', 'setEngine', ['local', { localBackend: 'softvoice' }]);
+    expect(cfg.localBackend).toBe('softvoice');
+    expect(w.panelState().localBackend).toBe('softvoice');
+  });
+
+  it('配置指纹变化会防抖重载 worker', async () => {
+    const { w, cfg, fake } = readyWorld();
+    await w.invoke('voice', 'start', []);
+    await waitFor(() => fake.startCalls === 1 && w.panelState().softvoice.server.phase === 'ready');
+    cfg.softvoiceRefPadFrames = 8;
+    w.panelState();
+    await waitFor(() => fake.startCalls === 2, 2000);
+    expect(fake.spec.at(-1)).toMatchObject({ refPadFrames: 8 });
+    expect(w.panelState().softvoice.server.phase).toBe('ready');
+  });
+
+  it('下载动作接到 SoftvoiceJob（安装 / 取消 / 重装）', async () => {
+    const { w } = readyWorld();
+    const calls: string[] = [];
+    (w as unknown as { softvoiceJob: unknown }).softvoiceJob = {
+      install: async (force?: boolean) => { calls.push(force ? 'reinstall' : 'install'); },
+      cancel: () => { calls.push('cancel'); },
+      status: () => ({ phase: 'absent', done: 0, total: 0, detail: null }),
+      dir: () => join(tmpdir(), 'sf-job'),
+      bytes: () => 123,
+    };
+    await w.invoke('voice', 'softvoiceInstall', []);
+    await w.invoke('voice', 'softvoiceCancelInstall', []);
+    await w.invoke('voice', 'softvoiceReinstall', []);
+    expect(calls).toEqual(['install', 'cancel', 'reinstall']);
   });
 });

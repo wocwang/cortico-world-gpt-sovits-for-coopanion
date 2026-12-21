@@ -147,6 +147,8 @@ export const SOFTVOICE_FULL_MODELS: readonly PinnedFile[] = [
 
 export const SOFTVOICE_DOWNLOAD_BYTES: number =
   SOFTVOICE_PORTABLE.bytes + SOFTVOICE_FULL_MODELS.reduce((sum, asset) => sum + asset.bytes, 0);
+/** 解压后完整运行时约占多少字节（面板估算可释放空间用）。 */
+export const SOFTVOICE_EXTRACT_BYTES = 2_000_000_000;
 
 /**
  * 每档用的模型版本，即 api_v2 配置里的 `version`。ROCm 档和显卡档同为 v5turbo，

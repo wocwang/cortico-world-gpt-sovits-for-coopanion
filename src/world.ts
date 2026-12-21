@@ -20,13 +20,13 @@ import type { Language } from 'cortico/core/language.ts';
 import type { EventEnvelope, Logger, ToolDef, ToolOutcome, World, WorldHost, WorldLamp, WorldWebUiDecl } from 'cortico/core/types.ts';
 import type { DeepPartial } from 'cortico/world.ts';
 import { nowIso } from 'cortico/core/util.ts';
-import { GSV_EXTRACT_BYTES, GSV_VERSION, normalizeVoiceModel, officialVoice, OUTPUT_GAIN, resolveModelVersion, RUNTIME_ASSETS, RUNTIME_EXTRACT_BYTES, RUNTIME_VERSION, voiceModelNeedsNormalizing, weightPaths, type ModelVersion } from './catalog.ts';
+import { GSV_EXTRACT_BYTES, GSV_VERSION, normalizeVoiceModel, officialVoice, OUTPUT_GAIN, resolveModelVersion, RUNTIME_ASSETS, RUNTIME_EXTRACT_BYTES, RUNTIME_VERSION, SOFTVOICE_EXTRACT_BYTES, SOFTVOICE_VERSION, voiceModelNeedsNormalizing, weightPaths, type ModelVersion } from './catalog.ts';
 import { synthCloud } from './cloud.ts';
 import { cloudProvider, hiddenCloudProviderId, isVolcengineV3Cluster, providerIdForStore, resolveCloudProvider } from './cloud-providers.ts';
 import { findFolders, inspectFolder, isLocalService, probeService } from './gptsovits-folder.ts';
 import { GsvCppServer, gsvSynthesize, inspectGsvDir, type GsvReport, type GsvServerState } from './gsv-cpp.ts';
 import { GsvJob } from './gsv-install.ts';
-import { SoftvoiceServer, inspectSoftvoiceRuntime, listSoftvoicePacks, readSoftvoicePack, softvoiceLangFor, type SoftvoicePackMeta, type SoftvoiceRuntimeReport, type SoftvoiceSnapshot } from './softvoice.ts';
+import { SoftvoiceServer, createSoftvoicePack, importSoftvoiceZip, inspectSoftvoiceRuntime, listSoftvoicePacks, readSoftvoicePack, removeSoftvoicePack, softvoiceLangFor, softvoiceSpecFingerprint, type SoftvoicePackMeta, type SoftvoiceRuntimeReport, type SoftvoiceSnapshot, type SoftvoiceStartSpec } from './softvoice.ts';
 import { SoftvoiceJob } from './softvoice-install.ts';
 import { defaultCloudVoices, effectiveCloudVoiceId, effectiveCloudVoices, fetchCloudVoices, isOpenAiBase, OPENAI_VOICES, type CloudVoice } from './cloud-voices.ts';
 import { CloudKeyStore } from './secret-store.ts';
@@ -294,6 +294,12 @@ export class GptSovitsWorld implements World {
   private softvoiceSwitching = false;
   private softvoicePendingVoiceKey: string | null = null;
   private softvoiceLastSwitchError: string | null = null;
+  /** 当前 worker 实际运行的 spec；用于配置变更时比较指纹并按需重载。 */
+  private softvoiceRunningSpec: SoftvoiceStartSpec | null = null;
+  /** 最近一次重载失败的目标指纹，避免配置页轮询反复重试同一个失败 spec。 */
+  private softvoiceFailedSpec: string | null = null;
+  private softvoiceReconcileTimer: NodeJS.Timeout | undefined;
+  private softvoiceReloading = false;
   /** 本次 gsv.cpp 启动时放行的参考音频目录；换到未放行的目录要重启服务。 */
   private gsvAllowedDirs = new Set<string>();
   /** gsv.cpp 目录探测结果缓存；面板每秒轮询，没必要每次都 readdir。 */
@@ -1183,6 +1189,7 @@ export class GptSovitsWorld implements World {
       if (this.sleeping) return w.asleep;
       const st = this.softvoice.state();
       if (st.phase === 'error') return w.error(st.detail ?? '');
+      if (this.softvoiceLastSwitchError && !this.url()) return w.error(this.softvoiceLastSwitchError);
       if (st.phase === 'starting' || (st.phase === 'ready' && !this.warmed) || this.warming || this.launching) return w.starting;
       return this.localResourcesReady() ? w.stopped : w.notInstalled;
     }
@@ -1910,6 +1917,9 @@ export class GptSovitsWorld implements World {
     this.softvoiceSwitching = false;
     this.softvoicePendingVoiceKey = null;
     this.softvoiceLastSwitchError = null;
+    this.softvoiceRunningSpec = null;
+    this.softvoiceFailedSpec = null;
+    this.softvoiceReloading = false;
     this.stopped = false;
     this.announced = null;
     this.sleeping = false;
@@ -2012,6 +2022,10 @@ export class GptSovitsWorld implements World {
     this.idleTimer = undefined;
     if (this.emotionWarmTimer) clearTimeout(this.emotionWarmTimer);
     this.emotionWarmTimer = undefined;
+    if (this.softvoiceReconcileTimer) clearTimeout(this.softvoiceReconcileTimer);
+    this.softvoiceReconcileTimer = undefined;
+    this.softvoiceRunningSpec = null;
+    this.softvoiceFailedSpec = null;
     this.sleeping = false;
     this.hush();
     this.player.close();
@@ -2440,6 +2454,26 @@ export class GptSovitsWorld implements World {
     this.armIdle();
   }
 
+  /** 由当前配置与指定音色 key 构造 worker 启动 spec；目录/音色包无效时抛出。 */
+  private softvoiceSpecFor(key: string): SoftvoiceStartSpec {
+    const root = this.softvoiceRuntimeDir();
+    if (!root) throw new Error('还没有选择 SoftVoice 完整运行时目录，也没有安装托管运行时');
+    const report = inspectSoftvoiceRuntime(root);
+    if (!report.ok) throw new Error(report.problem ?? 'SoftVoice 完整运行时不可用');
+    let voicePackDir: string | null = null;
+    if (key) voicePackDir = readSoftvoicePack(this.opts.dataDir, key).dir;
+    return {
+      dir: root,
+      voiceKey: key || 'builtin',
+      voicePackDir,
+      refPadFrames: normalizeSoftvoicePad(this.cfg.softvoiceRefPadFrames),
+      flashAttention: this.cfg.softvoiceFlashAttention === true,
+      cache: this.cfg.softvoiceCache === true,
+      gateMode: normalizeSoftvoiceGate(this.cfg.softvoiceGateMode),
+      headTrimMs: normalizeSoftvoiceHeadTrim(this.cfg.softvoiceHeadTrimMs),
+    };
+  }
+
   /** 启动 SoftVoice worker；失败时状态留在 SoftvoiceServer 里，不自动切回其他引擎。 */
   private async launchSoftvoice(): Promise<void> {
     if (this.stopped) return;
@@ -2451,40 +2485,179 @@ export class GptSovitsWorld implements World {
       this.log.warn('SoftVoice 无法启动', { reason: issue });
       return;
     }
-    const root = this.softvoiceRuntimeDir();
-    if (!root) return;
     const key = this.softvoiceVoiceKey();
-    let voicePackDir: string | null = null;
-    if (key) {
-      try {
-        voicePackDir = readSoftvoicePack(this.opts.dataDir, key).dir;
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        this.lastError = `音色包不可用：${message}`;
-        this.log.warn('SoftVoice 音色包不可用，无法启动', { key, err: message });
-        return;
-      }
+    let spec: SoftvoiceStartSpec;
+    try {
+      spec = this.softvoiceSpecFor(key);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.lastError = message;
+      this.log.warn('SoftVoice 无法启动', { key, err: message });
+      return;
     }
-    await this.softvoice.start({
-      dir: root,
-      voiceKey: key || 'builtin',
-      voicePackDir,
-      refPadFrames: normalizeSoftvoicePad(this.cfg.softvoiceRefPadFrames),
-      flashAttention: this.cfg.softvoiceFlashAttention === true,
-      cache: this.cfg.softvoiceCache === true,
-      gateMode: normalizeSoftvoiceGate(this.cfg.softvoiceGateMode),
-      headTrimMs: normalizeSoftvoiceHeadTrim(this.cfg.softvoiceHeadTrimMs),
-    });
+    await this.softvoice.start(spec);
     const st = this.softvoice.state();
     if (st.phase !== 'ready' || !st.url) {
       this.lastError = st.detail ?? this.lastError;
+      this.softvoiceRunningSpec = null;
       return;
     }
+    this.softvoiceRunningSpec = spec;
+    this.softvoiceFailedSpec = null;
+    this.softvoiceLastSwitchError = null;
     this.warmed = true;
     this.lastError = null;
     this.log.info('SoftVoice 服务就绪', { url: st.url, voice: st.voiceKey, ms: st.startMs });
     this.announce(true);
     this.armIdle();
+  }
+
+  /**
+   * 事务性切换 SoftVoice worker spec（音色切换或配置变更重载）：
+   * 中断当前播放并清队列 → 停旧 worker → 启候选 worker → 健康通过才提交；
+   * 候选失败则尝试旧 spec 回退，配置/音色选择保持不变。
+   */
+  private async applySoftvoiceSpec(
+    nextSpec: SoftvoiceStartSpec,
+    opts: { persistVoiceId?: string; reason: string },
+  ): Promise<boolean> {
+    if (this.softvoiceSwitching || this.softvoiceReloading) throw new Error('正在切换 SoftVoice 音色，请稍后');
+    if (!this.softvoiceActive()) throw new Error('当前未选择 SoftVoice 引擎，无法切换音色');
+    const oldSpec = this.softvoiceRunningSpec ?? (() => {
+      try { return this.softvoiceSpecFor(this.softvoiceVoiceKey()); } catch { return null; }
+    })();
+    const nextFp = softvoiceSpecFingerprint(nextSpec);
+    this.softvoiceSwitching = true;
+    this.softvoiceReloading = true;
+    this.softvoicePendingVoiceKey = nextSpec.voiceKey ?? 'builtin';
+    this.softvoiceLastSwitchError = null;
+    this.hush();
+    this.sleeping = false;
+    this.warmed = false;
+    try {
+      // 先停旧 worker（同时中止当前 HTTP 请求），再启候选。
+      await this.softvoice.stop();
+      let candidateError = '';
+      try {
+        await this.softvoice.start(nextSpec);
+        const st = this.softvoice.state();
+        if (st.phase === 'ready' && st.url) {
+          this.softvoiceRunningSpec = nextSpec;
+          this.softvoiceFailedSpec = null;
+          this.softvoiceLastSwitchError = null;
+          this.softvoicePendingVoiceKey = null;
+          if (opts.persistVoiceId !== undefined) this.opts.persist({ softvoiceVoiceId: opts.persistVoiceId });
+          this.rtfWindows.softvoice.reset();
+          this.statsColdStart = true;
+          this.warmed = true;
+          this.serviceHeld = false;
+          this.lastError = null;
+          this.log.info('SoftVoice 音色切换成功', { reason: opts.reason, voice: st.voiceKey, ms: st.startMs });
+          this.announce(true);
+          return true;
+        }
+        candidateError = st.detail ?? '候选 worker 未就绪';
+      } catch (err) {
+        candidateError = err instanceof Error ? err.message : String(err);
+      }
+      // 候选失败：杀候选，尝试旧 spec 回退。
+      await this.softvoice.stop();
+      let rollbackError = '';
+      if (oldSpec) {
+        try {
+          await this.softvoice.start(oldSpec);
+          const oldSt = this.softvoice.state();
+          if (oldSt.phase === 'ready' && oldSt.url) {
+            this.softvoiceRunningSpec = oldSpec;
+            this.softvoicePendingVoiceKey = null;
+            this.softvoiceSwitching = false;
+            this.softvoiceFailedSpec = nextFp;
+            this.warmed = true;
+            this.softvoiceLastSwitchError = `切换失败，已回退到旧音色：${candidateError}`;
+            this.log.warn('SoftVoice 切换失败，已回退到旧音色', { reason: opts.reason, err: candidateError });
+            this.announce(true);
+            return false;
+          }
+          rollbackError = oldSt.detail ?? '旧 worker 未就绪';
+        } catch (err) {
+          rollbackError = err instanceof Error ? err.message : String(err);
+        }
+      } else {
+        rollbackError = '没有可用的旧 worker spec';
+      }
+      await this.softvoice.stop();
+      this.softvoiceRunningSpec = null;
+      this.softvoicePendingVoiceKey = null;
+      this.softvoiceSwitching = false;
+      this.softvoiceFailedSpec = nextFp;
+      this.warmed = false;
+      this.softvoiceLastSwitchError = `切换失败且旧音色也未能恢复：${candidateError}${rollbackError ? `；${rollbackError}` : ''}`;
+      this.lastError = this.softvoiceLastSwitchError;
+      this.log.warn('SoftVoice 切换失败且旧音色恢复失败', { reason: opts.reason, err: candidateError, rollbackError });
+      return false;
+    } finally {
+      this.softvoiceReloading = false;
+      this.softvoiceSwitching = false;
+      this.softvoicePendingVoiceKey = null;
+    }
+  }
+
+  /** 面板「使用此音色」：选择内置或已有音色包，成功才写入 softvoiceVoiceId。 */
+  private async useSoftvoiceVoice(rawKey: string): Promise<PanelState> {
+    if (this.softvoiceSwitching) throw new Error('正在切换 SoftVoice 音色，请稍后');
+    if (!this.softvoiceActive()) throw new Error('请先选择 SoftVoice 引擎');
+    const trimmed = rawKey.trim();
+    const key = trimmed === 'builtin' ? '' : trimmed;
+    if (key) readSoftvoicePack(this.opts.dataDir, key); // 不存在/损坏直接抛出
+    const prevKey = this.softvoiceVoiceKey();
+    if (key === prevKey && this.softvoice.state().phase === 'ready' && this.warmed) {
+      this.softvoiceLastSwitchError = null;
+      return this.panelState();
+    }
+    let spec: SoftvoiceStartSpec;
+    try {
+      spec = this.softvoiceSpecFor(key);
+    } catch (err) {
+      this.softvoiceLastSwitchError = err instanceof Error ? err.message : String(err);
+      throw err;
+    }
+    this.softvoiceFailedSpec = null;
+    await this.applySoftvoiceSpec(spec, { persistVoiceId: key, reason: 'voice-switch' });
+    return this.panelState();
+  }
+
+  /** 面板轮询/配置页热改时比较运行中 spec 指纹，变化则防抖重载。 */
+  private reconcileSoftvoiceConfig(): void {
+    if (!this.softvoiceActive() || this.softvoiceSwitching || this.softvoiceReloading || this.stopped) return;
+    if (this.softvoiceReconcileTimer) return;
+    if (this.softvoice.state().phase !== 'ready' || !this.softvoiceRunningSpec) return;
+    let desired: SoftvoiceStartSpec;
+    try {
+      desired = this.softvoiceSpecFor(this.softvoiceVoiceKey());
+    } catch {
+      return;
+    }
+    const runningFp = softvoiceSpecFingerprint(this.softvoiceRunningSpec);
+    const desiredFp = softvoiceSpecFingerprint(desired);
+    if (desiredFp === runningFp || desiredFp === this.softvoiceFailedSpec) return;
+    this.softvoiceReconcileTimer = setTimeout(() => {
+      this.softvoiceReconcileTimer = undefined;
+      if (!this.softvoiceActive() || this.stopped || this.softvoiceSwitching || this.softvoiceReloading) return;
+      if (this.softvoice.state().phase !== 'ready' || !this.softvoiceRunningSpec) return;
+      let next: SoftvoiceStartSpec;
+      try {
+        next = this.softvoiceSpecFor(this.softvoiceVoiceKey());
+      } catch {
+        return;
+      }
+      const desiredNow = softvoiceSpecFingerprint(next);
+      if (desiredNow === softvoiceSpecFingerprint(this.softvoiceRunningSpec) || desiredNow === this.softvoiceFailedSpec) return;
+      this.log.info('SoftVoice 配置指纹变化，重载 worker', { reason: 'config-change' });
+      void this.applySoftvoiceSpec(next, { reason: 'config-change' }).catch((err) => {
+        this.softvoiceLastSwitchError = err instanceof Error ? err.message : String(err);
+      });
+    }, 500);
+    this.softvoiceReconcileTimer.unref?.();
   }
 
   /** 上次这张卡成功用过的 MIOpen 搜索模式；没记录或换了卡都按 fast。 */
@@ -3248,26 +3421,134 @@ export class GptSovitsWorld implements World {
       case 'hush': this.hush(); return this.panelState();
       case 'usage': return this.usage(args[0] === 'refresh');
       case 'setEngine': {
+        if (this.softvoiceSwitching) throw new Error('正在切换 SoftVoice 音色，请稍后');
         const engine = args[0] === 'cloud' ? 'cloud' : args[0] === 'none' ? 'none' : 'local';
-        const backend = (args[1] as { localBackend?: string } | undefined)?.localBackend === 'gsv-cpp' ? 'gsv-cpp' : 'torch';
+        const rawBackend = (args[1] as { localBackend?: string } | undefined)?.localBackend;
+        const backend = rawBackend === 'gsv-cpp' ? 'gsv-cpp' : rawBackend === 'softvoice' ? 'softvoice' : 'torch';
+        if (engine === 'local' && backend === 'softvoice' && process.platform !== 'win32') {
+          throw new Error('SoftVoice 仅支持 Windows 10/11 x64 + Vulkan；当前平台不可用');
+        }
         // 换引擎/后端后，上一档的失败原因不该当成这一档的；清掉，等下一次合成再写。
-        if (this.engine() !== engine) this.lastError = null;
-        // 「不启用」不改本地后端选择，方便切回本地时沿用原来的 gsv / PyTorch。
+        if (this.engine() !== engine || this.localBackend() !== backend) this.lastError = null;
+        // 「不启用」不改本地后端选择，方便切回本地时沿用原来的 gsv / SoftVoice / PyTorch。
         this.opts.persist(engine === 'none' ? { ttsEngine: engine } : { ttsEngine: engine, localBackend: backend });
-        // 两个本机后端不要同时占显存：切到 gsv.cpp 就停 PyTorch，切回去就停 gsv.cpp；
-        // 切到「不启用」则停掉两个本机服务，之后既不启动本地也不发云端请求。
+        // 同时只允许一个本机引擎占用显存/内存：切走的后端立即停止。
         if (engine === 'none') {
           this.hush();
           void this.server.stop();
           void this.gsv.stop();
-        } else if (engine === 'local' && backend === 'gsv-cpp') void this.server.stop();
-        else void this.gsv.stop();
-        // 切回本地且服务没起时，按 autoStart 拉起（云端 / 不启用从不启动本机服务）。
-        if (engine === 'local' && this.cfg.autoStart && !this.serviceHeld && !this.url() && this.canStart() && !this.launching) {
+          void this.softvoice.stop();
+          this.softvoiceRunningSpec = null;
+        } else if (engine === 'local' && backend === 'gsv-cpp') {
+          void this.server.stop();
+          void this.softvoice.stop();
+          this.softvoiceRunningSpec = null;
+        } else if (engine === 'local' && backend === 'softvoice') {
+          void this.server.stop();
+          void this.gsv.stop();
+          this.softvoiceReportCache = null;
+          this.softvoiceLastSwitchError = null;
+          this.softvoiceFailedSpec = null;
+        } else {
+          void this.gsv.stop();
+          void this.softvoice.stop();
+          this.softvoiceRunningSpec = null;
+        }
+        // 切回本地且服务没起时，按 autoStart 拉起（云端 / 不启用从不启动本机服务）；
+        // SoftVoice 未就绪（目录/包无效）时 canStart 为 false，不会自动启动。
+        if (engine === 'local' && this.cfg.autoStart && !this.serviceHeld && !this.url() && this.canStart() && !this.launching && !this.softvoiceSwitching) {
           void this.startServer().finally(() => { this.launching = false; });
         }
         return this.panelState();
       }
+      case 'softvoiceInspect':
+        return inspectSoftvoiceRuntime(String(args[0] ?? this.cfg.softvoiceDir ?? ''));
+      case 'softvoiceSetDir': {
+        if (this.softvoiceSwitching) throw new Error('正在切换 SoftVoice 音色，请稍后');
+        const dir = String(args[0] ?? '').trim();
+        this.softvoiceReportCache = null;
+        this.softvoiceFailedSpec = null;
+        this.softvoiceLastSwitchError = null;
+        this.opts.persist({ softvoiceDir: dir });
+        this.reconcileSoftvoiceConfig();
+        return this.panelState();
+      }
+      case 'softvoiceInstall': {
+        if (this.softvoiceActive() && this.softvoiceSwitching) throw new Error('正在切换 SoftVoice 音色，请稍后');
+        void this.softvoiceJob.install().then(() => {
+          this.softvoiceReportCache = null;
+          if (this.softvoiceJob.status().phase === 'ready') {
+            this.softvoiceFailedSpec = null;
+            this.softvoiceLastSwitchError = null;
+          }
+        });
+        return this.panelState();
+      }
+      case 'softvoiceReinstall': {
+        if (this.softvoiceSwitching) throw new Error('正在切换 SoftVoice 音色，请稍后');
+        this.hush();
+        await this.softvoice.stop();
+        this.softvoiceRunningSpec = null;
+        this.softvoiceReportCache = null;
+        void this.softvoiceJob.install(true).then(() => {
+          this.softvoiceReportCache = null;
+          if (this.softvoiceJob.status().phase === 'ready') {
+            this.softvoiceFailedSpec = null;
+            this.softvoiceLastSwitchError = null;
+          }
+        });
+        return this.panelState();
+      }
+      case 'softvoiceCancelInstall':
+        this.softvoiceJob.cancel();
+        return this.panelState();
+      case 'softvoiceStart': {
+        if (process.platform !== 'win32') throw new Error('SoftVoice 仅支持 Windows 10/11 x64 + Vulkan；当前平台不可用');
+        this.serviceHeld = false;
+        this.sleeping = false;
+        this.softvoiceFailedSpec = null;
+        this.softvoiceLastSwitchError = null;
+        void this.startServer();
+        return this.panelState();
+      }
+      case 'softvoiceStop':
+        this.serviceHeld = true;
+        this.hush();
+        this.softvoiceRunningSpec = null;
+        await this.softvoice.stop();
+        return this.panelState();
+      case 'softvoiceRestart': {
+        if (this.softvoiceSwitching) throw new Error('正在切换 SoftVoice 音色，请稍后');
+        this.serviceHeld = false;
+        this.sleeping = false;
+        this.softvoiceRunningSpec = null;
+        this.softvoiceFailedSpec = null;
+        this.softvoiceLastSwitchError = null;
+        await this.restartServer();
+        return this.panelState();
+      }
+      case 'softvoiceImport': {
+        if (this.softvoiceSwitching) throw new Error('正在切换 SoftVoice 音色，请稍后');
+        const name = String(args[0] ?? '');
+        const base64 = String(args[1] ?? '');
+        if (!base64) throw new Error('请选择不超过 2 MiB 的音色包 ZIP');
+        const bytes = Buffer.from(base64, 'base64');
+        importSoftvoiceZip(this.opts.dataDir, name, bytes);
+        return this.panelState();
+      }
+      case 'softvoiceCreate': {
+        if (this.softvoiceSwitching) throw new Error('正在切换 SoftVoice 音色，请稍后');
+        const [wavB64, name, text, id] = args.map((a) => String(a ?? ''));
+        const bytes = Buffer.from(wavB64, 'base64');
+        createSoftvoicePack(this.opts.dataDir, bytes, { name, text, id: id.trim() || undefined });
+        return this.panelState();
+      }
+      case 'softvoiceRemoveVoice': {
+        if (this.softvoiceSwitching) throw new Error('正在切换 SoftVoice 音色，请稍后');
+        removeSoftvoicePack(this.opts.dataDir, String(args[0] ?? ''), this.softvoiceVoiceKey());
+        return this.panelState();
+      }
+      case 'softvoiceUseVoice': return this.useSoftvoiceVoice(String(args[0] ?? ''));
       case 'setGsvDir': {
         const dir = String(args[0] ?? '').trim();
         this.gsvReportCache = null;
@@ -3407,8 +3688,9 @@ export class GptSovitsWorld implements World {
     this.syncLanguage();
     this.settlePreset();
     const b = this.backend();
-    const voice = this.voice();
+    const voice = this.softvoiceActive() ? null : this.voice();
     const trained = this.trained();
+    this.reconcileSoftvoiceConfig();
     return {
       backend: b.kind,
       engine: this.engineSelected(),
@@ -3540,6 +3822,20 @@ export class GptSovitsWorld implements World {
         items.push({ id: entry.name, kind: 'stale', dir: path, bytes: GSV_EXTRACT_BYTES, estimated: true });
       }
     }
+    // SoftVoice 托管完整运行时（用户自备的 softvoiceDir 不在托管目录，永不统计/删除）。
+    const softRoot = join(this.opts.runtimesRoot(), 'softvoice');
+    try { entries = readdirSync(softRoot, { withFileTypes: true }); } catch { entries = []; }
+    for (const entry of entries) {
+      const path = join(softRoot, entry.name);
+      if (!entry.isDirectory() || isLinkEntry(path)) continue;
+      if (entry.name === SOFTVOICE_VERSION) {
+        items.push({ id: entry.name, kind: 'softvoice', dir: path, bytes: SOFTVOICE_EXTRACT_BYTES, estimated: true });
+      } else if (entry.name === `${SOFTVOICE_VERSION}.partial`) {
+        items.push({ id: entry.name, kind: 'softvoice-partial', dir: path, bytes: topLevelBytes(path), estimated: true });
+      } else if (entry.name.startsWith(`${SOFTVOICE_VERSION}.old-`)) {
+        items.push({ id: entry.name, kind: 'stale', dir: path, bytes: SOFTVOICE_EXTRACT_BYTES, estimated: true });
+      }
+    }
     const weightsDir = this.weights.dir();
     // 权重只有几十个文件，递归量很快，给准确值。
     if (existsSync(weightsDir)) items.push({ id: 'weights', kind: 'weights', dir: weightsDir, bytes: dirBytes(weightsDir) });
@@ -3555,7 +3851,8 @@ export class GptSovitsWorld implements World {
     const item = current.items.find((i) => i.id === id);
     if (!item) throw new Error(`没有可卸载的「${id}」`);
     this.hush();
-    await Promise.all([this.server.stop(), this.gsv.stop()]);
+    await Promise.all([this.server.stop(), this.gsv.stop(), this.softvoice.stop()]);
+    this.softvoiceRunningSpec = null;
     try {
       removeTreeSafely(item.dir);
     } catch (err) {
@@ -3573,7 +3870,7 @@ export class GptSovitsWorld implements World {
 export type { GpuVendor } from './gpu.ts';
 
 /** 「已安装模型」里的一项：运行时档、没下完的运行时、旧运行时残留、GPT-SoVITS 权重，或 gsv.cpp 一键包。 */
-export type UsageKind = 'runtime' | 'partial' | 'stale' | 'weights' | 'gsv' | 'gsv-partial';
+export type UsageKind = 'runtime' | 'partial' | 'stale' | 'weights' | 'gsv' | 'gsv-partial' | 'softvoice' | 'softvoice-partial';
 
 export interface UsageItem {
   /** 目录名：`cuda` / `rocm` / `cpu` / `cuda.partial` / `cuda.old-…` / `weights`。 */
