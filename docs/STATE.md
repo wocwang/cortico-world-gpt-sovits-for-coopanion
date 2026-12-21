@@ -1,6 +1,6 @@
 # 当前状态快照
 
-生成时间：2026-12-21T07:06:11.243Z
+生成时间：2026-12-21T07:07:14.651Z
 仓库：D:\Users\HW W\Documents\pr-gpt-sovits\repo
 
 ## 版本
@@ -11,6 +11,7 @@
 ## 提交
 
 ```
+cff8eeb chore(release): 0.16.0 SoftVoice P1 with ASCII path prompt
 66cc575 docs(softvoice): update metadata, readme and extension describe
 a277af4 feat(webui): add SoftVoice engine panel and voice pack UI
 2dd13c4 feat(softvoice): add pack actions, switching transaction and config reload
@@ -18,22 +19,10 @@ d7cdfba feat(softvoice): add P1 core, worker, runtime download and world playbac
 9cee4ca chore(release): set English display name to Voice-All-in-one (0.15.1)
 7cda942 chore(release): move package to @beitawang/cortico-world-voice-allinone (0.15.0)
 8e040d3 feat(voice): add disabled engine option and fix RTF sample collection (0.14.1)
-4bc27c1 feat(tts): hand mixed CJK lines to upstream multilingual mode (0.14.0)
 ```
 
 ## 工作树
 
-- `M CHANGELOG.md`
-- ` M README.md`
-- ` M TODO.md`
-- ` M package.json`
-- ` M scripts/handoff.mjs`
-- ` M src/config.ts`
-- ` M src/i18n.ts`
-- ` M src/softvoice-install.ts`
-- ` M src/softvoice.ts`
-- ` M src/webui/client.ts`
-- ` M tests/softvoice.test.ts`
 - `?? AGENTS.md`（别的工具生成的，未跟踪）
 - `?? CLAUDE.md`（别的工具生成的，未跟踪）
 - `?? scripts/tmp-breeze-check.ts`
