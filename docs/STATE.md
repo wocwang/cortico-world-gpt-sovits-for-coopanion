@@ -1,6 +1,6 @@
 # 当前状态快照
 
-生成时间：2026-12-21T08:27:52.738Z
+生成时间：2026-12-21T08:42:06.811Z
 仓库：D:\Users\HW W\Documents\pr-gpt-sovits\repo
 
 ## 版本
@@ -11,37 +11,21 @@
 ## 提交
 
 ```
+3b13576 docs(state): refresh snapshot after 0.17.0 install
+85c6efe chore(release): 0.17.0 SoftVoice P2 metadata
+a9b6cc5 feat(softvoice): add P2 low-latency pipeline
 ffa4642 docs(state): refresh snapshot after warm-up and service filter
 314e99b fix(softvoice): warm up worker and filter service settings by engine
 ffb0e97 docs(state): refresh snapshot after path warning and voice tab update
 614b37e feat(webui): add global local-path warnings and SoftVoice voice tab
 7426187 docs(state): refresh snapshot after 0.16.0 install
-cff8eeb chore(release): 0.16.0 SoftVoice P1 with ASCII path prompt
-66cc575 docs(softvoice): update metadata, readme and extension describe
-a277af4 feat(webui): add SoftVoice engine panel and voice pack UI
 ```
 
 ## 工作树
 
-- `M CHANGELOG.md`
-- ` M README.md`
-- ` M TODO.md`
-- ` M package.json`
-- ` M src/config.ts`
-- ` M src/i18n.ts`
-- ` M src/rtf-stats.ts`
-- ` M src/softvoice.ts`
-- ` M src/synth.ts`
-- ` M src/webui/client.ts`
-- ` M src/world.ts`
-- ` M tests/config-options.test.ts`
-- ` M tests/rtf-stats.test.ts`
-- ` M tests/softvoice-world.test.ts`
-- ` M tests/softvoice.test.ts`
-- ` M vendor/softvoice/worker.py`
+- `M TODO.md`
 - `?? AGENTS.md`（别的工具生成的，未跟踪）
 - `?? CLAUDE.md`（别的工具生成的，未跟踪）
-- `?? scripts/softvoice-bench.mjs`
 - `?? scripts/tmp-breeze-check.ts`
 
 ## 本机安装

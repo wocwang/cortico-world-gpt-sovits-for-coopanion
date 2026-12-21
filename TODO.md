@@ -22,7 +22,7 @@
 - [ ] 真实完整运行时下载（约 2.4 GB）与真实 Vulkan GPU 合成联调；P1 代码与单测使用伪 worker。
 - [x] P2 低延迟三件（0.17.0）：参考尾垫默认 8 帧（55→63、上限 187 自动降级）、Flash Attention 默认开启、fast 采样固定（21/0.81/0.68）；8 MiB 整句缓存 + `X-Softvoice-Cache` + 缓存命中不计 RTF；gate fast/stable + 开头静音裁剪（8ms 预卷）+ flush/定时器清理；面板显示引擎实际参数；`pnpm bench:softvoice` A/B 基准脚本。
 - [ ] P2 真机 A/B（36 句 baseline vs fast、缓存命中、stable 负载）用户验收。
-- [ ] P3（日英、推荐整合）另行推进。
+- [ ] P3（日英、推荐整合，含追加的上游优化）另行推进：`complete_native_piece` 混语结尾补句号、worker 低于普通优先级、校验回执缓存、长回复 32 字自然分段、休眠只卸载模型、自适应播放缓冲、基准口径对齐。
 
 
 
