@@ -1,7 +1,7 @@
 # TODO — 更好的GPTSovits 语音（Coopanion 插件）
 
 > 最后更新：2026-12-21（Asia/Shanghai）
-> 工作区版本：**0.16.0（未发布）**；本机 `data\extensions` 已安装 **0.16.0** 待用户重启宿主验收
+> 工作区版本：**0.17.0（未发布）**；本机 `data\extensions` 已安装 **0.17.0** 供 P2 验收
 > 详细交接见 [HANDOFF.md](HANDOFF.md)；机器可读的状态见 [docs/STATE.md](docs/STATE.md)（`node scripts/handoff.mjs --write` 重新生成）；
 > 开新会话的提示词见 [docs/handoff-prompt.md](docs/handoff-prompt.md)；ROCm 代验清单见 [docs/rocm-acceptance.md](docs/rocm-acceptance.md)。
 > 本机训练产物（「祀」音色）在 `D:/Program Files/Coopanion/data/home/companion/data/trainers/shi`，训练记录 `D:/Program Files/Coopanion/data/shi-training.md`。
@@ -20,7 +20,9 @@
 - [x] 仓库级验证：`pnpm typecheck`、`pnpm test`（41 文件 574 例）、`pnpm build`、`pnpm check:audio`、`pnpm describe:extension`、`pnpm check:extension`、`python -m py_compile vendor/softvoice/worker.py` 通过。
 - [ ] 真机验收（用户重启宿主）：SoftVoice 入口可见；完整运行时下载/选择；内置音色 + 自建音色包能出声；切换失败回退；停止/休眠/重启；非中文拒绝。
 - [ ] 真实完整运行时下载（约 2.4 GB）与真实 Vulkan GPU 合成联调；P1 代码与单测使用伪 worker。
-- [ ] P2（63 帧 + FA、整句缓存、gate/静音裁剪）与 P3（日英、推荐整合）另行推进。
+- [x] P2 低延迟三件（0.17.0）：参考尾垫默认 8 帧（55→63、上限 187 自动降级）、Flash Attention 默认开启、fast 采样固定（21/0.81/0.68）；8 MiB 整句缓存 + `X-Softvoice-Cache` + 缓存命中不计 RTF；gate fast/stable + 开头静音裁剪（8ms 预卷）+ flush/定时器清理；面板显示引擎实际参数；`pnpm bench:softvoice` A/B 基准脚本。
+- [ ] P2 真机 A/B（36 句 baseline vs fast、缓存命中、stable 负载）用户验收。
+- [ ] P3（日英、推荐整合）另行推进。
 
 
 

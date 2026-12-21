@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.17.0
+
+- **SoftVoice P2 低延迟三件（fast 预设）**：
+  - 参考尾垫与 Flash Attention：默认 `softvoiceRefPadFrames=8`（内置 55→63 帧，`T+pad>187` 自动降级并写日志）、`softvoiceFlashAttention=true`；关闭两项回到 baseline；FA 不受支持会明确启动失败并提示关闭配置，不静默降级。
+  - fast 采样口径固定为 softvoice-stream 组合（seed 21 / temperature 0.81 / sub-talker 0.68），其余 top-k/top-p 保持一致；启动预热同样使用该口径。
+  - 整句缓存：8 MiB 进程内 LRU（按字节淘汰），仅完整成功且非静音的裁剪后音频入缓存；响应头 `X-Softvoice-Cache: hit|miss`，命中不重新推理且保留相同音频；切换音色/停止 worker/重启清空。缓存命中不计入 RTF 样本。
+  - 起播 gate 与开头静音裁剪：移植 softvoice-stream 的 `Gate`（`fast`/`stable` 两档，默认 `fast`），开头静音按阈值 0.0005 裁剪并保留 `softvoiceHeadTrimMs`（默认 8 ms，0 不留预卷）；生成结束 `flush` 完整输出，中止时取消定时器不泄漏。
+  - 面板：SoftVoice 服务状态下方显示引擎实际参考帧数、尾垫、Flash Attention、缓存容量与 gate 档位；配置页 SoftVoice 设置显示 P2 默认值（8 / 开 / 开 / fast / 8 ms）。
+  - 基准：新增 `pnpm bench:softvoice -- --runtime <完整运行时目录>`，同机对比 baseline(0/FA off/无缓存) 与 fast(8/FA on/缓存) 的 firstMs/onsetMs 及缓存命中；需在宿主 SoftVoice 空闲时运行。
+- P2 未包含 P3 的日英语言适配与推荐整合；`softvoiceLangFor` 仍只接受 `zh`。
+
 ## 0.16.0
 
 - **新增第四种本机引擎 SoftVoice（轻核语音，实验，Windows + Vulkan）**：

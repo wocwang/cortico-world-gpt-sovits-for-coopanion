@@ -555,10 +555,12 @@ worlds.qqbot.voice.tts       = true
   固定增益 1.0，不套用 gsv 的 800 ms 提前量，也不使用 GPT-SoVITS 权重/参考校验。
 - **平台与兼容**：仅 Windows 10/11 x64 + Vulkan（macOS 不提供该选项）；P1 只支持中文 `zh`，
   HTTP `/tts` 的 `voice` / `speed` / `seed` 会被忽略并记录日志。
-- **P1 边界**：worker 以 baseline 运行（不启用参考尾垫、Flash Attention、整句缓存、起播 gate /
-  开头静音裁剪；相关配置字段已预留，P2 再启用）；推荐卡仍按原逻辑，P3 再整合。
+- **低延迟（P2 fast 预设）**：默认参考尾垫 8 帧（内置 55→63 帧，超过 187 帧自动降级并写日志）+ Flash Attention 开启；
+  固定 fast 采样（seed 21 / 0.81 / 0.68）；8 MiB 整句内存缓存（响应头 `X-Softvoice-Cache: hit|miss`，命中不重算、不计 RTF）；
+  起播 gate（`fast` / `stable`，默认 `fast`）+ 开头静音裁剪（阈值 0.0005，保留 `8 ms` 预卷）。关闭尾垫/FA 或关闭缓存即可回到 baseline；FA 不兼容会明确启动失败，不静默降级。
 - **启动预热与常驻**：worker 加载模型后先跑一次短句预热再报告 ready，避免第一句台词才触发 Vulkan 内核编译；
   配置好目录或托管安装完成且 `autoStart` 开启时会提前拉起常驻 worker。配置页「推理服务」只显示「语音」页当前引擎对应的设置项。
+- **同机 A/B 基准**：`pnpm bench:softvoice -- --runtime <完整运行时目录> [--voice-pack <音色包目录>] [--count 12]` 可对比 baseline 与 fast 的 firstMs/onsetMs 及缓存命中（运行时需先空闲，避免与宿主同时占用 GPU）。推荐卡仍按原逻辑，P3 再整合日英与推荐。
 - **许可**：worker 为独立 MIT 适配层，上游 `coopanion-soft-voice` / `softvoice-stream` MIT 声明见
   `LICENSES/` 与 `THIRD_PARTY_NOTICES.md`；运行时模型权重遵循 Qwen3-TTS Apache-2.0，不随 npm 包分发。
 
