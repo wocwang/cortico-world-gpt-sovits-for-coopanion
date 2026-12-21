@@ -1,6 +1,6 @@
 # 当前状态快照
 
-生成时间：2026-12-21T07:07:14.651Z
+生成时间：2026-12-21T07:32:24.022Z
 仓库：D:\Users\HW W\Documents\pr-gpt-sovits\repo
 
 ## 版本
@@ -11,14 +11,14 @@
 ## 提交
 
 ```
+614b37e feat(webui): add global local-path warnings and SoftVoice voice tab
+7426187 docs(state): refresh snapshot after 0.16.0 install
 cff8eeb chore(release): 0.16.0 SoftVoice P1 with ASCII path prompt
 66cc575 docs(softvoice): update metadata, readme and extension describe
 a277af4 feat(webui): add SoftVoice engine panel and voice pack UI
 2dd13c4 feat(softvoice): add pack actions, switching transaction and config reload
 d7cdfba feat(softvoice): add P1 core, worker, runtime download and world playback
 9cee4ca chore(release): set English display name to Voice-All-in-one (0.15.1)
-7cda942 chore(release): move package to @beitawang/cortico-world-voice-allinone (0.15.0)
-8e040d3 feat(voice): add disabled engine option and fix RTF sample collection (0.14.1)
 ```
 
 ## 工作树
@@ -30,13 +30,13 @@ d7cdfba feat(softvoice): add P1 core, worker, runtime download and world playbac
 ## 本机安装
 
 - 已装版本：**0.16.0**（与工作区一致）
-- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-21T06:57:20.065Z）
+- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-21T07:29:08.364Z）
 
 ## 宿主配置（gpt-sovits）
 
-- 语音引擎：none
+- 语音引擎：local
 - 推理档：auto　模型版本：v5turbo　文本语言：ja
-- 当前音色：{"preset":"dfy","audio":"D:\\Program Files\\Coopanion\\data\\extensions\\node_modules\\.pnpm\\@beitawang+cortico-world-vo_9e5d374f66984b250f723f8dbc796924\\node_modules\\@beitawang\\cortico-world-voice-allinone\\assets\\voices\\dfy.wav","text":"ティード パラパパパ ニーノ ナラナナナ ピンドン","name":"","emotion":""}
+- 当前音色：{"preset":"dfy","audio":"D:\\Program Files\\Coopanion\\data\\extensions\\node_modules\\.pnpm\\@beitawang+cortico-world-vo_994024f44cfe9296b922cb9a91e304f3\\node_modules\\@beitawang\\cortico-world-voice-allinone\\assets\\voices\\dfy.wav","text":"ティード パラパパパ ニーノ ナラナナナ ピンドン","name":"","emotion":""}
 - 权重：{"gpt":"D:\\Download\\Roxy3.0\\模型文件\\Roxy3.0.ckpt","sovits":"D:\\Download\\Roxy3.0\\模型文件\\Roxy3.0.pth"}
 - 自定义音色：祀(cv-shi)、roxy(cv-mxj5ameq-adbn)
 - 联动开关：channelVoice=false qqbotVoice=true httpApi=true shareAudio=false
