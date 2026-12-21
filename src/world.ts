@@ -3864,9 +3864,11 @@ export class GptSovitsWorld implements World {
       }
       case 'softvoiceCreate': {
         if (this.softvoiceSwitching) throw new Error('正在切换 SoftVoice 音色，请稍后');
-        const [wavB64, name, text, id] = args.map((a) => String(a ?? ''));
+        const [wavB64, name, text, id, language] = args.map((a) => String(a ?? ''));
         const bytes = Buffer.from(wavB64, 'base64');
-        createSoftvoicePack(this.opts.dataDir, bytes, { name, text, id: id.trim() || undefined });
+        createSoftvoicePack(this.opts.dataDir, bytes, {
+          name, text, id: id.trim() || undefined, language: (language ?? '').trim() || undefined,
+        });
         return this.panelState();
       }
       case 'softvoiceRemoveVoice': {

@@ -1,7 +1,7 @@
 # TODO — 更好的GPTSovits 语音（Coopanion 插件）
 
 > 最后更新：2026-12-21（Asia/Shanghai）
-> 工作区版本：**0.16.3（未发布）**；本机 `data\extensions` 已安装 **0.16.3**（SoftVoice P1–P3 + 预设/魔搭镜像/便携可选 + 多情绪参考 + 表单拖拽复用）供验收
+> 工作区版本：**0.16.4（未发布）**；本机 `data\extensions` 已安装 **0.16.4**（SoftVoice P1–P3 + 预设/魔搭镜像/便携可选 + 多情绪参考 + 表单拖拽复用 + 参考语言 zh/en/ja + gsv.cpp 情绪卡）供验收
 > 详细交接见 [HANDOFF.md](HANDOFF.md)；机器可读的状态见 [docs/STATE.md](docs/STATE.md)（`node scripts/handoff.mjs --write` 重新生成）；
 > 开新会话的提示词见 [docs/handoff-prompt.md](docs/handoff-prompt.md)；ROCm 代验清单见 [docs/rocm-acceptance.md](docs/rocm-acceptance.md)。
 > 本机训练产物（「祀」音色）在 `D:/Program Files/Coopanion/data/home/companion/data/trainers/shi`，训练记录 `D:/Program Files/Coopanion/data/shi-training.md`。
@@ -32,6 +32,8 @@
 - [ ] 真机验收 SoftVoice 多情绪：添加/编辑/删除/试听、手动与自动情绪逐句切换、无重启、缓存与统计正常。
 - [x] 0.16.3 表单拖拽与复用：抽出共用 `fileBase64` / `pickedFile` / `wireWavDrop`；SoftVoice「从 WAV 创建音色包」支持拖拽/点选 WAV 且台本为空自动填文件名，与 GPT-SoVITS 音色/情绪表单一致；复用「台本默认取文件名」提示；593 单测通过。
 - [ ] 真机验收 0.16.3（重启宿主）：SoftVoice 从 WAV 创建音色包时拖拽或点选 WAV，台本自动填文件名（去掉扩展名）且仍可手改；GPT-SoVITS 音色/情绪表单拖拽与点选行为不变；提交后能成功创建音色包。
+- [x] 0.16.4 SoftVoice 参考语言与 gsv.cpp 情绪：放宽 `voice.json.language` 到 Chinese/English/Japanese（创建表单选择、ZIP 导入保留，拒绝其它语言），目标合成仍 zh/en/ja；修复 `sovits_speak` 的 `lang` 参数旧描述「SoftVoice 仅支持 zh」；「音色」页情绪卡对 gsv.cpp 显示并复用 PyTorch 自定义音色情绪（含 `/tts` 情绪参考单测）；596 单测通过。
+- [ ] 真机验收 0.16.4（重启宿主）：SoftVoice + 语音语言日语时 `sovits_speak` 正常念日语、不再误称只支持中文；从 WAV 创建日语/英语参考音色包（选对参考语言+台本）并试听；导入含 `language: Japanese/English` 的 ZIP 成功；gsv.cpp 下音色页可见情绪卡，自定义音色可添加/选用/试听/自动判断且出口换参考。
 
 
 

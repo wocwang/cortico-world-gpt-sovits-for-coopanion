@@ -46,13 +46,28 @@ export interface SoftvoiceRuntimeReport {
   speechOnly: boolean;
 }
 
+/** 音色包参考音频/台本支持的语言（上游 voice.json 的 language 字段）；目标合成语言另见 `SoftvoiceLang`。 */
+export const SOFTVOICE_REF_LANGS = ['Chinese', 'English', 'Japanese'] as const;
+export type SoftvoiceRefLang = (typeof SOFTVOICE_REF_LANGS)[number];
+
+/** 把 `Chinese` / `zh` / `en` 等写法归一为音色包 language；不认识返回 null。 */
+export function normalizeSoftvoiceRefLang(value: unknown): SoftvoiceRefLang | null {
+  if (typeof value !== 'string') return null;
+  switch (value.trim().toLowerCase()) {
+    case 'chinese': case 'zh': case '中文': return 'Chinese';
+    case 'english': case 'en': case '英语': case '英文': return 'English';
+    case 'japanese': case 'ja': case '日语': case '日文': return 'Japanese';
+    default: return null;
+  }
+}
+
 /** 一个已存音色包的元数据。 `valid=false` 时 `problem` 给原因，面板可标红。 */
 export interface SoftvoicePackMeta {
   key: string;
   id: string;
   name: string;
   referenceText: string;
-  language: 'Chinese';
+  language: SoftvoiceRefLang;
   sha256: string;
   duration: number;
   dir: string;
@@ -70,7 +85,7 @@ export interface SoftvoicePackManifest {
   id: string;
   name: string;
   referenceText: string;
-  language: 'Chinese';
+  language: SoftvoiceRefLang;
   sha256: string;
   duration: number;
 }
@@ -266,7 +281,8 @@ function validatePackManifest(raw: unknown, audio: Buffer): SoftvoicePackManifes
   if (!name || codepoints(name) > 60) throw new Error('音色名称不能为空且不得超过 60 个字符');
   const referenceText = typeof m.referenceText === 'string' ? m.referenceText.trim() : '';
   if (!referenceText || codepoints(referenceText) > 300) throw new Error('参考文本不能为空且不得超过 300 个字符（需与参考音频内容一致）');
-  if (m.language !== 'Chinese') throw new Error('当前版本仅支持 language 为 Chinese 的音色包');
+  const language = normalizeSoftvoiceRefLang(m.language);
+  if (!language) throw new Error('参考音频语言仅支持中文（Chinese）、英语（English）或日语（Japanese）');
   if (typeof m.sha256 !== 'string' || !SHA256_HEX.test(m.sha256)) throw new Error('voice.json 缺少有效的 sha256');
   if (audio.length > MAX_PACK_AUDIO) throw new Error('参考音频不得超过 800,000 字节（约 16.6 秒）');
   if (audio.length === 0) throw new Error('参考音频为空');
@@ -278,7 +294,7 @@ function validatePackManifest(raw: unknown, audio: Buffer): SoftvoicePackManifes
     id,
     name,
     referenceText,
-    language: 'Chinese',
+    language,
     sha256: m.sha256,
     duration: wav.duration,
   };
@@ -389,8 +405,8 @@ function packMetaFromDir(dir: string, key: string): SoftvoicePackMeta {
     if (computed !== key) throw new Error(`音色包目录 key（${key}）与内容不符（应为 ${computed}）`);
     return {
       ...base, id: manifest.id, name: manifest.name, referenceText: manifest.referenceText,
-      sha256: manifest.sha256, duration: manifest.duration, frames: featuresFrames(featuresPath),
-      valid: true, problem: null,
+      language: manifest.language, sha256: manifest.sha256, duration: manifest.duration,
+      frames: featuresFrames(featuresPath), valid: true, problem: null,
     };
   } catch (err) {
     return { ...base, problem: err instanceof Error ? err.message : String(err) };
@@ -634,19 +650,22 @@ export function importSoftvoiceZip(dataDir: string, _name: string, bytes: Uint8A
   return writePackDir(dataDir, manifest, audio);
 }
 
-/** 从一段 WAV + 名称 + 转录创建上游格式音色包；不加载模型、不提取特征。 */
+/** 从一段 WAV + 名称 + 转录创建音色包；不加载模型、不提取特征。language 缺省为 Chinese。 */
 export function createSoftvoicePack(
   dataDir: string,
   wavBytes: Uint8Array,
-  meta: { name: string; text: string; id?: string },
+  meta: { name: string; text: string; id?: string; language?: string },
 ): SoftvoicePackMeta {
   const audio = Buffer.from(wavBytes);
   const name = String(meta.name ?? '').trim();
   const referenceText = String(meta.text ?? '').trim();
   let id = String(meta.id ?? '').trim().toLowerCase();
   if (!id) id = `voice-${randomBytes(4).toString('hex')}`;
+  const rawLang = String(meta.language ?? '').trim();
+  const language = rawLang ? normalizeSoftvoiceRefLang(rawLang) : 'Chinese';
+  if (!language) throw new Error('参考音频语言仅支持中文（Chinese）、英语（English）或日语（Japanese）');
   const manifest = validatePackManifest({
-    format: 'local-voice-pack', version: 1, id, name, referenceText, language: 'Chinese', sha256: sha256(audio),
+    format: 'local-voice-pack', version: 1, id, name, referenceText, language, sha256: sha256(audio),
   }, audio);
   return writePackDir(dataDir, manifest, audio);
 }

@@ -1241,6 +1241,16 @@ const voicesPanel: WebUiPanel = {
     const sfName = ui.input({ placeholder: t.sfCreateNamePh });
     const sfText = ui.textarea({ placeholder: t.sfCreateTextPh });
     sfText.rows = 2;
+    const sfLang = ui.select({ onChange: () => {} });
+    for (const [value, label] of [
+      ['Chinese', t.sfRefLangZh],
+      ['English', t.sfRefLangEn],
+      ['Japanese', t.sfRefLangJa],
+    ] as const) {
+      const option = ui.h('option', null, label);
+      option.value = value;
+      sfLang.append(option);
+    }
     const sfId = ui.input({ placeholder: t.sfCreateIdPh });
     const sfError = ui.h('div', 'gsv-detail gsv-bad');
     sfError.hidden = true;
@@ -1254,6 +1264,8 @@ const voicesPanel: WebUiPanel = {
       ui.field(t.sfCreateWav, sfWav),
       ui.field(t.sfCreateText, sfText),
       ui.h('div', 'gsv-detail', t.emotionFilenameHint),
+      ui.field(t.sfCreateLang, sfLang),
+      ui.h('div', 'gsv-detail', t.sfCreateLangHint),
       ui.field(t.sfCreateId, sfId),
       sfError,
       sfFormActs,
@@ -1301,6 +1313,7 @@ const voicesPanel: WebUiPanel = {
       sfWav.value = '';
       droppedFiles.delete(sfWav);
       sfText.value = '';
+      sfLang.value = 'Chinese';
       sfId.value = '';
       showSfError('');
       sfForm.hidden = false;
@@ -1322,7 +1335,7 @@ const voicesPanel: WebUiPanel = {
       if (!file) { showSfError(t.sfCreateWav); return; }
       try {
         const b64 = await fileBase64(file);
-        const ok = await call('softvoiceCreate', [b64, sfName.value, sfText.value, sfId.value], showSfError);
+        const ok = await call('softvoiceCreate', [b64, sfName.value, sfText.value, sfId.value, sfLang.value], showSfError);
         if (ok) closeSfForm();
       } catch (err) {
         showSfError(errText(err));
@@ -1467,7 +1480,7 @@ const voicesPanel: WebUiPanel = {
 
     function renderEmotions(s: PanelState): void {
       const sfActive = s.engine === 'local' && s.localBackend === 'softvoice';
-      const showEmotions = s.engine === 'local' && (sfActive ? true : s.localBackend !== 'gsv-cpp');
+      const showEmotions = s.engine === 'local';
       emotionCard.el.hidden = !showEmotions;
       if (!showEmotions) return;
       const sfPortable = sfActive && s.softvoice.runtime?.speechOnly === true;

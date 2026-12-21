@@ -522,6 +522,8 @@ worlds.qqbot.voice.tts       = true
 - **清理**：「已安装模型」里会把 gsv.cpp 一键包单独列出来（含没下完的包），可按条目卸载释放空间。
 - **参考音频**：4 个内置音色（xll / dfy / female / male）的参考音频与台本随插件包一起发，
   不需要联网下载；自定义音色沿用你选的参考音频。
+- **情绪**：沿用 PyTorch 的「音色」页情绪卡（自定义音色的增删改、手动选用、模型自主判断与试听）；
+  每句 `/tts` 直接换用情绪参考音频与台本，预热时也会顺带热当前音色的情绪参考缓存。
 - **日语词典**：gsv.cpp 一键包不带 pyopenjtalk 的日语词典，插件自带 22.6 MB 词典，
   首次启动自动补进去，避免第一次日语合成去 GitHub 慢速下载。
 - **设备**：默认 Vulkan；老显卡 / 核显可切 CPU（约为实时的十分之一，不建议日常使用）。
@@ -549,11 +551,12 @@ worlds.qqbot.voice.tts       = true
 - **全局路径提示**：「语音」页与「音色」页顶部会对所有本地模型/运行时目录做检查（托管 `runtimesRoot`/`modelsRoot`、GPT-SoVITS 自备目录、gsv.cpp 目录、SoftVoice 目录）；检测到中文或非 ASCII 字符时给出全局提示，SoftVoice 直接拒绝启动，GPT-SoVITS 与 gsv.cpp 仅提示不拦截。权重文件、参考音频与保存目录不在检查范围。
 - **音色包**：支持内置 `soft-child-design-2`、随包 4 个预设音色（复用 GPT-SoVITS 的中文参考音频：`xll`、`dfy`、`female`、`male`，随 npm 包分发、无需额外下载或魔搭）与自建音色包（3–15 秒、24 kHz 单声道 PCM16 WAV + 准确转录，
   零样本参考克隆，不训练模型）。音色包 ZIP 与上游 `voice_pack.py` 格式互通；面板支持导入 ZIP 或从 WAV 创建；参考音频可点选或直接拖进文件框，台本为空时会像 GPT-SoVITS 音色/情绪表单一样自动取文件名（不含扩展名）。
+  **参考音频与台本支持中文 / 英语 / 日语**（`voice.json.language` 为 `Chinese` / `English` / `Japanese`，创建表单可选），需与参考音频实际内容一致；上游工具目前仍只接受 `Chinese` 音色包，所以非中文包与上游工具是单向兼容。
   预设与自建音色包、特征缓存只写插件数据目录的 `<dataDir>/softvoice/voices/<key>/`，不写运行时目录；预设音色不可删除，且同一参考在 Qwen3-TTS 下的音色与 GPT-SoVITS 不会完全一致，请自行试听。
 - **播放链路**：复用现有 `sovits_speak` / 面板试听 / 本机 HTTP `/tts` 与 `playLine` 播放、保存、附件链路；
   固定增益 1.0，不套用 gsv 的 800 ms 提前量，也不使用 GPT-SoVITS 权重/参考校验。
 - **平台与兼容**：仅 Windows 10/11 x64 + Vulkan（macOS 不提供该选项）；HTTP `/tts` 的 `voice` / `speed` / `seed` 会被忽略并记录日志。
-- **语言（P3）**：支持中文 / 英语 / 日语（`zh/en/ja`），参考音色包仍为中文（跨语言克隆质量请自行试听）。显式 `zh/en/ja` 直接生效；`auto` 按分段压平（假名→日语、汉字→中文、拉丁→英语、其余中文，韩文拒绝）；显式粤语 `yue` / 韩语 `ko` 会明确拒绝并提示改用 zh/en/ja 或切回 PyTorch，不静默用中文冒充。配置页语音语言为 yue/ko 且选中 SoftVoice 时引擎区显示警告；翻译模式产生的英/日文本可正常送入 SoftVoice。
+- **语言（P3）**：目标合成支持中文 / 英语 / 日语（`zh/en/ja`）；参考音频与台本同样支持中/英/日，且参考语言可与目标语言不同（跨语种克隆效果请自行试听）。显式 `zh/en/ja` 直接生效；`auto` 按分段压平（假名→日语、汉字→中文、拉丁→英语、其余中文，韩文拒绝）；显式粤语 `yue` / 韩语 `ko` 会明确拒绝并提示改用 zh/en/ja 或切回 PyTorch，不静默用中文冒充。配置页语音语言为 yue/ko 且选中 SoftVoice 时引擎区显示警告；翻译模式产生的英/日文本可正常送入 SoftVoice。
 - **低延迟（P2 fast 预设）**：默认参考尾垫 8 帧（内置 55→63 帧，超过 187 帧自动降级并写日志）+ Flash Attention 开启；
   固定 fast 采样（seed 21 / 0.81 / 0.68）；8 MiB 整句内存缓存（响应头 `X-Softvoice-Cache: hit|miss`，命中不重算、不计 RTF）；
   起播 gate（`fast` / `stable`，默认 `fast`）+ 开头静音裁剪（阈值 0.0005，保留 `8 ms` 预卷）。关闭尾垫/FA 或关闭缓存即可回到 baseline；FA 不兼容会明确启动失败，不静默降级。

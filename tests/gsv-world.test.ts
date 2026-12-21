@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'node:http';
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
@@ -45,20 +45,25 @@ afterEach(() => { requests.length = 0; });
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function world(): { world: GptSovitsWorld; cfg: GptSovitsConfigSection } {
+function world(): { world: GptSovitsWorld; cfg: GptSovitsConfigSection; dataDir: string } {
   const cfg = structuredClone(GPT_SOVITS_DEFAULTS);
   cfg.ttsEngine = 'local';
   cfg.localBackend = 'gsv-cpp';
   cfg.playLocally = true;
   cfg.textLang = 'zh';
+  const dataDir = mkdtempSync(join(tmpdir(), 'gsv-world-'));
   const w = new GptSovitsWorld({
     cfg,
     timezone: 'Asia/Shanghai',
-    dataDir: mkdtempSync(join(tmpdir(), 'gsv-world-')),
+    dataDir,
     botDir: tmpdir(),
     runtimesRoot: () => join(tmpdir(), 'gsv-rt'),
     modelsRoot: () => join(tmpdir(), 'gsv-models'),
-    persist: (patch) => { Object.assign(cfg, patch); },
+    persist: (patch) => {
+      const { voice, ...rest } = patch as Partial<GptSovitsConfigSection>;
+      Object.assign(cfg, rest);
+      if (voice) Object.assign(cfg.voice, voice);
+    },
     secret: () => '',
   });
   (w as unknown as { log: unknown }).log = { warn: () => {}, info: () => {} };
@@ -67,7 +72,7 @@ function world(): { world: GptSovitsWorld; cfg: GptSovitsConfigSection } {
     flush: () => {},
     cut: () => {},
   };
-  return { world: w, cfg };
+  return { world: w, cfg, dataDir };
 }
 
 describe('gsv.cpp 作为本地后端', () => {
@@ -171,6 +176,52 @@ describe('gsv.cpp 作为本地后端', () => {
       localBackend: string;
     };
     expect(state.localBackend).toBe('torch');
+    await w.invoke('voice', 'stop', []);
+  });
+
+  it('gsv.cpp 复用情绪参考：面板列出、选用与自动判断，/tts 带上情绪参考与台本', async () => {
+    await listen();
+    const { world: w, cfg, dataDir } = world();
+    cfg.gsvCppUrl = `http://127.0.0.1:${port}`;
+    cfg.autoStart = false;
+    mkdirSync(join(dataDir, 'voices'), { recursive: true });
+    const baseAudio = join(dataDir, 'voices', 'base.wav');
+    const baseWav = wavBytes(Buffer.alloc(24_000 * 4 * 2), 24_000);
+    writeFileSync(baseAudio, baseWav);
+    cfg.voices = [{ id: 'cv-test', name: '测试', audio: baseAudio, text: '基础台本。', weights: { gpt: '', sovits: '' } }];
+    cfg.voice = { preset: 'cv-test', name: '测试', audio: baseAudio, text: '基础台本。', emotion: '' };
+
+    const added = await w.invoke('voices', 'emotionAdd', ['cv-test', '开心', baseWav.toString('base64'), '开心台本。']) as {
+      emotions: Array<{ id: string; name: string; audio: string; text: string; editable: boolean }>;
+    };
+    expect(added.emotions).toHaveLength(1);
+    const emo = added.emotions[0]!;
+    expect(emo).toMatchObject({ name: '开心', text: '开心台本。', editable: true });
+    expect(w.panelState().emotions.map((e) => e.name)).toEqual(['开心']);
+
+    await w.invoke('voices', 'useEmotion', [emo.id]);
+    expect(w.panelState().voice?.emotion).toBe(emo.id);
+    expect((w as unknown as { emotionAutoNames: () => string[] }).emotionAutoNames()).toEqual([]);
+    await w.invoke('voices', 'setEmotionAuto', [true]);
+    expect((w as unknown as { emotionAutoNames: () => string[] }).emotionAutoNames()).toEqual(['开心']);
+
+    await w.invoke('voice', 'start', []);
+    for (let i = 0; i < 50; i++) {
+      const state = await w.invoke('voice', 'state', []) as { gsv: { server: { phase: string; warmed: boolean } } };
+      if (state.gsv.server.phase === 'ready' && state.gsv.server.warmed) break;
+      await sleep(100);
+    }
+    requests.length = 0;
+    const tool = w.tools().find((item) => item.name === 'sovits_speak')!;
+    const out = await tool.handler({ text: '你好', emotion: '开心' }, {} as never) as { text: string; failed?: boolean };
+    expect(out.failed).toBeUndefined();
+    for (let i = 0; i < 50 && !requests.some((r) => r.path === '/tts'); i++) await sleep(50);
+    const tts = requests.filter((r) => r.path === '/tts');
+    expect(tts.length).toBeGreaterThan(0);
+    const body = JSON.parse(tts.at(-1)!.body) as Record<string, unknown>;
+    expect(body.prompt_text).toBe('开心台本。');
+    expect(body.ref_audio_path).toBe(emo.audio);
+    expect(body.prompt_lang).toBe('zh');
     await w.invoke('voice', 'stop', []);
   });
 });

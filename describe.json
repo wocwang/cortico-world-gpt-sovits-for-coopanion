@@ -30,7 +30,7 @@
               "ko",
               "auto"
             ],
-            "description": "Optional speech language for this line only: zh, ja, en, yue, ko, or auto (let the runtime detect mixed Chinese/Japanese/Korean lines segment by segment). Omit it to use the configured speech language; explicit values force the whole line, and invalid values are ignored. The SoftVoice local engine currently supports zh only."
+            "description": "Optional speech language for this line only: zh, ja, en, yue, ko, or auto (let the runtime detect mixed Chinese/Japanese/Korean lines segment by segment). Omit it to use the configured speech language; explicit values force the whole line, and invalid values are ignored. The SoftVoice local engine supports zh, ja and en only (yue and ko are rejected); other local engines support all values."
           }
         },
         "required": [

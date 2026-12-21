@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.16.4
+
+- **SoftVoice 参考音频/台本支持中/英/日**：
+  - 底层 Qwen3-TTS 模型与 qwentts.cpp 本来支持多语种参考（GGUF 元数据列出 10 种语言），此前限制来自上游 `voice_pack.py` 与我们照搬的 `language === 'Chinese'` 校验。现放宽为 `Chinese` / `English` / `Japanese`：ZIP 导入保留并校验 `language`，「从 WAV 创建音色包」新增「参考音频与台本的语言」选择（默认中文），`softvoiceCreate` 接受语言参数；旧中文包与预设不变。目标合成语言仍为 `zh/en/ja`，参考语言可与目标语言不同（跨语种效果需试听）。上游工具仍只接受 `Chinese`，非中文包与上游单向兼容。
+  - 同步「语音」页 SoftVoice 说明、创建表单提示与 `softvoice.ts` 相关类型；新增单测覆盖中/英/日创建与导入、拒绝韩语等其它语言。
+- **修复 SoftVoice 日语被旧工具描述误导**：`sovits_speak` 的 `lang` 参数说明里还残留「SoftVoice local engine currently supports zh only」，导致模型在语音语言为日语时误称 SoftVoice 只支持中文；现改为 `zh/ja/en`（`yue/ko` 仍拒绝），并重新生成 `describe.json`。
+- **gsv.cpp 复用情绪参考**：「音色」页情绪卡不再对 gsv.cpp 隐藏，沿用 PyTorch 的同一套自定义音色情绪（添加/编辑/删除/手动选用/试听/模型自主判断）；底层之前已具备的 gsv.cpp 参考热缓存与 `/tts` 逐句换参考链路现在可在界面使用，并补充单测验证。
+- 验证：`pnpm typecheck`、596 单测、`pnpm build`、`check:audio`、`describe:extension`、`check:extension` 通过。
+
 ## 0.16.3
 
 - **音色/情绪表单拖拽与复用**：

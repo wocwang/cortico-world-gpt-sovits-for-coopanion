@@ -376,6 +376,8 @@ describe('SoftVoice 播放与 HTTP /tts 链路', () => {
       flush: () => {}, cut: () => {}, close: () => {}, usingSystemPlayer: false,
     };
     const tool = w.tools().find((t) => t.name === 'sovits_speak')!;
+    const langParam = (tool.parameters as { properties: Record<string, { description?: string }> }).properties.lang!;
+    expect(langParam.description).toContain('supports zh, ja and en');
     const en = await tool.handler({ text: 'hello', lang: 'en' }, {} as never) as { text: string; failed?: boolean };
     expect(en.failed).toBeUndefined();
     await waitFor(() => writes.length > 0);
@@ -489,6 +491,20 @@ describe('SoftVoice 音色包、切换事务与配置重载', () => {
     expect(cfg.softvoiceVoiceId).toBe('');
     await w.invoke('voice', 'softvoiceRemoveVoice', [pack.key]);
     expect(w.panelState().softvoice.voices).toHaveLength(0);
+  });
+
+  it('从 WAV 创建支持指定参考语言（zh/en/ja），工具说明不再误称仅支持中文', async () => {
+    const { w } = readyWorld();
+    const b64 = voiceWav().toString('base64');
+    const created = await w.invoke('voice', 'softvoiceCreate', [b64, 'ゆい', 'おはようございます。', 'yui', 'Japanese']) as {
+      softvoice: { voices: Array<{ key: string; language: string; valid: boolean }> };
+    };
+    expect(created.softvoice.voices[0]).toMatchObject({ name: 'ゆい', language: 'Japanese', valid: true });
+    await expect(w.invoke('voice', 'softvoiceCreate', [b64, 'bad', 'hello', 'badlang', 'Korean'])).rejects.toThrow(/仅支持/);
+    const tool = w.tools().find((t) => t.name === 'sovits_speak')!;
+    const langParam = (tool.parameters as { properties: Record<string, { description?: string }> }).properties.lang!;
+    expect(langParam.description).toContain('supports zh, ja and en');
+    expect(langParam.description).not.toContain('currently supports zh only');
   });
 
   it('切换失败回退旧音色、配置不变；两者都失败进入 error', async () => {
