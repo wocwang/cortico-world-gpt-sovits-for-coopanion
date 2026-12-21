@@ -14,6 +14,8 @@
 
 - 上游轻核 `coopanion-soft-voice` 最新 **v0.5.9**（2026-12-21）仍定位「Windows Coopanion 的独立 Vulkan 语音扩展」，Release 资产只有 `coopanion-local-voice-0.5.9-windows-x64.zip`；仓库无 macOS 分支、Metal PR/发布。GitHub 上唯一可见 fork（`StevenZero58/coopanion-soft-voice`）仍是旧的 0.5.6 副本，没有 Metal 改动；公开 GitHub/npm 未找到可直接安装的「轻核 Mac 版」。
 - 底层引擎 `ServeurpersoCom/qwentts.cpp` 明确支持 **CPU / CUDA / Metal / Vulkan**，24 kHz 单声道、10+ 语言、零样本克隆、流式 PCM；GGML 的 SNAKE / COL2IM_1D 等算子都有 Metal kernel。Mac 上跑同款 Qwen3-TTS 0.6B Base 在技术上是可行的。
+- **关于「macOS 上用 Vulkan」**：macOS 没有原生 Vulkan 驱动，但可通过 **MoltenVK** 把 Vulkan 调用转译到 Metal，所以「Vulkan 程序能跑在 Mac 上」在原理上成立；但这不是原生 Vulkan，兼容性与性能取决于 ggml/qwentts.cpp 在 MoltenVK 下的编译与实测（未在公开仓库看到 qwentts.cpp 的 macOS Vulkan 官方构建）。而且轻核官方 Windows 整包是 PE 格式 `libqwen.dll` + Windows 内嵌 Python + `C.WinDLL` / `windll.kernel32`，**MoltenVK 不能直接让 Windows 包在 Mac 上运行**（除非额外套 Wine/CrossOver 整套 Windows 运行时，不作为方案）。
+- **原生 Metal 已有更直接的构建方式**：qwentts.cpp 上游 PR #39（`build: add a Metal + BLAS recipe for Apple GPUs`，当前 open，2026-10-12）新增 `buildmetal.sh`：`cmake .. -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_BLAS=ON -DQWEN_SHARED=ON`，同时产出 `libqwen.dylib`；作者已在 M4 上验证导出 18 个 `qt_*` 符号、ctypes 能加载 dylib 并通过 Metal 后端合成。该 PR/补丁可直接作为 Mac 构建脚本参考，比走 Vulkan/MoltenVK 少一层转译、更符合 Apple Silicon 路线。
 - 公开第三方 macOS arm64 Metal 预编译：`Ise-Kaey/Remi-AI-Services` 的 qwentts 包（`qwentts-2edb35f-b3-macos-arm64.tar.gz`，构建于 macOS 26、目标 macOS 14+、M1 及以上、**无 Intel 版**；固定 commit `2edb35f`，非 qwentts 官方 Release）。自带 `tts-server`：OpenAI 兼容 `/v1/audio/speech`（`response_format: pcm` 流式 s16le 24 kHz 单声道 / `wav` 一次返回）、`/v1/audio/voices`（base64 WAV + `ref_text` 注册克隆音色，重启丢失）、`/health`；另有 `qwen-tts` CLI。
 - 另有 MLX / Rust Metal 等 Mac 原生 Qwen3-TTS 路径（同模型、不同运行时与权重格式），不作为本插件默认路线，但可作为对照/备选。
 - 我们 0.16.5 已具备 **音色包校验 + 任意常见 WAV 自动转 24 kHz 单声道 PCM16**，Mac 路线可直接复用；现有 macOS 播放层（系统 `afplay`）也无需重写。
@@ -27,7 +29,7 @@
 ### 方案 A（推荐先做）：macOS 走 `qwentts.cpp` `tts-server` sidecar
 
 - **范围**：Apple Silicon（M1+、macOS 14+）本地 SoftVoice；不支持 Intel Mac。
-- **运行时**：固定 qwentts.cpp commit + Metal 构建，优先用 GitHub Actions macOS arm64 从源码自建（或使用第三方预编译但固定 commit 并校验 SHA256）；模型为 Qwen3-TTS 0.6B Base Q8 GGUF talker + tokenizer（`qwen3-tts.spk_enc.sample_rate=24000`，与现有模型同源；需核对现有 ModelScope 完整包内 GGUF 是否可直接复用，Mac 运行时单独打包到托管目录，不能复用 Windows 整包）。
+- **运行时**：固定 qwentts.cpp commit + **原生 Metal**（PR #39 的 `buildmetal.sh` / `GGML_METAL=ON` + `GGML_BLAS=ON`）构建，优先用 GitHub Actions macOS arm64 从源码自建（或使用第三方 Metal 预编译但固定 commit 并校验 SHA256）；模型为 Qwen3-TTS 0.6B Base Q8 GGUF talker + tokenizer（`qwen3-tts.spk_enc.sample_rate=24000`，与现有模型同源；需核对现有 ModelScope 完整包内 GGUF 是否可直接复用，Mac 运行时单独打包到托管目录，不能复用 Windows 整包）。Vulkan/MoltenVK 只作为备选调研项，不作为首选。
 - **接入方式**：`SoftvoiceServer` 增加 `darwin` 分支：启动 `tts-server` sidecar（随机本地端口、只监听 `127.0.0.1`、`/health` 就绪检查）；音色包经 `/v1/audio/voices` 注册（进程重启后自动重注册内存音色表）；`/v1/audio/speech` 用 `response_format: pcm` 读 s16le 24 kHz 单声道流；播放复用现有 macOS 系统播放器（`afplay`）。
 - **功能分期**：一期先打通引擎选项、目录/下载、内置/预设/自建音色、参考语言 zh/en/ja、基础流式与试听、现有 `sovits_speak` / HTTP `/tts` / QQ 联动；二期在 TS 侧或 Mac 专用 worker 补多情绪逐句切换、8 MiB 整句缓存、起播 gate 与开头静音裁剪、参考尾垫 / Flash Attention 等价开关（`tts-server` 有 `--no-fa`，需实测 Metal 下默认行为与稳定性）。
 - **UI/配置**：`localBackendOptions` 在 darwin 显示 SoftVoice（标注 Apple Silicon）；`inspectSoftvoiceRuntime` 支持 darwin 的 `native-runtime.json`（Metal 可执行文件 / dylib 字段）；「已安装模型」、删除/重装、路径提示按平台区分；README 与 `README.md` 的 macOS 章节同步。
@@ -35,7 +37,7 @@
 
 ### 方案 B（功能与 Windows 完全对齐，工作量更大）：移植我们的 worker 到 macOS
 
-- 用 qwentts.cpp `-DQWEN_SHARED=ON` + Metal 构建 `libqwen.dylib`；`worker.py` 改为 `ctypes.CDLL` 加载 dylib，去掉 Windows `kernel32` / `BELOW_NORMAL_PRIORITY_CLASS` / `.dll` 假设，用 soundfile 读取 24 kHz 单声道参考并调用 `qt_extract_voice_ref` / `qt_synthesize`；打包 macOS Python 环境（soundfile/numpy）或要求用户自备。
+- 用 qwentts.cpp PR #39 的 `buildmetal.sh`（`GGML_METAL=ON` + `GGML_METAL_EMBED_LIBRARY=ON` + `GGML_BLAS=ON` + `QWEN_SHARED=ON`）构建 `libqwen.dylib`（PR 作者已在 M4 验证导出符号与 ctypes 合成）；`worker.py` 改为 `ctypes.CDLL` 加载 dylib，去掉 Windows `kernel32` / `BELOW_NORMAL_PRIORITY_CLASS` / `.dll` 假设，用 soundfile 读取 24 kHz 单声道参考并调用 `qt_extract_voice_ref` / `qt_synthesize`；打包 macOS Python 环境（soundfile/numpy）或要求用户自备。
 - 可保留多情绪预加载、清单指纹防抖重载、8 MiB 缓存、gate/静音裁剪、参考尾垫/FA、低于普通优先级等全部现有设计；需真机验证 ABI 一致性、内存/显存占用与性能基线。
 
 ### 临时验证路径（不改代码）
@@ -44,7 +46,8 @@
 
 ### 待确认 / 前置
 
-- [ ] 找到用户提到的「Mac 上 Metal 轻核」具体实现/仓库，确认是 qwentts.cpp sidecar、MLX 还是其他，直接参考其运行时/性能数据，避免重复造轮子。
+- [ ] 找到用户提到的「Mac 上 Metal 轻核」具体实现/仓库，确认是 qwentts.cpp sidecar、Metal 原生 dylib、Vulkan/MoltenVK 还是 Wine/CrossOver/MLX，直接参考其运行时/性能数据，避免重复造轮子。
+- [ ] 若确认走 Vulkan/MoltenVK：先在 Mac 上验证 ggml Vulkan 后端在 MoltenVK 的可用性、性能与算子兼容性；预期收益低于原生 Metal，默认不优先。
 - [ ] Apple Silicon 真机测试环境（M 系列 + macOS 14+）与性能基线（首包、RTF、内存/显存）。
 - [ ] Mac 运行时分发方式与许可确认（qwentts.cpp MIT、模型 Apache-2.0；第三方预编译需校验，长期用 CI 自建）。
 - [ ] 真机数据出来后再决定选 A（sidecar）或 B（dylib + worker 移植），排期与升版（不阻塞当前 0.16.x）。
