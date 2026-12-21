@@ -1,16 +1,17 @@
 # 当前状态快照
 
-生成时间：2026-12-21T15:04:50.673Z
+生成时间：2026-12-21T15:22:49.502Z
 仓库：D:\Users\HW W\Documents\pr-gpt-sovits\repo
 
 ## 版本
 
-- 工作区：**0.16.4**（package.json）
+- 工作区：**0.16.5**（package.json）
 - npm latest：**0.15.1**（与工作区不同）
 
 ## 提交
 
 ```
+c974be5 feat(softvoice): support zh/en/ja reference packs and show gsv.cpp emotions
 93c93b5 feat(ui): reuse WAV drag-drop and filename prefill in SoftVoice form
 7c238d1 feat(softvoice): multi-emotion references with per-line switching
 5309e03 chore(release): 0.16.1 preset voices and ModelScope mirror
@@ -18,7 +19,6 @@
 f500772 feat(ui): credit SoftVoice Stream upstream in SoftVoice panel
 e7d6250 feat(softvoice): add bundled preset voices from GPT-SoVITS references
 c85e63a feat(ui): make engine options and hint concise
-1bf7eb7 feat(ui): describe SoftVoice benefits in engine hint and option
 ```
 
 ## 工作树
@@ -26,14 +26,10 @@ c85e63a feat(ui): make engine options and hint concise
 - `M CHANGELOG.md`
 - ` M README.md`
 - ` M TODO.md`
-- ` M describe.json`
 - ` M package.json`
 - ` M src/i18n.ts`
 - ` M src/softvoice.ts`
-- ` M src/tools.ts`
-- ` M src/webui/client.ts`
 - ` M src/world.ts`
-- ` M tests/gsv-world.test.ts`
 - ` M tests/softvoice-world.test.ts`
 - ` M tests/softvoice.test.ts`
 - `?? AGENTS.md`（别的工具生成的，未跟踪）
@@ -42,8 +38,8 @@ c85e63a feat(ui): make engine options and hint concise
 
 ## 本机安装
 
-- 已装版本：**0.16.4**（与工作区一致）
-- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-21T15:02:25.550Z）
+- 已装版本：**0.16.5**（与工作区一致）
+- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-21T15:15:43.964Z）
 
 ## 宿主配置（gpt-sovits）
 

@@ -26,7 +26,7 @@ import { cloudProvider, hiddenCloudProviderId, isVolcengineV3Cluster, providerId
 import { findFolders, inspectFolder, isLocalService, probeService } from './gptsovits-folder.ts';
 import { GsvCppServer, gsvSynthesize, inspectGsvDir, type GsvReport, type GsvServerState } from './gsv-cpp.ts';
 import { GsvJob } from './gsv-install.ts';
-import { SoftvoiceServer, createSoftvoicePack, importSoftvoiceZip, inspectSoftvoiceRuntime, listSoftvoicePacks, listSoftvoicePresets, readSoftvoicePack, removeSoftvoicePack, softvoiceLangFor, softvoiceSpecFingerprint, splitSoftvoiceText, validateSoftvoiceWav, type SoftvoicePackMeta, type SoftvoiceRuntimeReport, type SoftvoiceSnapshot, type SoftvoiceStartSpec } from './softvoice.ts';
+import { SoftvoiceServer, createSoftvoicePack, importSoftvoiceZip, inspectSoftvoiceRuntime, listSoftvoicePacks, listSoftvoicePresets, normalizeSoftvoiceRefWav, readSoftvoicePack, removeSoftvoicePack, softvoiceLangFor, softvoiceSpecFingerprint, splitSoftvoiceText, validateSoftvoiceWav, type SoftvoicePackMeta, type SoftvoiceRuntimeReport, type SoftvoiceSnapshot, type SoftvoiceStartSpec } from './softvoice.ts';
 import { SoftvoiceJob } from './softvoice-install.ts';
 import { defaultCloudVoices, effectiveCloudVoiceId, effectiveCloudVoices, fetchCloudVoices, isOpenAiBase, OPENAI_VOICES, type CloudVoice } from './cloud-voices.ts';
 import { CloudKeyStore } from './secret-store.ts';
@@ -3177,11 +3177,12 @@ export class GptSovitsWorld implements World {
   }
 
   private softvoiceEmotionBytes(audioB64: string): { bytes: Buffer; duration: number } {
-    const bytes = Buffer.from(audioB64, 'base64');
-    if (!bytes.length) throw new Error('请选择情绪参考音频文件（3–10 秒、24 kHz 单声道 PCM16 WAV）。');
-    if (bytes.length > VOICE_MAX_BYTES) throw new Error(`参考音频超过 ${VOICE_MAX_BYTES / 1048576} MB`);
+    const raw = Buffer.from(audioB64, 'base64');
+    if (!raw.length) throw new Error('请选择情绪参考音频文件（3–10 秒 WAV）。');
+    let bytes: Buffer;
     let duration = 0;
     try {
+      bytes = normalizeSoftvoiceRefWav(raw);
       duration = validateSoftvoiceWav(bytes).duration;
     } catch (err) {
       throw new Error(`情绪参考音频格式不符：${err instanceof Error ? err.message : String(err)}`);

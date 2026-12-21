@@ -23,6 +23,7 @@ import {
   softvoiceSpecFingerprint,
   softvoiceWorkerArgs,
   splitSoftvoiceText,
+  validateSoftvoiceWav,
 } from '../src/softvoice.ts';
 
 const dirs: string[] = [];
@@ -62,6 +63,56 @@ function wav(opts: { seconds?: number; rate?: number; channels?: number; bits?: 
   head.writeUInt32LE(rate, 24);
   head.writeUInt32LE(rate * channels * bytesPerSample, 28);
   head.writeUInt16LE(channels * bytesPerSample, 32);
+  head.writeUInt16LE(bits, 34);
+  head.write('data', 36);
+  head.writeUInt32LE(data.length, 40);
+  return Buffer.concat([head, data]);
+}
+
+/** 生成可指定采样率/声道/位深/编码的 WAV，用来验证自动转换。 */
+function makeWav(opts: {
+  seconds?: number; rate?: number; channels?: number; bits?: number; format?: number;
+  amplitude?: number; freq?: number;
+} = {}): Buffer {
+  const seconds = opts.seconds ?? 4;
+  const rate = opts.rate ?? 24_000;
+  const channels = opts.channels ?? 1;
+  const bits = opts.bits ?? 16;
+  const format = opts.format ?? 1;
+  const amplitude = opts.amplitude ?? 0.5;
+  const freq = opts.freq ?? 440;
+  const bytesPer = bits / 8;
+  const frames = Math.round(seconds * rate);
+  const data = Buffer.alloc(frames * channels * bytesPer);
+  let off = 0;
+  for (let i = 0; i < frames; i++) {
+    const v = amplitude * Math.sin((2 * Math.PI * freq * i) / rate);
+    for (let c = 0; c < channels; c++) {
+      if (format === 3 && bits === 32) data.writeFloatLE(v, off);
+      else if (format === 3 && bits === 64) data.writeDoubleLE(v, off);
+      else if (format === 1 && bits === 8) data.writeUInt8(Math.round((v + 1) * 127.5), off);
+      else if (format === 1 && bits === 16) data.writeInt16LE(Math.round(v * 32767), off);
+      else if (format === 1 && bits === 24) {
+        const n = Math.round(v * 8388607);
+        data.writeUInt8(n & 0xff, off);
+        data.writeUInt8((n >> 8) & 0xff, off + 1);
+        data.writeUInt8((n >> 16) & 0xff, off + 2);
+      } else if (format === 1 && bits === 32) data.writeInt32LE(Math.round(v * 2147483647), off);
+      else data.writeInt16LE(Math.round(v * 32767), off);
+      off += bytesPer;
+    }
+  }
+  const head = Buffer.alloc(44);
+  head.write('RIFF', 0);
+  head.writeUInt32LE(36 + data.length, 4);
+  head.write('WAVE', 8);
+  head.write('fmt ', 12);
+  head.writeUInt32LE(16, 16);
+  head.writeUInt16LE(format, 20);
+  head.writeUInt16LE(channels, 22);
+  head.writeUInt32LE(rate, 24);
+  head.writeUInt32LE(rate * channels * bytesPer, 28);
+  head.writeUInt16LE(channels * bytesPer, 32);
   head.writeUInt16LE(bits, 34);
   head.write('data', 36);
   head.writeUInt32LE(data.length, 40);
@@ -289,14 +340,48 @@ describe('SoftVoice 音色包', () => {
     expect(() => importSoftvoiceZip(data, 'bad.zip', badZip)).toThrow(/仅支持中文（Chinese）、英语（English）或日语（Japanese）/);
   });
 
-  it('非法 WAV（时长、采样率、声道、位深、静音）被拒绝', () => {
+  it('常见 WAV 自动转为 24 kHz 单声道 PCM16（48k 立体声、44.1k 24-bit、float32、16k 8-bit）', () => {
+    const data = tempDir('softvoice-convert-');
+    const cases: Array<[string, Buffer]> = [
+      ['stereo48', makeWav({ rate: 48_000, channels: 2, seconds: 4 })],
+      ['mono44k24', makeWav({ rate: 44_100, bits: 24, seconds: 4 })],
+      ['float24k', makeWav({ rate: 24_000, bits: 32, format: 3, seconds: 4 })],
+      ['mono16k8', makeWav({ rate: 16_000, bits: 8, seconds: 4 })],
+    ];
+    for (const [id, bytes] of cases) {
+      const pack = createSoftvoicePack(data, bytes, { name: id, text: '你好。', id: `conv-${id}` });
+      expect(pack.valid, id).toBe(true);
+      const out = readFileSync(pack.referencePath);
+      expect(out.toString('ascii', 0, 4), id).toBe('RIFF');
+      expect(out.readUInt16LE(22), id).toBe(1);
+      expect(out.readUInt32LE(24), id).toBe(24_000);
+      expect(out.readUInt16LE(34), id).toBe(16);
+      expect(Math.abs(pack.duration - 4), id).toBeLessThan(0.05);
+      expect(validateSoftvoiceWav(out).peak, id).toBeGreaterThan(100);
+    }
+    // 440 Hz 音调重采样后频率与时长保持不变（验证没有把 48k 当 24k 播放）。
+    const pack = listSoftvoicePacks(data).find((p) => p.id === 'conv-stereo48')!;
+    const pcm = readFileSync(pack.referencePath).subarray(44);
+    let crossings = 0;
+    let prev = pcm.readInt16LE(0);
+    for (let i = 2; i < pcm.length; i += 2) {
+      const cur = pcm.readInt16LE(i);
+      if ((prev < 0) !== (cur < 0)) crossings++;
+      prev = cur;
+    }
+    const freq = crossings / 2 / (pcm.length / 2 / 24_000);
+    expect(freq).toBeGreaterThan(430);
+    expect(freq).toBeLessThan(450);
+  });
+
+  it('非法 WAV（时长、静音、非 WAV、未知编码）仍被拒绝', () => {
     const data = tempDir('softvoice-badwav-');
     const cases: Array<[Buffer, RegExp]> = [
       [wav({ seconds: 16 }), /3–15|800,000/],
-      [wav({ rate: 16_000 }), /24 kHz/],
-      [wav({ channels: 2 }), /单声道/],
-      [wav({ bits: 8 }), /16-bit/],
+      [wav({ seconds: 2 }), /3–15/],
       [wav({ peak: 0 }), /无声/],
+      [Buffer.from('not a wav'), /RIFF|WAVE/],
+      [makeWav({ seconds: 4, format: 99 }), /PCM 或 IEEE float/],
     ];
     for (const [bytes, pattern] of cases) {
       expect(() => createSoftvoicePack(data, bytes, { name: 'x', text: 'y', id: 'bad-voice' })).toThrow(pattern);

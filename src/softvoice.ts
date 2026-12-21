@@ -353,6 +353,163 @@ export function validateSoftvoiceWav(bytes: Uint8Array): { duration: number; pea
   return validatePackWav(Buffer.from(bytes));
 }
 
+const TARGET_WAV_RATE = 24_000;
+const MAX_SOURCE_WAV = 32 * 1024 * 1024;
+
+interface SourceWavFormat {
+  /** 1 = PCM，3 = IEEE float。 */
+  format: number;
+  channels: number;
+  rate: number;
+  bits: number;
+  align: number;
+}
+
+function parseSourceWav(buf: Buffer): { fmt: SourceWavFormat; data: Buffer } {
+  if (buf.length < 12 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') {
+    throw new Error('参考音频必须是 RIFF/WAVE 文件');
+  }
+  if (buf.length > MAX_SOURCE_WAV) throw new Error('参考音频过大（上限 32 MB）');
+  let at = 12;
+  let fmt: SourceWavFormat | null = null;
+  let data: Buffer | null = null;
+  while (at + 8 <= buf.length) {
+    const id = buf.toString('ascii', at, at + 4);
+    const size = buf.readUInt32LE(at + 4);
+    const body = at + 8;
+    if (body + size > buf.length) throw new Error('WAV 文件被截断');
+    if (id === 'fmt ') {
+      if (size < 16) throw new Error('WAV fmt 块不完整');
+      let format = buf.readUInt16LE(body);
+      if (format === 0xfffe) {
+        if (size < 40) throw new Error('WAV 扩展 fmt 块不完整');
+        format = buf.readUInt16LE(body + 24);
+      }
+      fmt = {
+        format,
+        channels: buf.readUInt16LE(body + 2),
+        rate: buf.readUInt32LE(body + 4),
+        bits: buf.readUInt16LE(body + 14),
+        align: buf.readUInt16LE(body + 12),
+      };
+    } else if (id === 'data') {
+      data = buf.subarray(body, body + size);
+    }
+    at = body + size + (size & 1);
+  }
+  if (!fmt) throw new Error('WAV 缺少 fmt 块');
+  if (!data) throw new Error('WAV 缺少 data 块');
+  return { fmt, data };
+}
+
+function decodeWavMono(data: Buffer, fmt: SourceWavFormat): Float32Array {
+  const bytesPer = fmt.bits / 8;
+  if (!Number.isInteger(bytesPer)) throw new Error(`不支持的 WAV 位深：${fmt.bits}-bit`);
+  if (fmt.format === 1 && ![8, 16, 24, 32].includes(fmt.bits)) throw new Error(`不支持的 PCM WAV 位深：${fmt.bits}-bit`);
+  if (fmt.format === 3 && ![32, 64].includes(fmt.bits)) throw new Error(`不支持的浮点 WAV 位深：${fmt.bits}-bit`);
+  if (fmt.format !== 1 && fmt.format !== 3) throw new Error('参考音频必须为 PCM 或 IEEE float WAV');
+  if (fmt.channels < 1 || fmt.channels > 8) throw new Error(`不支持的声道数：${fmt.channels}`);
+  if (fmt.rate < 8000 || fmt.rate > 384_000) throw new Error(`不支持的采样率：${fmt.rate} Hz`);
+  const expectedAlign = fmt.channels * bytesPer;
+  if (fmt.align !== expectedAlign) throw new Error('WAV 的块对齐参数不正确');
+  if (data.length % expectedAlign !== 0) throw new Error('参考音频 data 长度与声道/位深不匹配');
+  const frames = data.length / expectedAlign;
+  if (frames < 1) throw new Error('参考音频为空');
+  const out = new Float32Array(frames);
+  let off = 0;
+  for (let i = 0; i < frames; i++) {
+    let sum = 0;
+    for (let c = 0; c < fmt.channels; c++) {
+      let v = 0;
+      if (fmt.format === 1) {
+        if (fmt.bits === 8) v = (data[off]! - 128) / 128;
+        else if (fmt.bits === 16) v = data.readInt16LE(off) / 32768;
+        else if (fmt.bits === 24) {
+          const raw = data[off]! | (data[off + 1]! << 8) | (data[off + 2]! << 16);
+          v = ((raw << 8) >> 8) / 8388608;
+        } else v = data.readInt32LE(off) / 2147483648;
+      } else if (fmt.bits === 32) v = data.readFloatLE(off);
+      else v = data.readDoubleLE(off);
+      if (Number.isFinite(v)) sum += v;
+      off += bytesPer;
+    }
+    out[i] = sum / fmt.channels;
+  }
+  return out;
+}
+
+/** 加 Blackman 窗的带限 sinc 重采样；降采样时按目标/源采样率截止，避免混叠。 */
+function resampleMono(input: Float32Array, srcRate: number, dstRate: number): Float32Array {
+  if (srcRate === dstRate) return input;
+  const outLen = Math.max(1, Math.round((input.length * dstRate) / srcRate));
+  const ratio = srcRate / dstRate;
+  const cutoff = Math.min(1, dstRate / srcRate);
+  const halfWidth = Math.min(128, Math.max(8, Math.ceil(12 / cutoff)));
+  const out = new Float32Array(outLen);
+  const len = input.length;
+  for (let n = 0; n < outLen; n++) {
+    const t = n * ratio;
+    const lo = Math.max(0, Math.floor(t - halfWidth));
+    const hi = Math.min(len - 1, Math.ceil(t + halfWidth));
+    let acc = 0;
+    let sum = 0;
+    for (let k = lo; k <= hi; k++) {
+      const d = t - k;
+      if (Math.abs(d) > halfWidth) continue;
+      const h = d === 0 ? cutoff : Math.sin(Math.PI * cutoff * d) / (Math.PI * d);
+      const win = 0.42 + 0.5 * Math.cos((Math.PI * d) / halfWidth) + 0.08 * Math.cos((2 * Math.PI * d) / halfWidth);
+      const weight = h * win;
+      acc += input[k]! * weight;
+      sum += weight;
+    }
+    out[n] = sum !== 0 ? acc / sum : input[Math.min(len - 1, Math.max(0, Math.round(t)))]!;
+  }
+  return out;
+}
+
+function encodePcm16Wav(samples: Float32Array, rate = TARGET_WAV_RATE): Buffer {
+  const data = Buffer.alloc(samples.length * 2);
+  for (let i = 0; i < samples.length; i++) {
+    const v = Math.max(-1, Math.min(0.999969482421875, samples[i] ?? 0));
+    data.writeInt16LE(Math.round(v * 32768), i * 2);
+  }
+  const head = Buffer.alloc(44);
+  head.write('RIFF', 0);
+  head.writeUInt32LE(36 + data.length, 4);
+  head.write('WAVE', 8);
+  head.write('fmt ', 12);
+  head.writeUInt32LE(16, 16);
+  head.writeUInt16LE(1, 20);
+  head.writeUInt16LE(1, 22);
+  head.writeUInt32LE(rate, 24);
+  head.writeUInt32LE(rate * 2, 28);
+  head.writeUInt16LE(2, 32);
+  head.writeUInt16LE(16, 34);
+  head.write('data', 36);
+  head.writeUInt32LE(data.length, 40);
+  return Buffer.concat([head, data]);
+}
+
+/**
+ * 把用户提供的常见 WAV（44.1/48/96 kHz、立体声、8/16/24/32-bit 或 float）转换为
+ * SoftVoice 上游音色包要求的 24 kHz 单声道 PCM16；已经是标准格式则原样返回，保持 SHA256/key 不变。
+ */
+export function normalizeSoftvoiceRefWav(input: Uint8Array): Buffer {
+  const buf = Buffer.from(input);
+  const { fmt, data } = parseSourceWav(buf);
+  if (fmt.format === 1 && fmt.channels === 1 && fmt.rate === TARGET_WAV_RATE && fmt.bits === 16) {
+    return buf;
+  }
+  const bytesPer = fmt.bits / 8;
+  const align = fmt.align || fmt.channels * bytesPer;
+  const duration = Math.floor(data.length / Math.max(1, align)) / fmt.rate;
+  if (!Number.isFinite(duration) || duration < 3 || duration > 15) {
+    throw new Error(`参考音频应为 3–15 秒（当前 ${Number.isFinite(duration) ? duration.toFixed(2) : '?'} 秒）`);
+  }
+  const mono = decodeWavMono(data, fmt);
+  return encodePcm16Wav(resampleMono(mono, fmt.rate, TARGET_WAV_RATE));
+}
+
 /** 与 Python `json.dumps(..., sort_keys=True, ensure_ascii=False)` 对齐的序列化，保证包 key 和上游一致。 */
 function canonicalPackJson(manifest: SoftvoicePackManifest): string {
   const entries: Array<[string, string]> = [
@@ -656,7 +813,7 @@ export function createSoftvoicePack(
   wavBytes: Uint8Array,
   meta: { name: string; text: string; id?: string; language?: string },
 ): SoftvoicePackMeta {
-  const audio = Buffer.from(wavBytes);
+  const audio = normalizeSoftvoiceRefWav(wavBytes);
   const name = String(meta.name ?? '').trim();
   const referenceText = String(meta.text ?? '').trim();
   let id = String(meta.id ?? '').trim().toLowerCase();

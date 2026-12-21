@@ -465,6 +465,32 @@ function voiceWav(seconds = 4): Buffer {
   return wavBytes(pcm, 24_000);
 }
 
+/** 48 kHz 立体声 16-bit WAV：用来验证创建音色包/情绪参考时自动重采样。 */
+function stereo48Wav(seconds = 4): Buffer {
+  const frames = 48_000 * seconds;
+  const pcm = Buffer.alloc(frames * 4);
+  for (let i = 0; i < frames; i++) {
+    const v = Math.round(Math.sin((2 * Math.PI * 440 * i) / 48_000) * 12000);
+    pcm.writeInt16LE(v, i * 4);
+    pcm.writeInt16LE(v, i * 4 + 2);
+  }
+  const head = Buffer.alloc(44);
+  head.write('RIFF', 0);
+  head.writeUInt32LE(36 + pcm.length, 4);
+  head.write('WAVE', 8);
+  head.write('fmt ', 12);
+  head.writeUInt32LE(16, 16);
+  head.writeUInt16LE(1, 20);
+  head.writeUInt16LE(2, 22);
+  head.writeUInt32LE(48_000, 24);
+  head.writeUInt32LE(48_000 * 4, 28);
+  head.writeUInt16LE(4, 32);
+  head.writeUInt16LE(16, 34);
+  head.write('data', 36);
+  head.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([head, pcm]);
+}
+
 describe('SoftVoice 音色包、切换事务与配置重载', () => {
   it('从 WAV 创建 / 导入 / 删除音色包，激活包拒绝删除', async () => {
     const { w, cfg, fake } = readyWorld();
@@ -505,6 +531,30 @@ describe('SoftVoice 音色包、切换事务与配置重载', () => {
     const langParam = (tool.parameters as { properties: Record<string, { description?: string }> }).properties.lang!;
     expect(langParam.description).toContain('supports zh, ja and en');
     expect(langParam.description).not.toContain('currently supports zh only');
+  });
+
+  it('48 kHz 立体声 WAV 创建音色包与 SoftVoice 情绪参考时自动转 24 kHz 单声道 PCM16', async () => {
+    const { w } = readyWorld();
+    const raw = stereo48Wav(4);
+    const created = await w.invoke('voice', 'softvoiceCreate', [raw.toString('base64'), '小雨', '今天也辛苦啦。', 'xiaoyu']) as {
+      softvoice: { voices: Array<{ key: string; valid: boolean; referencePath: string; duration: number }> };
+    };
+    const pack = created.softvoice.voices.find((v) => v.key.startsWith('xiaoyu-'))!;
+    expect(pack.valid).toBe(true);
+    const stored = readFileSync(pack.referencePath);
+    expect(stored.readUInt16LE(22)).toBe(1);
+    expect(stored.readUInt32LE(24)).toBe(24_000);
+    expect(stored.readUInt16LE(34)).toBe(16);
+    expect(Math.abs(pack.duration - 4)).toBeLessThan(0.05);
+
+    const added = await w.invoke('voices', 'emotionAdd', ['builtin', '开心', raw.toString('base64'), '今天真开心！']) as {
+      emotions: Array<{ audio: string }>;
+    };
+    const emo = added.emotions[0]!;
+    const emoSaved = readFileSync(emo.audio);
+    expect(emoSaved.readUInt16LE(22)).toBe(1);
+    expect(emoSaved.readUInt32LE(24)).toBe(24_000);
+    expect(emoSaved.readUInt16LE(34)).toBe(16);
   });
 
   it('切换失败回退旧音色、配置不变；两者都失败进入 error', async () => {

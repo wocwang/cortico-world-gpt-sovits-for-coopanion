@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.16.5
+
+- **SoftVoice 参考/情绪 WAV 自动重采样**：
+  - 新增 `normalizeSoftvoiceRefWav`：解析 RIFF/WAVE（PCM 8/16/24/32-bit、IEEE float 32/64-bit、WAVE_FORMAT_EXTENSIBLE），多声道下混单声道，使用 Blackman 窗带限 sinc 重采样到 24 kHz 并编码为上游要求的 24 kHz 单声道 PCM16；已经是标准格式的 24 kHz 单声道 PCM16 原样返回，保持 SHA256/音色包 key 与既有预设不变。
+  - 「从 WAV 创建音色包」与 SoftVoice 情绪参考（添加/编辑）统一走自动转换，不再要求用户手动用 ffmpeg/音频软件转 24 kHz；ZIP 导入仍按上游格式严格校验。
+  - 表单标签、说明与情绪提示同步（说明任意常见采样率/声道会自动转换）；新增单测覆盖 48 kHz 立体声、44.1 kHz 24-bit、float32、16 kHz 8-bit 转换与 440 Hz 频率保持，以及 48 kHz 立体声建包/情绪参考落盘为 24 kHz 单声道 PCM16。
+  - 验证：`pnpm typecheck`、598 单测、`pnpm build`、`check:audio`、`describe:extension`、`check:extension` 通过。
+
 ## 0.16.4
 
 - **SoftVoice 参考音频/台本支持中/英/日**：
