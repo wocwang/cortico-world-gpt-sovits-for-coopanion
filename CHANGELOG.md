@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.16.0
+
+- **新增第四种本机引擎 SoftVoice（轻核语音，实验，Windows + Vulkan）**：
+  - 在「语音」页引擎下拉选择「本地 · SoftVoice（轻核语音，实验）」后使用 Qwen3-TTS 0.6B Base Q8 Vulkan 运行时（上游 `coopanion-soft-voice` v0.5.8 / qwentts.cpp `51512f1`）；macOS 不暴露该选项，配置不符时明确报错不自动回退。
+  - 支持内置 `soft-child-design-2` 与自建音色包（3–15 秒、24 kHz 单声道 PCM16 WAV + 准确转录，零样本参考克隆，不训练）；面板支持导入上游格式 ZIP、从 WAV 创建、使用/删除，切换前确认并中断当前播放/队列；切换失败自动回退旧音色，配置保持不变。
+  - 支持托管下载完整运行时（约 2.4 GB）：下载上游 v0.5.8 便携包（GitHub + 加速前缀），从 hf-mirror 下载完整 talker/tokenizer Q8 GGUF（Hugging Face 兜底）替换 speechOnly 精简模型并生成完整 `native-runtime.json`；也支持填写已有完整运行时目录，固定音色精简便携包会被明确拒绝；运行时路径含中文/非 ASCII 字符时会明确提示移到纯英文路径。
+  - 复用现有 `sovits_speak`、面板试听、本机 HTTP `/tts` 与 `playLine` 播放/保存/附件链路；不要求 GPT-SoVITS voice/权重，不调用权重热换；固定增益 1.0、不使用 gsv 提前量。
+  - P1 仅支持中文 `zh`；非中文在工具/API 提前拒绝；HTTP `/tts` 的 `voice` / `speed` / `seed` 忽略并记录日志。P1 worker 为 baseline，不启用参考尾垫、Flash Attention、整句缓存、起播 gate / 开头静音裁剪（配置字段已预留，P2 再启用），推荐整合留 P3。
+  - 许可：worker 为独立 MIT 适配层，登记上游 `coopanion-soft-voice` / `softvoice-stream` MIT 声明（`LICENSES/` 与 `THIRD_PARTY_NOTICES.md`）；运行时权重遵循 Qwen3-TTS Apache-2.0，不随插件包分发。
+- 更新 README、中英文案、`describe.json` 与扩展元数据；新增 SoftVoice 相关单测与伪 worker 播放/切换/回退测试；`pnpm typecheck`、`pnpm test`、`pnpm build`、`check:audio`、`check:extension` 通过。
+
 ## 0.15.1
 
 - 英文市场显示名改为 `Voice-All-in-one`；中文显示名「大肥鱼语音全能包」与简介内容不变。

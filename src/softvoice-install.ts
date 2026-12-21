@@ -13,7 +13,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, 
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { SOFTVOICE_DOWNLOAD_BYTES, SOFTVOICE_FULL_MODELS, SOFTVOICE_PORTABLE, SOFTVOICE_VERSION } from './catalog.ts';
 import { assertFreeSpace, extract, fetchVerified, Job, removeTreeSafely, sourceLabel } from './install.ts';
-import { inspectSoftvoiceRuntime } from './softvoice.ts';
+import { inspectSoftvoiceRuntime, softvoicePathProblem } from './softvoice.ts';
 
 const isInside = (root: string, path: string): boolean => {
   const rel = relative(root, path);
@@ -101,6 +101,8 @@ export class SoftvoiceJob extends Job {
   protected async work(signal: AbortSignal): Promise<void> {
     if (process.platform !== 'win32') throw new Error('SoftVoice 完整运行时目前只有 Windows x64 版');
     const dir = this.dir();
+    const pathIssue = softvoicePathProblem(dir);
+    if (pathIssue) throw new Error(pathIssue);
     const partial = `${dir}.partial`;
     rmSync(partial, { recursive: true, force: true });
     mkdirSync(partial, { recursive: true });

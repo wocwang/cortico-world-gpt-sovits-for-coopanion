@@ -1,10 +1,25 @@
 # TODO — 更好的GPTSovits 语音（Coopanion 插件）
 
-> 最后更新：2026-11-11（Asia/Shanghai）
-> 工作区版本：**0.8.8（未发布）**；本机 `data\extensions` 装的是 **0.8.8**
+> 最后更新：2026-12-21（Asia/Shanghai）
+> 工作区版本：**0.16.0（未发布）**；本机 `data\extensions` 已安装 **0.16.0** 待用户重启宿主验收
 > 详细交接见 [HANDOFF.md](HANDOFF.md)；机器可读的状态见 [docs/STATE.md](docs/STATE.md)（`node scripts/handoff.mjs --write` 重新生成）；
 > 开新会话的提示词见 [docs/handoff-prompt.md](docs/handoff-prompt.md)；ROCm 代验清单见 [docs/rocm-acceptance.md](docs/rocm-acceptance.md)。
 > 本机训练产物（「祀」音色）在 `D:/Program Files/Coopanion/data/home/companion/data/trainers/shi`，训练记录 `D:/Program Files/Coopanion/data/shi-training.md`。
+
+## P1 — SoftVoice 第四种本机引擎（0.16.0，已装待验收）
+
+- [x] 新增 `src/softvoice.ts` 核心模块：完整运行时检查（拒绝 speechOnly）、音色包校验/存储（上游 `voice_pack` 格式与 key 算法）、≤60 字分句、裸 PCM 解码、`SoftvoiceServer` 生命周期/单并发队列/429 重试/取消。
+- [x] 新增 `vendor/softvoice/worker.py`（P1 baseline，仅中文）：完整运行时加载与模型哈希校验、内置/自建音色特征提取与包内 `features.json` 缓存、`qt_synthesize` 裸 PCM 流、Host/token/16 KiB 限制、429 busy；P1 不启用参考尾垫/FA/缓存/gate/静音裁剪。
+- [x] 配置与托管下载：`localBackend='softvoice'`、7 个 SoftVoice 配置项、平台过滤与归一；`SoftvoiceJob` 下载上游 v0.5.8 便携包 + hf-mirror 完整 Q8 模型并生成完整 `native-runtime.json`；用户自备运行时目录只读使用。
+- [x] `world.ts`：状态机/生命周期/休眠唤醒、`speak/pump/playLine/request/synthStream/synthesizeForApi` 接入、固定增益 1.0 与 `leadTargetMs=0`、音色包 invoke 动作、切换事务与失败回退、配置指纹防抖重载、托管运行时 usage 条目。
+- [x] WebUI：引擎下拉 `local:softvoice`、SoftVoice `sfSec` 区块（运行时/下载/服务/音色列表/ZIP 导入/WAV 创建/切换确认）、隐藏 GPT/gsv 专属项、隐藏 GPT 音色卡。
+- [x] 文档与许可：README SoftVoice 章节、`LICENSES/`/`THIRD_PARTY_NOTICES.md`、`describe.json` 重新生成。
+- [x] 仓库级验证：`pnpm typecheck`、`pnpm test`（41 文件 574 例）、`pnpm build`、`pnpm check:audio`、`pnpm describe:extension`、`pnpm check:extension`、`python -m py_compile vendor/softvoice/worker.py` 通过。
+- [ ] 真机验收（用户重启宿主）：SoftVoice 入口可见；完整运行时下载/选择；内置音色 + 自建音色包能出声；切换失败回退；停止/休眠/重启；非中文拒绝。
+- [ ] 真实完整运行时下载（约 2.4 GB）与真实 Vulkan GPU 合成联调；P1 代码与单测使用伪 worker。
+- [ ] P2（63 帧 + FA、整句缓存、gate/静音裁剪）与 P3（日英、推荐整合）另行推进。
+
+
 
 ## P0 — 移除「通用输出端口」+ 入站引导补一句（0.8.8，已装）
 

@@ -19,6 +19,7 @@ import {
   removeSoftvoicePack,
   softvoiceLangFor,
   softvoicePackKey,
+  softvoicePathProblem,
   softvoiceSpecFingerprint,
   softvoiceWorkerArgs,
   splitSoftvoiceText,
@@ -196,6 +197,12 @@ describe('SoftVoice 运行时检查', () => {
     expect(inspectSoftvoiceRuntime(runtimeDir({ python: false }), 'win32').problem).toContain('Python');
     expect(inspectSoftvoiceRuntime(join(tempDir('softvoice-none-'), 'nope'), 'win32').problem).toContain('目录不存在');
     expect(inspectSoftvoiceRuntime(runtimeDir(), 'darwin').problem).toContain('Windows');
+  });
+
+  it('运行时路径含中文/非 ASCII 时明确提示切到英文路径', () => {
+    expect(softvoicePathProblem('D:/CoopanionVoice/runtime')).toBeNull();
+    expect(softvoicePathProblem('D:/中文目录/runtime')).toContain('英文路径');
+    expect(inspectSoftvoiceRuntime('D:/中文目录/runtime', 'win32').problem).toContain('中文');
   });
 
   it('portable-manifest 中未激活的 speechOnly 便携包也会被拒绝', () => {

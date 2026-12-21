@@ -709,7 +709,7 @@ const voicePanel: WebUiPanel = {
       if (!sf.dir) sfInspectNote.textContent = t.sfRuntimeMissing;
       else if (!report) sfInspectNote.textContent = t.sfRuntimeMissing;
       else if (report.ok) sfInspectNote.textContent = t.sfRuntimeReady(report.root);
-      else if (report.full === false) sfInspectNote.textContent = t.sfRuntimeSlim(report.problem ?? '');
+      else if (report.speechOnly) sfInspectNote.textContent = t.sfRuntimeSlim(report.problem ?? '');
       else sfInspectNote.textContent = report.problem ?? '';
       sfInspectNote.classList.toggle('gsv-bad', !!report && !report.ok);
 

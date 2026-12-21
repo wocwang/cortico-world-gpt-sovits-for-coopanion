@@ -129,6 +129,18 @@ function detectVersion(root: string, portable: unknown): string | null {
 }
 
 /**
+ * SoftVoice 上游的 Windows 原生文件接口要求英文路径；含中文/非 ASCII 时给出明确提示，
+ * 让用户把完整运行时移到纯英文路径后再用。
+ */
+export function softvoicePathProblem(input: string): string | null {
+  const root = input.trim();
+  if (root && /[^\x00-\x7F]/.test(root)) {
+    return 'SoftVoice 完整运行时路径包含中文或非 ASCII 字符；请将运行时移到纯英文路径（例如 D:\\CoopanionVoice\\runtime）后重试';
+  }
+  return null;
+}
+
+/**
  * 只读检查完整运行时目录。识别 `native-runtime.json`，也识别未激活的便携包
  * `portable-manifest.json`（便携包自带 `speechOnly` 时明确拒绝）。
  */
@@ -141,6 +153,8 @@ export function inspectSoftvoiceRuntime(input: string, platform: NodeJS.Platform
   if (!root) return { ...empty, problem: '还没选择 SoftVoice 完整运行时目录' };
   if (!isDir(root)) return { ...empty, problem: `目录不存在：${root}` };
   if (platform !== 'win32') return { ...empty, problem: 'SoftVoice 仅支持 Windows 10/11 x64 + Vulkan；当前平台不可用' };
+  const pathProblem = softvoicePathProblem(root);
+  if (pathProblem) return { ...empty, problem: pathProblem };
 
   let portable: unknown = null;
   const portablePath = join(root, 'portable-manifest.json');

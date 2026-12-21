@@ -75,9 +75,13 @@ else for (const l of dirty) {
 push('');
 
 // ---- 本机安装状态
-const installed = join(DATA, 'extensions/node_modules/@wocwang/cortico-world-gpt-sovits-for-coopanion/package.json');
+const installedCandidates = [
+  join(DATA, 'extensions/node_modules', ...pkg.name.split('/'), 'package.json'),
+  join(DATA, 'extensions/node_modules/@wocwang/cortico-world-gpt-sovits-for-coopanion/package.json'),
+];
+const installed = installedCandidates.find((path) => existsSync(path));
 push('## 本机安装', '');
-if (existsSync(installed)) {
+if (installed) {
   const v = JSON.parse(readFileSync(installed, 'utf8')).version;
   push(`- 已装版本：**${v}**${v === pkg.version ? '（与工作区一致）' : '（与工作区不同，发布后需要重装）'}`);
 } else {
