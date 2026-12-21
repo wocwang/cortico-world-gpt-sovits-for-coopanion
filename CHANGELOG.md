@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.16.3
+
+- **音色/情绪表单拖拽与复用**：
+  - 抽出共用的 `fileBase64`、`pickedFile` 与 `wireWavDrop`：GPT-SoVITS 本地音色、情绪参考、SoftVoice「从 WAV 创建音色包」三个表单统一支持把 WAV 拖到文件框（或其所在字段）或点选文件；台本为空时自动取文件名（去掉扩展名），并复用「台本默认取文件名，请改成音频里真实说的话」提示。
+  - 拖拽文件在浏览器不允许写 `input.files` 时由 WeakMap 兜底，保存阶段仍能读取；打开/关闭表单时清理；ZIP 导入与三处保存共用同一 base64 编码。
+  - 验证：`pnpm typecheck`、593 单测、`pnpm build`、`check:audio`、`describe:extension`、`check:extension` 通过。
+
 ## 0.16.2
 
 - **SoftVoice 多情绪参考音色**：

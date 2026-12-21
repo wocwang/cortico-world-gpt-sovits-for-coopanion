@@ -1,7 +1,7 @@
 # TODO — 更好的GPTSovits 语音（Coopanion 插件）
 
 > 最后更新：2026-12-21（Asia/Shanghai）
-> 工作区版本：**0.16.2（未发布）**；本机 `data\extensions` 已安装 **0.16.2**（SoftVoice P1–P3 + 预设/魔搭镜像/便携可选 + 多情绪参考）供验收
+> 工作区版本：**0.16.3（未发布）**；本机 `data\extensions` 已安装 **0.16.3**（SoftVoice P1–P3 + 预设/魔搭镜像/便携可选 + 多情绪参考 + 表单拖拽复用）供验收
 > 详细交接见 [HANDOFF.md](HANDOFF.md)；机器可读的状态见 [docs/STATE.md](docs/STATE.md)（`node scripts/handoff.mjs --write` 重新生成）；
 > 开新会话的提示词见 [docs/handoff-prompt.md](docs/handoff-prompt.md)；ROCm 代验清单见 [docs/rocm-acceptance.md](docs/rocm-acceptance.md)。
 > 本机训练产物（「祀」音色）在 `D:/Program Files/Coopanion/data/home/companion/data/trainers/shi`，训练记录 `D:/Program Files/Coopanion/data/shi-training.md`。
@@ -30,6 +30,8 @@
 - [ ] 真机验证便携版下载/使用/单独删除与完整整包下载（需重启宿主/空闲时实测）。
 - [x] SoftVoice 多情绪参考：复用 `config.emotions` 与情绪面板/工具 emotion/自动判断；worker 清单预加载与逐句切换不重启；增删改触发防抖重载；便携运行时拒绝；删除音色包清理情绪与特征缓存；593 单测通过。
 - [ ] 真机验收 SoftVoice 多情绪：添加/编辑/删除/试听、手动与自动情绪逐句切换、无重启、缓存与统计正常。
+- [x] 0.16.3 表单拖拽与复用：抽出共用 `fileBase64` / `pickedFile` / `wireWavDrop`；SoftVoice「从 WAV 创建音色包」支持拖拽/点选 WAV 且台本为空自动填文件名，与 GPT-SoVITS 音色/情绪表单一致；复用「台本默认取文件名」提示；593 单测通过。
+- [ ] 真机验收 0.16.3（重启宿主）：SoftVoice 从 WAV 创建音色包时拖拽或点选 WAV，台本自动填文件名（去掉扩展名）且仍可手改；GPT-SoVITS 音色/情绪表单拖拽与点选行为不变；提交后能成功创建音色包。
 
 
 

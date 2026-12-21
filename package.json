@@ -1,6 +1,6 @@
 {
   "name": "@beitawang/cortico-world-voice-allinone",
-  "version": "0.16.2",
+  "version": "0.16.3",
   "type": "module",
   "description": "原 Coopanion 语音插件 @wocwang/cortico-world-gpt-sovits-for-coopanion 的续作。老用户请先卸载旧包，再安装新包 @beitawang/cortico-world-voice-allinone（两个包 id 相同，不能共存）。本地与云端都支持：本地可用 GPT-SoVITS（PyTorch，支持 V5 turbo / V2 Pro Plus、自备权重与训练），也可选 gsv.cpp 加速（实验性，仅 V5）；云端支持自定义 OpenAI 兼容接口及 OpenAI、Azure、MiniMax、ElevenLabs、火山引擎、Gemini、Fish Audio 等多家服务商（填自己的 Key）。NVIDIA、AMD（ROCm，实验性）与 CPU 都能跑。另可选 SoftVoice 轻核语音（实验，Windows + Vulkan，支持中/英/日合成与内置/自建音色包，需完整运行时）。内置大肥鱼、星落落等预设音色，支持自定义音色与情绪、QQ 语音条与唱歌联动；面板显示实测 RTF 与引擎推荐，CPU / 核显档默认自动开播放预缓冲（可手调或关闭）。",
   "author": "wocwang",

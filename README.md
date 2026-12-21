@@ -548,7 +548,7 @@ worlds.qqbot.voice.tts       = true
   也可以直接填写已有的完整运行时目录（含 `native-runtime.json`）；路径必须是纯英文/ASCII（上游 Windows 原生文件接口限制），含中文时会被拒绝并提示把运行时移到英文路径。
 - **全局路径提示**：「语音」页与「音色」页顶部会对所有本地模型/运行时目录做检查（托管 `runtimesRoot`/`modelsRoot`、GPT-SoVITS 自备目录、gsv.cpp 目录、SoftVoice 目录）；检测到中文或非 ASCII 字符时给出全局提示，SoftVoice 直接拒绝启动，GPT-SoVITS 与 gsv.cpp 仅提示不拦截。权重文件、参考音频与保存目录不在检查范围。
 - **音色包**：支持内置 `soft-child-design-2`、随包 4 个预设音色（复用 GPT-SoVITS 的中文参考音频：`xll`、`dfy`、`female`、`male`，随 npm 包分发、无需额外下载或魔搭）与自建音色包（3–15 秒、24 kHz 单声道 PCM16 WAV + 准确转录，
-  零样本参考克隆，不训练模型）。音色包 ZIP 与上游 `voice_pack.py` 格式互通；面板支持导入 ZIP 或从 WAV 创建。
+  零样本参考克隆，不训练模型）。音色包 ZIP 与上游 `voice_pack.py` 格式互通；面板支持导入 ZIP 或从 WAV 创建；参考音频可点选或直接拖进文件框，台本为空时会像 GPT-SoVITS 音色/情绪表单一样自动取文件名（不含扩展名）。
   预设与自建音色包、特征缓存只写插件数据目录的 `<dataDir>/softvoice/voices/<key>/`，不写运行时目录；预设音色不可删除，且同一参考在 Qwen3-TTS 下的音色与 GPT-SoVITS 不会完全一致，请自行试听。
 - **播放链路**：复用现有 `sovits_speak` / 面板试听 / 本机 HTTP `/tts` 与 `playLine` 播放、保存、附件链路；
   固定增益 1.0，不套用 gsv 的 800 ms 提前量，也不使用 GPT-SoVITS 权重/参考校验。

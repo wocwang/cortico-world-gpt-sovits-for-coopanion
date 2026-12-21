@@ -1253,6 +1253,7 @@ const voicesPanel: WebUiPanel = {
       ui.field(t.sfCreateName, sfName),
       ui.field(t.sfCreateWav, sfWav),
       ui.field(t.sfCreateText, sfText),
+      ui.h('div', 'gsv-detail', t.emotionFilenameHint),
       ui.field(t.sfCreateId, sfId),
       sfError,
       sfFormActs,
@@ -1260,16 +1261,45 @@ const voicesPanel: WebUiPanel = {
     );
     sfVoiceCard.body.append(sfVoiceCardNote, sfVoiceList, sfAddBtn, sfImportBox, sfForm);
 
-    const fileBase64 = async (file: File): Promise<string> => {
+    async function fileBase64(file: File): Promise<string> {
       const buf = new Uint8Array(await file.arrayBuffer());
       let bin = '';
       for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
       return btoa(bin);
-    };
+    }
+
+    /** 拖拽 WAV 到文件框或它所在的字段上；台本为空时自动填文件名（不含扩展名）。 */
+    const droppedFiles = new WeakMap<HTMLInputElement, File>();
+    const pickedFile = (input: HTMLInputElement): File | undefined => input.files?.[0] ?? droppedFiles.get(input);
+    function wireWavDrop(input: HTMLInputElement, target: HTMLTextAreaElement): void {
+      const fill = (file?: File): void => {
+        if (file && !target.value.trim()) target.value = file.name.replace(/\.[^.]+$/, '');
+      };
+      input.addEventListener('change', () => {
+        droppedFiles.delete(input);
+        fill(input.files?.[0]);
+      });
+      const zone = input.parentElement ?? input;
+      zone.addEventListener('dragover', (event) => { event.preventDefault(); });
+      zone.addEventListener('drop', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const file = event.dataTransfer?.files?.[0];
+        if (!file) return;
+        droppedFiles.set(input, file);
+        try {
+          const dt = new DataTransfer();
+          dt.items.add(file);
+          input.files = dt.files;
+        } catch { /* 浏览器不允许写 input.files 时，保存阶段用 droppedFiles 兜底 */ }
+        fill(file);
+      });
+    }
     const showSfError = (text: string): void => { sfError.textContent = text; sfError.hidden = !text; };
     function openSfForm(): void {
       sfName.value = '';
       sfWav.value = '';
+      droppedFiles.delete(sfWav);
       sfText.value = '';
       sfId.value = '';
       showSfError('');
@@ -1284,10 +1314,11 @@ const voicesPanel: WebUiPanel = {
       sfAddBtn.hidden = false;
       sfImportBox.hidden = false;
       sfWav.value = '';
+      droppedFiles.delete(sfWav);
       showSfError('');
     }
     async function saveSfVoice(): Promise<void> {
-      const file = sfWav.files?.[0];
+      const file = pickedFile(sfWav);
       if (!file) { showSfError(t.sfCreateWav); return; }
       try {
         const b64 = await fileBase64(file);
@@ -1337,20 +1368,15 @@ const voicesPanel: WebUiPanel = {
       if (file) void uploadSfZip(file);
     });
 
-    /** 选文件后台本默认取文件名（只在台本为空时），用户再改成音频里真实说的话。 */
-    const prefillFromFilename = (input: HTMLInputElement, target: HTMLTextAreaElement): void => {
-      input.addEventListener('change', () => {
-        const file = input.files?.[0];
-        if (file && !target.value.trim()) target.value = file.name.replace(/\.[^.]+$/, '');
-      });
-    };
-    prefillFromFilename(fAudio, fText);
-    prefillFromFilename(eAudio, eText);
+    wireWavDrop(fAudio, fText);
+    wireWavDrop(eAudio, eText);
+    wireWavDrop(sfWav, sfText);
 
     function openForm(v: PanelState['voices'][number] | null): void {
       editingId = v?.id ?? null;
       fName.value = v?.name ?? '';
       fAudio.value = '';
+      droppedFiles.delete(fAudio);
       fText.value = v?.text ?? '';
       gptField.set(v?.weights.gpt ?? '');
       sovitsField.set(v?.weights.sovits ?? '');
@@ -1369,6 +1395,7 @@ const voicesPanel: WebUiPanel = {
       form.hidden = true;
       addBtn.hidden = false;
       fAudio.value = '';
+      droppedFiles.delete(fAudio);
       audioCurrent.hidden = true;
       audioCurrent.textContent = '';
       clearFormErrors();
@@ -1376,7 +1403,7 @@ const voicesPanel: WebUiPanel = {
     }
 
     async function save(): Promise<void> {
-      const f = fAudio.files?.[0];
+      const f = pickedFile(fAudio);
       const pairOk = !!gptField.get().trim() === !!sovitsField.get().trim();
       clearFormErrors();
       // 缺什么就把红字放在对应输入框下面，不再只往页面底部丢一句。
@@ -1386,12 +1413,7 @@ const voicesPanel: WebUiPanel = {
       if (!pairOk) { setFieldError(weightsError, t.incompleteWeights); bad = true; }
       if (bad) return;
       let b64 = '';
-      if (f) {
-        const buf = new Uint8Array(await f.arrayBuffer());
-        let bin = '';
-        for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
-        b64 = btoa(bin);
-      }
+      if (f) b64 = await fileBase64(f);
       const ok = editingId
         ? await call('update', [editingId, fName.value, b64, fText.value, gptField.get().trim(), sovitsField.get().trim()], showFormError)
         : await call('add', [fName.value, f!.name, b64, fText.value, gptField.get().trim(), sovitsField.get().trim()], showFormError);
@@ -1405,6 +1427,7 @@ const voicesPanel: WebUiPanel = {
         : state?.voice?.preset ?? '';
       eName.value = e?.name ?? '';
       eAudio.value = '';
+      droppedFiles.delete(eAudio);
       eText.value = e?.text ?? '';
       eAudioCurrent.textContent = e?.audio ? t.currentAudio(baseName(e.audio)) : '';
       eAudioCurrent.hidden = !e?.audio;
@@ -1421,6 +1444,7 @@ const voicesPanel: WebUiPanel = {
       emotionForm.hidden = true;
       emotionAddBtn.hidden = false;
       eAudio.value = '';
+      droppedFiles.delete(eAudio);
       eAudioCurrent.hidden = true;
       eAudioCurrent.textContent = '';
       eError.textContent = '';
@@ -1428,16 +1452,11 @@ const voicesPanel: WebUiPanel = {
     }
 
     async function saveEmotion(): Promise<void> {
-      const f = eAudio.files?.[0];
+      const f = pickedFile(eAudio);
       if (!editingEmotionId && !f) { eError.textContent = t.incompleteAudio; eError.hidden = false; return; }
       if (!eText.value.trim()) { eError.textContent = t.incompleteText; eError.hidden = false; return; }
       let b64 = '';
-      if (f) {
-        const buf = new Uint8Array(await f.arrayBuffer());
-        let bin = '';
-        for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
-        b64 = btoa(bin);
-      }
+      if (f) b64 = await fileBase64(f);
       const show = (text: string): void => { eError.textContent = text; eError.hidden = !text; };
       const voiceId = emotionVoiceId;
       const ok = editingEmotionId
