@@ -1,16 +1,17 @@
 # 当前状态快照
 
-生成时间：2026-12-21T07:56:57.204Z
+生成时间：2026-12-21T08:27:52.738Z
 仓库：D:\Users\HW W\Documents\pr-gpt-sovits\repo
 
 ## 版本
 
-- 工作区：**0.16.0**（package.json）
+- 工作区：**0.17.0**（package.json）
 - npm latest：**0.15.1**（与工作区不同）
 
 ## 提交
 
 ```
+ffa4642 docs(state): refresh snapshot after warm-up and service filter
 314e99b fix(softvoice): warm up worker and filter service settings by engine
 ffb0e97 docs(state): refresh snapshot after path warning and voice tab update
 614b37e feat(webui): add global local-path warnings and SoftVoice voice tab
@@ -18,19 +19,35 @@ ffb0e97 docs(state): refresh snapshot after path warning and voice tab update
 cff8eeb chore(release): 0.16.0 SoftVoice P1 with ASCII path prompt
 66cc575 docs(softvoice): update metadata, readme and extension describe
 a277af4 feat(webui): add SoftVoice engine panel and voice pack UI
-2dd13c4 feat(softvoice): add pack actions, switching transaction and config reload
 ```
 
 ## 工作树
 
+- `M CHANGELOG.md`
+- ` M README.md`
+- ` M TODO.md`
+- ` M package.json`
+- ` M src/config.ts`
+- ` M src/i18n.ts`
+- ` M src/rtf-stats.ts`
+- ` M src/softvoice.ts`
+- ` M src/synth.ts`
+- ` M src/webui/client.ts`
+- ` M src/world.ts`
+- ` M tests/config-options.test.ts`
+- ` M tests/rtf-stats.test.ts`
+- ` M tests/softvoice-world.test.ts`
+- ` M tests/softvoice.test.ts`
+- ` M vendor/softvoice/worker.py`
 - `?? AGENTS.md`（别的工具生成的，未跟踪）
 - `?? CLAUDE.md`（别的工具生成的，未跟踪）
+- `?? scripts/softvoice-bench.mjs`
 - `?? scripts/tmp-breeze-check.ts`
 
 ## 本机安装
 
-- 已装版本：**0.16.0**（与工作区一致）
-- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-21T07:45:48.319Z）
+- 已装版本：**0.17.0**（与工作区一致）
+- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-21T08:01:59.409Z）
 
 ## 宿主配置（gpt-sovits）
 
