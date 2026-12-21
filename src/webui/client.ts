@@ -726,7 +726,8 @@ const voicePanel: WebUiPanel = {
       }
 
       const currentKey = sf.voiceKey || 'builtin';
-      const currentName = currentKey === 'builtin' ? t.sfBuiltin : (sf.voices.find((v) => v.key === currentKey)?.name || currentKey);
+      const currentName = currentKey === 'builtin' ? t.sfBuiltin
+        : ((sf.voices.find((v) => v.key === currentKey) ?? sf.presets.find((v) => v.key === currentKey))?.name || currentKey);
       sfVoiceNote.textContent = `${t.sfCurrentVoice(currentName)} · ${t.sfVoicesInVoicePanel}`;
     }
 
@@ -1731,7 +1732,7 @@ const voicesPanel: WebUiPanel = {
           await call('softvoiceUseVoice', [key]);
         })();
       };
-      const addRow = (key: string, name: string, detail: string, valid: boolean, problem?: string | null): void => {
+      const addRow = (key: string, name: string, detail: string, valid: boolean, problem?: string | null, removable = key !== 'builtin'): void => {
         const line = ui.h('div', 'gsv-row');
         const pill = ui.h('span', 'gsv-pill');
         const acts = ui.h('span', 'gsv-acts');
@@ -1745,7 +1746,7 @@ const voicesPanel: WebUiPanel = {
           useBtn.disabled = busy || !valid;
           acts.append(useBtn);
         }
-        if (key !== 'builtin') {
+        if (removable) {
           const rmBtn = ui.button(t.remove, {
             size: 'sm',
             onClick: () => { rmBtn.disabled = true; void call('softvoiceRemoveVoice', [key]); },
@@ -1754,11 +1755,14 @@ const voicesPanel: WebUiPanel = {
           acts.append(rmBtn);
         }
       };
-      addRow('builtin', t.sfBuiltin, 'soft-child-design-2', true);
+      addRow('builtin', t.sfBuiltin, 'soft-child-design-2', true, null, false);
+      for (const v of sf.presets) {
+        addRow(v.key, v.name || v.id, `${t.sfPresetTag} · ${v.id} · ${v.duration.toFixed(1)}s`, v.valid, v.problem, false);
+      }
       for (const v of sf.voices) {
         addRow(v.key, v.name || v.id, `${v.id} · ${v.duration.toFixed(1)}s${v.frames ? ` · ${v.frames} 帧` : ''}`, v.valid, v.problem);
       }
-      if (!sf.voices.length) sfVoiceList.append(ui.h('div', 'gsv-detail', t.sfVoiceEmpty));
+      if (!sf.presets.length && !sf.voices.length) sfVoiceList.append(ui.h('div', 'gsv-detail', t.sfVoiceEmpty));
     }
 
     function renderCloud(s: PanelState): void {

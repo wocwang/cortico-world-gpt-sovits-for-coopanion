@@ -1,0 +1,10 @@
+{
+  "format": "local-voice-pack",
+  "version": 1,
+  "id": "female",
+  "name": "女声",
+  "referenceText": "啊，那个，我刚才是不是又说错了？没事没事，再来一遍！",
+  "language": "Chinese",
+  "sha256": "88e072959dc7668f34afe1e92bb386c8813d3bee96d71ce6a84eabfa13e6c7a2",
+  "duration": 5.6
+}

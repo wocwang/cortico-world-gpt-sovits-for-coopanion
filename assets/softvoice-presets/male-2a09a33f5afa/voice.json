@@ -1,0 +1,10 @@
+{
+  "format": "local-voice-pack",
+  "version": 1,
+  "id": "male",
+  "name": "男声",
+  "referenceText": "啊，那个，我刚才是不是又说错了？没事没事，再来一遍！",
+  "language": "Chinese",
+  "sha256": "aaed2ac708a1ddaa407520aaef3ee83f2170ffd9a1d46e6d9d375f6bdb6e0cd2",
+  "duration": 6
+}

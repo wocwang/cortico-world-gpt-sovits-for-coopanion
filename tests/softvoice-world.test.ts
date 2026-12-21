@@ -283,6 +283,20 @@ describe('SoftVoice world 状态与生命周期', () => {
     expect(w.panelState().pathWarnings.map((x) => x.target)).toEqual(['runtimeDir', 'gsvCppDir', 'softvoiceDir']);
   });
 
+  it('随包内置预设音色 xll/dfy/female/male 可用、不计入自建列表且不可删除', async () => {
+    const { w, cfg, fake } = readyWorld();
+    const st = w.panelState();
+    expect(st.softvoice.presets.map((p) => p.id)).toEqual(['xll', 'dfy', 'female', 'male']);
+    expect(st.softvoice.presets.every((p) => p.valid && p.language === 'Chinese')).toBe(true);
+    expect(st.softvoice.voices).toEqual([]);
+    const dfy = st.softvoice.presets.find((p) => p.id === 'dfy')!;
+    expect(dfy.duration).toBeGreaterThan(5);
+    await expect(w.invoke('voice', 'softvoiceRemoveVoice', [dfy.key])).rejects.toThrow(/预设/);
+    await w.invoke('voice', 'softvoiceUseVoice', [dfy.key]);
+    expect(cfg.softvoiceVoiceId).toBe(dfy.key);
+    expect(fake.spec.at(-1)).toMatchObject({ voiceKey: dfy.key, voicePackDir: dfy.dir });
+  });
+
   it('panelState 返回 softvoice 状态块与内置音色信息', () => {
     const root = runtimeDir();
     const { w } = world((cfg) => { cfg.softvoiceDir = root; });

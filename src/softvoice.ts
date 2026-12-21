@@ -10,7 +10,7 @@
  */
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
@@ -409,6 +409,52 @@ export function listSoftvoicePacks(dataDir: string): SoftvoicePackMeta[] {
   }
   const keys = entries.filter((name) => !name.startsWith('.') && /^[a-z][a-z0-9-]{2,47}-[a-f0-9]{12}$/.test(name)).sort();
   return keys.map((key) => packMetaFromDir(join(root, key), key));
+}
+
+const PRESET_PACK_ROOT = fileURLToPath(new URL('../assets/softvoice-presets', import.meta.url));
+const PRESET_ORDER = ['xll', 'dfy', 'female', 'male'];
+
+/**
+ * 随包内置的 SoftVoice 预设音色（复用 GPT-SoVITS 预设的中文参考音频：xll / dfy / female / male）。
+ * 首次使用时复制到 `<dataDir>/softvoice/voices/<key>/`（只写插件数据目录，不写包目录），
+ * 之后由 worker 正常提取并在数据目录缓存 features.json；已有有效目录（含特征缓存）不覆盖。
+ */
+export function listSoftvoicePresets(dataDir: string, presetRoot = PRESET_PACK_ROOT): SoftvoicePackMeta[] {
+  let entries: string[] = [];
+  try {
+    entries = readdirSync(presetRoot, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+  } catch {
+    return [];
+  }
+  const root = packRoot(dataDir);
+  const metas: SoftvoicePackMeta[] = [];
+  for (const key of entries.filter((name) => PACK_KEY.test(name))) {
+    const source = join(presetRoot, key);
+    if (!packMetaFromDir(source, key).valid) continue;
+    const dest = join(root, key);
+    let meta = isDir(dest) ? packMetaFromDir(dest, key) : null;
+    if (!meta?.valid) {
+      try {
+        mkdirSync(root, { recursive: true });
+        const temp = join(root, `.preset-${randomBytes(4).toString('hex')}`);
+        mkdirSync(temp, { recursive: true });
+        copyFileSync(join(source, 'voice.json'), join(temp, 'voice.json'));
+        copyFileSync(join(source, 'reference.wav'), join(temp, 'reference.wav'));
+        if (isDir(dest)) rmSync(dest, { recursive: true, force: true });
+        renameSync(temp, dest);
+        meta = packMetaFromDir(dest, key);
+      } catch {
+        meta = packMetaFromDir(source, key);
+      }
+    }
+    if (meta?.valid) metas.push(meta);
+  }
+  const rank = (id: string): number => {
+    const at = PRESET_ORDER.indexOf(id);
+    return at < 0 ? PRESET_ORDER.length : at;
+  };
+  metas.sort((a, b) => rank(a.id) - rank(b.id) || a.key.localeCompare(b.key));
+  return metas;
 }
 
 // ---------------------------------------------------------------- ZIP 严格解析

@@ -26,7 +26,7 @@ import { cloudProvider, hiddenCloudProviderId, isVolcengineV3Cluster, providerId
 import { findFolders, inspectFolder, isLocalService, probeService } from './gptsovits-folder.ts';
 import { GsvCppServer, gsvSynthesize, inspectGsvDir, type GsvReport, type GsvServerState } from './gsv-cpp.ts';
 import { GsvJob } from './gsv-install.ts';
-import { SoftvoiceServer, createSoftvoicePack, importSoftvoiceZip, inspectSoftvoiceRuntime, listSoftvoicePacks, readSoftvoicePack, removeSoftvoicePack, softvoiceLangFor, softvoiceSpecFingerprint, splitSoftvoiceText, type SoftvoicePackMeta, type SoftvoiceRuntimeReport, type SoftvoiceSnapshot, type SoftvoiceStartSpec } from './softvoice.ts';
+import { SoftvoiceServer, createSoftvoicePack, importSoftvoiceZip, inspectSoftvoiceRuntime, listSoftvoicePacks, listSoftvoicePresets, readSoftvoicePack, removeSoftvoicePack, softvoiceLangFor, softvoiceSpecFingerprint, splitSoftvoiceText, type SoftvoicePackMeta, type SoftvoiceRuntimeReport, type SoftvoiceSnapshot, type SoftvoiceStartSpec } from './softvoice.ts';
 import { SoftvoiceJob } from './softvoice-install.ts';
 import { defaultCloudVoices, effectiveCloudVoiceId, effectiveCloudVoices, fetchCloudVoices, isOpenAiBase, OPENAI_VOICES, type CloudVoice } from './cloud-voices.ts';
 import { CloudKeyStore } from './secret-store.ts';
@@ -294,6 +294,8 @@ export class GptSovitsWorld implements World {
   private softvoiceSwitching = false;
   private softvoicePendingVoiceKey: string | null = null;
   private softvoiceLastSwitchError: string | null = null;
+  /** 随包预设音色（xll/dfy/female/male）元数据缓存；首次访问时复制到 dataDir。 */
+  private softvoicePresetCache: SoftvoicePackMeta[] | null = null;
   /** 当前 worker 实际运行的 spec；用于配置变更时比较指纹并按需重载。 */
   private softvoiceRunningSpec: SoftvoiceStartSpec | null = null;
   /** 最近一次重载失败的目标指纹，避免配置页轮询反复重试同一个失败 spec。 */
@@ -497,16 +499,24 @@ export class GptSovitsWorld implements World {
     return (this.cfg.softvoiceVoiceId ?? '').trim();
   }
 
-  /** 当前选中的自建音色包（内置或无效返回 null）。 */
+  /** 当前选中的自建音色包或随包预设（内置或无效返回 null）。 */
   private softvoicePack(): SoftvoicePackMeta | null {
     const key = this.softvoiceVoiceKey();
     if (!key) return null;
+    this.softvoicePresets();
     return readSoftvoicePack(this.opts.dataDir, key);
+  }
+
+  /** 随包内置预设（xll/dfy/female/male）；首次调用把包复制到 dataDir，之后用缓存。 */
+  private softvoicePresets(): SoftvoicePackMeta[] {
+    this.softvoicePresetCache ??= listSoftvoicePresets(this.opts.dataDir);
+    return this.softvoicePresetCache;
   }
 
   private softvoicePackIssue(): string | null {
     const key = this.softvoiceVoiceKey();
     if (!key) return null;
+    this.softvoicePresets();
     try {
       readSoftvoicePack(this.opts.dataDir, key);
       return null;
@@ -549,6 +559,7 @@ export class GptSovitsWorld implements World {
   private softvoiceReference(): VoiceRef | null {
     const key = this.softvoiceVoiceKey();
     if (!key) return { audio: '', text: 'soft-child-design-2', preset: null, emotion: null };
+    this.softvoicePresets();
     try {
       const pack = readSoftvoicePack(this.opts.dataDir, key);
       return { audio: pack.referencePath, text: pack.referenceText, preset: null, emotion: null };
@@ -2513,6 +2524,7 @@ export class GptSovitsWorld implements World {
     if (!root) throw new Error('还没有选择 SoftVoice 完整运行时目录，也没有安装托管运行时');
     const report = inspectSoftvoiceRuntime(root);
     if (!report.ok) throw new Error(report.problem ?? 'SoftVoice 完整运行时不可用');
+    this.softvoicePresets();
     let voicePackDir: string | null = null;
     if (key) voicePackDir = readSoftvoicePack(this.opts.dataDir, key).dir;
     return {
@@ -2662,6 +2674,7 @@ export class GptSovitsWorld implements World {
     if (!this.softvoiceActive()) throw new Error('请先选择 SoftVoice 引擎');
     const trimmed = rawKey.trim();
     const key = trimmed === 'builtin' ? '' : trimmed;
+    this.softvoicePresets();
     if (key) readSoftvoicePack(this.opts.dataDir, key); // 不存在/损坏直接抛出
     const prevKey = this.softvoiceVoiceKey();
     if (key === prevKey && this.softvoice.state().phase === 'ready' && this.warmed) {
@@ -3607,7 +3620,9 @@ export class GptSovitsWorld implements World {
       }
       case 'softvoiceRemoveVoice': {
         if (this.softvoiceSwitching) throw new Error('正在切换 SoftVoice 音色，请稍后');
-        removeSoftvoicePack(this.opts.dataDir, String(args[0] ?? ''), this.softvoiceVoiceKey());
+        const key = String(args[0] ?? '');
+        if (this.softvoicePresets().some((p) => p.key === key)) throw new Error('内置预设音色不能删除。');
+        removeSoftvoicePack(this.opts.dataDir, key, this.softvoiceVoiceKey());
         return this.panelState();
       }
       case 'softvoiceUseVoice': return this.useSoftvoiceVoice(String(args[0] ?? ''));
@@ -3767,6 +3782,8 @@ export class GptSovitsWorld implements World {
     const b = this.backend();
     const voice = this.softvoiceActive() ? null : this.voice();
     const trained = this.trained();
+    const softvoicePresets = this.softvoicePresets();
+    const softvoicePresetKeys = new Set(softvoicePresets.map((p) => p.key));
     this.reconcileSoftvoiceConfig();
     return {
       backend: b.kind,
@@ -3810,7 +3827,8 @@ export class GptSovitsWorld implements World {
           : this.softvoiceVoiceKey() || 'builtin',
         pendingVoiceKey: this.softvoicePendingVoiceKey,
         switching: this.softvoiceSwitching,
-        voices: listSoftvoicePacks(this.opts.dataDir),
+        voices: listSoftvoicePacks(this.opts.dataDir).filter((v) => !softvoicePresetKeys.has(v.key)),
+        presets: softvoicePresets,
         builtin: { key: 'builtin', name: 'soft-child-design-2' },
         lastSwitchError: this.softvoiceLastSwitchError,
         platformSupported: process.platform === 'win32',
@@ -4047,6 +4065,8 @@ export interface PanelState {
     pendingVoiceKey: string | null;
     switching: boolean;
     voices: SoftvoicePackMeta[];
+    /** 随包内置的预设音色（xll / dfy / female / male，中文参考；首次使用时落到 dataDir）。 */
+    presets: SoftvoicePackMeta[];
     builtin: { key: 'builtin'; name: string };
     lastSwitchError: string | null;
     platformSupported: boolean;

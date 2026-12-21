@@ -16,6 +16,8 @@
 `xll` 预设使用官方底模 + 上述参考音频零样本合成，**不随包分发训练权重**。
 `dfy` 预设同样使用官方底模，不加载训练权重。
 
+`assets/softvoice-presets/` 的 4 个 SoftVoice 预设音色复用上述参考音频的中文版本（`xll.zh.wav`、`female.wav`、`male.wav` 原样；`dfy.zh.wav` 重采样到 24 kHz），不新增第三方素材；仅作为 SoftVoice 零样本参考使用。
+
 `vendor/audify/` 是 [audify](https://github.com/almoghamdani/audify) 1.10.1 官方发布的 napi-v10 win32-x64 预编译件(`audify.node`、`rtaudio.dll`、`opus.dll`),原样随包，用来放声。许可：audify MIT(`LICENSE`)、[RtAudio](https://github.com/thestk/rtaudio) MIT 式(`LICENSE.rtaudio`)、[Opus](https://opus-codec.org/) BSD-3-Clause(`COPYING.opus`)。
 
 `vendor/ar/` 是 [RVC-Boss/GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) `e91506f` 的 `GPT_SoVITS/AR/` 原样副本（49 个文件，约 390 KB，MIT），只在运行时解压不完整、缺 `GPT_SoVITS/AR` 时由插件补到运行时目录，平时不参与推理。
