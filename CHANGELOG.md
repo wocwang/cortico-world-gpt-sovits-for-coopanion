@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.16.16
+
+- **SoftVoice 参考语言改为按台本自动判断，并修复非中文音色包切换报错**：
+  - 创建音色包表单移除「参考音频与台本的语言」手选下拉；参考语言只是 `voice.json` 元数据，不参与推理，改为由转录文本自动判断（假名→日语、汉字→中文、拉丁字母→英语，判断不出默认中文）。目标合成语言仍按当前「语音语言」设置或 `auto` 逐段判断。
+  - 修复切换已存在的日语/英语音色包时报「切换失败，已回退旧音色：当前版本仅支持 Chinese 音色包」：上游 0.5.8 的 `voice_pack.validate` 只接受 `language == 'Chinese'`，现在 worker 加载时会在保留其格式/哈希/WAV 校验的前提下兼容 `Chinese` / `English` / `Japanese` 元数据，不改只读运行时文件；现有 `roxy` 日语包无需重建。
+  - 同步中文/英文提示、README 与 `softvoiceCreate` 默认行为；新增自动判断与显式覆盖单测，并用真实 0.5.8 运行时验证日语 `roxy` 包可加载。
+  - 验证：`pnpm typecheck`、单测、`pnpm build`、`check:audio`、`describe:extension`、`check:extension` 通过。
+
 ## 0.16.15
 
 - **修复「模型自主判断情绪」热改后不生效**：

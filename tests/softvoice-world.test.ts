@@ -552,10 +552,10 @@ describe('SoftVoice 音色包、切换事务与配置重载', () => {
     expect(w.panelState().softvoice.voices).toHaveLength(0);
   });
 
-  it('从 WAV 创建支持指定参考语言（zh/en/ja），工具说明不再误称仅支持中文', async () => {
+  it('从 WAV 创建按台本自动判断参考语言（无需选择），工具说明不再误称仅支持中文', async () => {
     const { w } = readyWorld();
     const b64 = voiceWav().toString('base64');
-    const created = await w.invoke('voice', 'softvoiceCreate', [b64, 'ゆい', 'おはようございます。', 'yui', 'Japanese']) as {
+    const created = await w.invoke('voice', 'softvoiceCreate', [b64, 'ゆい', 'おはようございます。', 'yui']) as {
       softvoice: { voices: Array<{ key: string; language: string; valid: boolean }> };
     };
     expect(created.softvoice.voices[0]).toMatchObject({ name: 'ゆい', language: 'Japanese', valid: true });

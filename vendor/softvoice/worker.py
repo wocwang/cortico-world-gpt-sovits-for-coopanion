@@ -7,8 +7,9 @@
 
 用完整运行时加载完整 Q8 模型，支持内置音色与自建音色包（自建包的特征缓存写入
 音色包目录的 features.json）；P2 起启用参考尾垫 / Flash Attention / 8 MiB 整句缓存 /
-起播 gate 与开头静音裁剪，P3 起支持英语/日语标记（参考音色仍为中文）、混合语言
-段落补句号、低于普通优先级与校验回执缓存。
+起播 gate 与开头静音裁剪，P3 起支持英语/日语标记、混合语言
+段落补句号、低于普通优先级与校验回执缓存；音色包 language 元数据支持中/英/日（上游 0.5.8
+校验只认 Chinese 时由 worker 兼容加载，参考语言不参与推理）。
 
 改编/参考自 Asryto 的 coopanion-soft-voice v0.5.8（MIT, Copyright (c) 2026
 Asryto）与 Kpect10086 的 softvoice-stream（MIT）；上游许可证见仓库 LICENSES/ 与
@@ -297,6 +298,24 @@ def _import_runtime_package(runtime: Path):
     return pkg, native_engine, native_abi, config, reference_cache, voice_pack
 
 
+def _load_voice_pack_compat(voice_pack_module, folder: Path):
+    """加载音色包；兼容上游 0.5.8 的 language == 'Chinese' 限制（参考语言不参与推理）。"""
+    try:
+        return voice_pack_module.load(folder)
+    except ValueError as original:
+        try:
+            raw = json.loads((folder / "voice.json").read_text(encoding="utf-8"))
+        except Exception:
+            raise original
+        language = raw.get("language") if isinstance(raw, dict) else None
+        if language not in ("Chinese", "English", "Japanese"):
+            raise original
+        # 用 Chinese 过一遍上游其余校验（格式、ID、文本、SHA256、WAV），再把真实语言放回 manifest。
+        manifest = voice_pack_module.validate(dict(raw, language="Chinese"), (folder / "reference.wav").read_bytes())
+        manifest["language"] = language
+        return folder / "reference.wav", manifest
+
+
 def _decode(value: bytes | None, fallback: str = "native engine error") -> str:
     if not value:
         return fallback
@@ -522,7 +541,7 @@ class SoftvoiceEngine:
     def _load_voice_pack(self, voice_pack_module) -> None:
         if not self.voice_pack_dir:
             return
-        audio, manifest = voice_pack_module.load(self.voice_pack_dir)
+        audio, manifest = _load_voice_pack_compat(voice_pack_module, self.voice_pack_dir)
         self.reference_path = Path(audio)
         self.reference_text = str(manifest["referenceText"])
         self.voice_info.update({

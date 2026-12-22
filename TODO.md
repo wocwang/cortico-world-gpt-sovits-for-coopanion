@@ -1,7 +1,7 @@
 # TODO — 更好的GPTSovits 语音（Coopanion 插件）
 
 > 最后更新：2026-12-22（Asia/Shanghai）
-> 工作区版本：**0.16.15（未发布）**；本机 `data\extensions` 已安装 **0.16.15**（SoftVoice P1–P3 + 预设精简为 dfy/魔搭镜像/便携可选 + 多情绪参考 + 表单拖拽复用 + 参考语言 zh/en/ja + gsv.cpp 情绪卡 + 参考 WAV 自动重采样 + 基础音色热切换 + 短/长句退化与分句边界修复 + 热切换异常/统计/分句/标点边界/云端读响应体/gsv 热配置调试修复 + 移除 SoftVoice 星落落与切换确认框 + 各引擎首声/气泡对齐修复 + 模型自主判断情绪热更新修复）供验收
+> 工作区版本：**0.16.16（未发布）**；本机 `data\extensions` 已安装 **0.16.16**（SoftVoice P1–P3 + 预设精简为 dfy/魔搭镜像/便携可选 + 多情绪参考 + 表单拖拽复用 + 参考语言自动判断与运行时兼容 + gsv.cpp 情绪卡 + 参考 WAV 自动重采样 + 基础音色热切换 + 短/长句退化与分句边界修复 + 热切换异常/统计/分句/标点边界/云端读响应体/gsv 热配置调试修复 + 移除 SoftVoice 星落落与切换确认框 + 各引擎首声/气泡对齐修复 + 模型自主判断情绪热更新修复）供验收
 > 详细交接见 [HANDOFF.md](HANDOFF.md)；机器可读的状态见 [docs/STATE.md](docs/STATE.md)（`node scripts/handoff.mjs --write` 重新生成）；
 > 开新会话的提示词见 [docs/handoff-prompt.md](docs/handoff-prompt.md)；ROCm 代验清单见 [docs/rocm-acceptance.md](docs/rocm-acceptance.md)。
 > 本机训练产物（「祀」音色）在 `D:/Program Files/Coopanion/data/home/companion/data/trainers/shi`，训练记录 `D:/Program Files/Coopanion/data/shi-training.md`。
@@ -102,6 +102,8 @@
 - [ ] 真机验收 0.16.14（重启宿主）：本地 PyTorch / gsv.cpp / SoftVoice 与云端下，单句或多句回复的气泡都在对应这句声音响起时出现、不再早于声音数秒；中途 `sovits_hush` 或停止后等待中的工具调用立即结束、不卡住。
 - [x] 0.16.15 修复「模型自主判断情绪」运行中开启/切引擎后不生效：`sovits_speak` 工具始终保留 `emotion` 参数位；新增 `gpt-sovits.emotions` 事件在启动/开关/可用情绪变化时告知模型当前可用名称（关闭也通知）；环境提示词与 describe 同步；单测覆盖参数常驻与事件推送。
 - [ ] 真机验收 0.16.15（重启宿主后）：在 gsv.cpp 自定义音色（有情绪参考）开启「模型自主判断情绪」后，对话里让模型用带情绪语气说话，`sovits_speak` 调用参数应出现 `emotion` 且取值为界面列出的名称，保存的音频/听感使用对应情绪参考；切到没有情绪的音色或关闭开关后模型不再传 `emotion`。
+- [x] 0.16.16 SoftVoice 参考语言自动判断 + 非中文音色包兼容：创建表单去掉参考语言手选，按转录自动判断 `voice.json.language`；worker 兼容上游 0.5.8 的 `Chinese` 限制，修复切换日语 `roxy` 包报「当前版本仅支持 Chinese 音色包」；真实运行时验证旧日语包可加载。
+- [ ] 真机验收 0.16.16（重启宿主后）：SoftVoice「从 WAV 创建音色包」不再有参考语言下拉，日语/英语台本自动写入对应元数据；切换现有 `roxy` 日语音色包不再报「仅支持 Chinese 音色包」，能正常热切换并出声。
 
 
 

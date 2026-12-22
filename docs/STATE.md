@@ -1,16 +1,17 @@
 # 当前状态快照
 
-生成时间：2026-12-22T03:34:00.871Z
+生成时间：2026-12-22T03:42:27.652Z
 仓库：D:\Users\HW W\Documents\pr-gpt-sovits\repo
 
 ## 版本
 
-- 工作区：**0.16.15**（package.json）
+- 工作区：**0.16.16**（package.json）
 - npm latest：**0.15.1**（与工作区不同）
 
 ## 提交
 
 ```
+75fb021 fix(voice): make model-chosen emotions work after live config changes
 2913980 fix(voice): align speech bubble timing with queued audio start
 1bc483b feat(softvoice): remove xll preset and skip voice switch confirmation
 c8b136f fix(cloud,gsv): keep timeouts across response bodies and apply gsv config changes live
@@ -18,7 +19,6 @@ c8b136f fix(cloud,gsv): keep timeouts across response bodies and apply gsv confi
 bfc936a fix(softvoice): prevent failed hot-switch retries and keep punctuation tail intact
 0c535b2 fix(softvoice): stabilize long streaming and 32-char split edge
 7733729 fix(softvoice): retry short lines that hit generation cap
-afd5d42 feat(softvoice): hot-switch base voice and emotion references
 ```
 
 ## 工作树
@@ -26,20 +26,21 @@ afd5d42 feat(softvoice): hot-switch base voice and emotion references
 - `M CHANGELOG.md`
 - ` M README.md`
 - ` M TODO.md`
-- ` M describe.json`
 - ` M package.json`
-- ` M src/definition.ts`
-- ` M src/tools.ts`
-- ` M src/world.ts`
-- ` M tests/gsv-world.test.ts`
+- ` M src/i18n.ts`
+- ` M src/softvoice.ts`
+- ` M src/webui/client.ts`
+- ` M tests/softvoice-world.test.ts`
+- ` M tests/softvoice.test.ts`
+- ` M vendor/softvoice/worker.py`
 - `?? AGENTS.md`（别的工具生成的，未跟踪）
 - `?? CLAUDE.md`（别的工具生成的，未跟踪）
 - `?? scripts/tmp-breeze-check.ts`
 
 ## 本机安装
 
-- 已装版本：**0.16.15**（与工作区一致）
-- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-22T03:33:56.614Z）
+- 已装版本：**0.16.16**（与工作区一致）
+- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-22T03:39:28.588Z）
 
 ## 宿主配置（gpt-sovits）
 

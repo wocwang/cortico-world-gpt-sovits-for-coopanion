@@ -108,6 +108,18 @@ const SF_HANGUL = /[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]/;
 const SF_HAN = /[\u3400-\u4dbf\u4e00-\u9fff]/;
 
 /**
+ * 从参考台本自动判断音色包的 language 元数据（只写进 voice.json，不决定合成目标语言）。
+ * 假名→日语；汉字→中文；拉丁字母→英语；判断不出默认中文。不需要用户在表单里手选。
+ */
+export function detectSoftvoiceRefLang(text: string): SoftvoiceRefLang {
+  const value = String(text ?? '');
+  if (SF_KANA.test(value)) return 'Japanese';
+  if (SF_HAN.test(value)) return 'Chinese';
+  if (/[a-z]/i.test(value)) return 'English';
+  return 'Chinese';
+}
+
+/**
  * 把一片 ≤32 字片段与设置压平成 worker 能接受的 zh/en/ja（§6.2）：
  * - 显式 zh/en/ja 原样透传（尊重显式覆盖，即使混排）；
  * - `auto`：假名→ja；否则韩文→拒绝；否则汉字→zh；否则拉丁→en；否则 zh；
@@ -817,7 +829,7 @@ export function importSoftvoiceZip(dataDir: string, _name: string, bytes: Uint8A
   return writePackDir(dataDir, manifest, audio);
 }
 
-/** 从一段 WAV + 名称 + 转录创建音色包；不加载模型、不提取特征。language 缺省为 Chinese。 */
+/** 从一段 WAV + 名称 + 转录创建音色包；不加载模型、不提取特征。language 缺省按转录自动判断。 */
 export function createSoftvoicePack(
   dataDir: string,
   wavBytes: Uint8Array,
@@ -829,7 +841,7 @@ export function createSoftvoicePack(
   let id = String(meta.id ?? '').trim().toLowerCase();
   if (!id) id = `voice-${randomBytes(4).toString('hex')}`;
   const rawLang = String(meta.language ?? '').trim();
-  const language = rawLang ? normalizeSoftvoiceRefLang(rawLang) : 'Chinese';
+  const language = rawLang ? normalizeSoftvoiceRefLang(rawLang) : detectSoftvoiceRefLang(referenceText);
   if (!language) throw new Error('参考音频语言仅支持中文（Chinese）、英语（English）或日语（Japanese）');
   const manifest = validatePackManifest({
     format: 'local-voice-pack', version: 1, id, name, referenceText, language, sha256: sha256(audio),

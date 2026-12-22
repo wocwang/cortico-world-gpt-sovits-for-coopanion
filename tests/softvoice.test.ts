@@ -11,6 +11,7 @@ import {
   SoftvoiceServer,
   SoftvoiceUnsupportedLanguage,
   createSoftvoicePack,
+  detectSoftvoiceRefLang,
   importSoftvoiceZip,
   inspectSoftvoiceRuntime,
   listSoftvoicePacks,
@@ -309,16 +310,23 @@ describe('SoftVoice 音色包', () => {
     expect(listSoftvoicePacks(data)).toHaveLength(2);
   });
 
-  it('参考语言支持中/英/日：创建与导入保留 language，缺省仍为中文，其它语言被拒绝', () => {
+  it('参考语言按台本自动判断（中/英/日），也支持显式覆盖与 ZIP 保留，其它语言被拒绝', () => {
     const data = tempDir('softvoice-lang-');
-    const jp = createSoftvoicePack(data, wav(), { name: 'ゆい', text: 'おはようございます。', id: 'yui', language: 'Japanese' });
+    expect(detectSoftvoiceRefLang('こんにちは、元気ですか。')).toBe('Japanese');
+    expect(detectSoftvoiceRefLang('Hello there.')).toBe('English');
+    expect(detectSoftvoiceRefLang('你好，世界。')).toBe('Chinese');
+    expect(detectSoftvoiceRefLang('♪～')).toBe('Chinese');
+
+    const jp = createSoftvoicePack(data, wav(), { name: 'ゆい', text: 'おはようございます。', id: 'yui' });
     expect(jp.language).toBe('Japanese');
     expect(readSoftvoicePack(data, jp.key).language).toBe('Japanese');
-    const en = createSoftvoicePack(data, wav(), { name: 'Mia', text: 'Good morning.', id: 'mia', language: 'en' });
+    const en = createSoftvoicePack(data, wav(), { name: 'Mia', text: 'Good morning.', id: 'mia' });
     expect(en.language).toBe('English');
     const zh = createSoftvoicePack(data, wav(), { name: '小雨', text: '早上好。', id: 'xiaoyu' });
     expect(zh.language).toBe('Chinese');
-    expect(new Set([jp.key, en.key, zh.key]).size).toBe(3);
+    const explicit = createSoftvoicePack(data, wav(), { name: '显式', text: '早上好。', id: 'mixed-meta', language: 'en' });
+    expect(explicit.language).toBe('English');
+    expect(new Set([jp.key, en.key, zh.key, explicit.key]).size).toBe(4);
 
     const audio = wav({ seconds: 4 });
     const jpZip = packZip({
