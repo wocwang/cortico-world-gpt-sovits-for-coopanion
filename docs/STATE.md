@@ -1,16 +1,17 @@
 # 当前状态快照
 
-生成时间：2026-12-22T08:46:50.656Z
+生成时间：2026-12-22T10:53:36.622Z
 仓库：D:\Users\HW W\Documents\pr-gpt-sovits\repo
 
 ## 版本
 
-- 工作区：**0.17.3**（package.json）
-- npm latest：**0.16.17**（与工作区不同）
+- 工作区：**0.17.4**（package.json）
+- npm latest：**0.17.3**（与工作区不同）
 
 ## 提交
 
 ```
+d1d3b85 feat(softvoice): add macOS runtime ModelScope source and fastest-source selector
 9956355 feat(softvoice): publish macOS arm64 runtime and enable one-click download
 de45987 fix(ci): use macos-15 arm64 runner for SoftVoice runtime build
 dd56522 feat(softvoice): add macOS Apple Silicon Metal runtime support
@@ -18,27 +19,21 @@ d35dc0b fix(webui): unlock emotion controls across voices and separate auto togg
 3d28d98 fix(softvoice): infer reference language and accept localized voice packs
 75fb021 fix(voice): make model-chosen emotions work after live config changes
 2913980 fix(voice): align speech bubble timing with queued audio start
-1bc483b feat(softvoice): remove xll preset and skip voice switch confirmation
 ```
 
 ## 工作树
 
 - `M CHANGELOG.md`
 - ` M README.md`
-- ` M TODO.md`
 - ` M package.json`
-- ` M src/catalog.ts`
-- ` M src/install.ts`
-- ` M tests/install.test.ts`
-- ` M tests/softvoice.test.ts`
 - `?? AGENTS.md`（别的工具生成的，未跟踪）
 - `?? CLAUDE.md`（别的工具生成的，未跟踪）
 - `?? scripts/tmp-breeze-check.ts`
 
 ## 本机安装
 
-- 已装版本：**0.17.3**（与工作区一致）
-- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-22T08:22:46.607Z）
+- 已装版本：**0.17.3**（与工作区不同，发布后需要重装）
+- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-22T10:49:15.560Z）
 
 ## 宿主配置（gpt-sovits）
 
