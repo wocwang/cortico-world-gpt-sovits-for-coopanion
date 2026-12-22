@@ -1,7 +1,7 @@
 # TODO — 更好的GPTSovits 语音（Coopanion 插件）
 
 > 最后更新：2026-12-22（Asia/Shanghai）
-> 工作区版本：**0.17.2（未发布）**；本机 `data\extensions` 已安装 **0.17.2**（SoftVoice macOS Apple Silicon + Metal 方案 B 代码适配 + 本机构建脚本 + GitHub Actions 自建整包已发布并回填 catalog，一键下载启用；待 Mac 真机验证）
+> 工作区版本：**0.17.3（未发布）**；本机 `data\extensions` 已安装 **0.17.3**（SoftVoice macOS Apple Silicon + Metal 方案 B 代码适配 + 本机构建脚本 + GitHub Actions 自建整包已发布 + ModelScope 国内源 + 下载来源并行测速择优；待 Mac 真机验证）
 > 详细交接见 [HANDOFF.md](HANDOFF.md)；机器可读的状态见 [docs/STATE.md](docs/STATE.md)（`node scripts/handoff.mjs --write` 重新生成）；
 > 开新会话的提示词见 [docs/handoff-prompt.md](docs/handoff-prompt.md)；ROCm 代验清单见 [docs/rocm-acceptance.md](docs/rocm-acceptance.md)。
 > 本机训练产物（「祀」音色）在 `D:/Program Files/Coopanion/data/home/companion/data/trainers/shi`，训练记录 `D:/Program Files/Coopanion/data/shi-training.md`。
@@ -16,6 +16,7 @@
 - [x] `src/catalog.ts` 新增 `SOFTVOICE_MAC_RUNTIME` + `softvoiceMacRuntimePublished()`；`SoftvoiceJob` 增加 darwin 托管安装（校验 SHA-256、解压、检查完整性、替换托管目录），macOS 拒绝便携版；面板按 `downloadPublished` 显示下载区或未发布提示（隐藏便携版按钮）。
 - [x] macOS 取消纯英文路径限制（仅 Windows 保留）；新增单测覆盖 darwin 托管安装、Unicode 路径、清单与工作流一致。
 - [x] **构建并上传 macOS 运行时整包**：GitHub Actions `Build SoftVoice macOS runtime` 在 `macos-15`（arm64）成功（run 50999988325），Release `softvoice-mac-v0.5.8` 已发布 `softvoice-0.5.8-mac-arm64.tar.gz`（1,254,148,512 B，SHA-256 `c516e51b…01adfd`）；`src/catalog.ts` 的 `SOFTVOICE_MAC_RUNTIME` 已回填并启用。
+- [x] **下载来源测速择优 + ModelScope 国内源（0.17.3）**：`fetchVerified` 下载前并行测所有来源并按实测速度排序（失败回落顺序同样按速度；测不出退回清单顺序，权重走 `SourceRanker` 缓存不重复探测）；`SOFTVOICE_MAC_RUNTIME` 增加 ModelScope 国内主源，`softvoice-0.5.8-mac-arm64.tar.gz` 已上传到 `wocwang/softvoice-for-coopanion` 根目录（size 1,254,148,512 / SHA-256 `c516e51b…01adfd`，ModelScope API 列表与下载 URL 实测 206、约 2.45 MB/s）；实测记录见 CHANGELOG 0.17.3。
 - [ ] **Mac 真机验证一键下载**：面板显示并可用「下载完整运行时」、校验解压、启动 worker、Metal 推理出声（另需确认 dylib 导出符号/ABI 5 与 Flash Attention 稳定性）。
 
 ### 0.17.0 已落地（方案 B，待真机验证）

@@ -1072,6 +1072,7 @@ describe('SoftVoice 托管下载配置', () => {
     expect(SOFTVOICE_MAC_RUNTIME.path).toBe('softvoice-0.5.8-mac-arm64.tar.gz');
     expect(SOFTVOICE_MAC_RUNTIME.bytes).toBe(1_254_148_512);
     expect(SOFTVOICE_MAC_RUNTIME.sha256).toBe('c516e51b242980e30c92070a6a46e09c622e1ef6e9e734a33e15f17a7301adfd');
+    expect(SOFTVOICE_MAC_RUNTIME.sources[0]).toContain('modelscope.cn/models/wocwang/softvoice-for-coopanion');
     expect(SOFTVOICE_MAC_RUNTIME.sources.some((s) => s.includes('/releases/download/softvoice-mac-v0.5.8/'))).toBe(true);
     expect(softvoiceMacRuntimePublished()).toBe(true);
     const full = new SoftvoiceJob(() => tempDir('softvoice-mac-job-'), async () => {}, 'full', 'darwin');

@@ -1,16 +1,17 @@
 # 当前状态快照
 
-生成时间：2026-12-22T07:32:06.026Z
+生成时间：2026-12-22T08:46:50.656Z
 仓库：D:\Users\HW W\Documents\pr-gpt-sovits\repo
 
 ## 版本
 
-- 工作区：**0.17.2**（package.json）
+- 工作区：**0.17.3**（package.json）
 - npm latest：**0.16.17**（与工作区不同）
 
 ## 提交
 
 ```
+9956355 feat(softvoice): publish macOS arm64 runtime and enable one-click download
 de45987 fix(ci): use macos-15 arm64 runner for SoftVoice runtime build
 dd56522 feat(softvoice): add macOS Apple Silicon Metal runtime support
 d35dc0b fix(webui): unlock emotion controls across voices and separate auto toggle
@@ -18,7 +19,6 @@ d35dc0b fix(webui): unlock emotion controls across voices and separate auto togg
 75fb021 fix(voice): make model-chosen emotions work after live config changes
 2913980 fix(voice): align speech bubble timing with queued audio start
 1bc483b feat(softvoice): remove xll preset and skip voice switch confirmation
-c8b136f fix(cloud,gsv): keep timeouts across response bodies and apply gsv config changes live
 ```
 
 ## 工作树
@@ -28,6 +28,8 @@ c8b136f fix(cloud,gsv): keep timeouts across response bodies and apply gsv confi
 - ` M TODO.md`
 - ` M package.json`
 - ` M src/catalog.ts`
+- ` M src/install.ts`
+- ` M tests/install.test.ts`
 - ` M tests/softvoice.test.ts`
 - `?? AGENTS.md`（别的工具生成的，未跟踪）
 - `?? CLAUDE.md`（别的工具生成的，未跟踪）
@@ -35,8 +37,8 @@ c8b136f fix(cloud,gsv): keep timeouts across response bodies and apply gsv confi
 
 ## 本机安装
 
-- 已装版本：**0.17.1**（与工作区不同，发布后需要重装）
-- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-22T07:23:10.871Z）
+- 已装版本：**0.17.3**（与工作区一致）
+- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-22T08:22:46.607Z）
 
 ## 宿主配置（gpt-sovits）
 

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.17.3
+
+- **下载来源测速择优 + macOS 整包接入 ModelScope 国内源**：
+  - `fetchVerified` 下载来源选择升级为完整测速判断器（运行时整包、分片、gsv.cpp、SoftVoice 各包与安装器共用）：
+    - 抽样：每个来源最多读 2 MiB、首字节后至少观察 1.5 秒（满 64 KiB 即可收尾）、总超时 6 秒；速率只按首字节之后的字节/时间计算（不计 DNS/TLS/TTFB）；大文件（≥16 MiB）与实际下载一致，按 4 路并发 Range 探测总吞吐。
+    - 排序：按「TTFB + 文件大小 / 带宽」估算期望耗时从短到长；连不上/未测出的排后并保持原顺序，全部测不出退回清单顺序。
+    - 非阻塞：多来源并行探测设统一 3 秒截止时间，挂起来源不再拖慢下载启动；超时按未测出处理。
+    - 缓存：探测结果在进程内按「URL + 并发档位」缓存——成功结果 10 分钟，失败/未测出结果 60 秒（挂起来源不会每次下载都等 3 秒）；只有完整读完采样窗口的分片才采信为有效速率，被截止时间打断的部分样本按未测出处理（避免缓慢滴流几毫秒算出虚高速度）。权重下载仍走 `SourceRanker` 主机 12 小时缓存（`rank: false`）。
+    - 下载中反馈切换：续传下载每 5 秒检查最近窗口吞吐，连续两次低于最佳备选源探测速率的 35% 时中止当前源并断点续传切到下一来源（`feedback` 选项可在单测中调节或关闭）。
+  - `SOFTVOICE_MAC_RUNTIME` 新增 ModelScope 国内主源：`wocwang/softvoice-for-coopanion` 根目录的 `softvoice-0.5.8-mac-arm64.tar.gz` 已上传（1,254,148,512 字节、SHA-256 `c516e51b…01adfd`，与 GitHub Release 同一文件，已交叉核对）；实测 Range 下载约 2.45 MB/s。GitHub Release 及 `ghfast.top` / `gh-proxy.com` 前缀保留作回落。
+  - 来源实测（2026-12-22，本机单线程 4 MiB Range 抽样）：ModelScope 各引擎运行时/权重 2.4–3.9 MB/s、hf-mirror 5.7–9.9 MB/s 均通畅；GitHub Release 与 huggingface.co 直连 TLS 失败，`ghfast.top` DNS 解析失败、`gh-proxy.com` 超时/404；按要求不移除这两个失效前缀。
+  - 新增单测：本地快/慢/不可达来源的并行测速排序、挂起来源 3 秒截止不阻塞、进程内探测缓存（含失败结果缓存）、下载中慢速源反馈切换并续传完成、`fetchVerified` 择优下载、macOS 清单包含 ModelScope 源；真实网络实测（本机）：macOS 整包与 GPT-SoVITS CPU 运行时首轮排序 3.0 s、SoftVoice 便携包 1.28 s、gsv.cpp 1.84 s，ModelScope / hf-mirror 均排第一，同进程第二次排序 0–1 ms（缓存命中）；验证：`tsc --noEmit`、全量单测、`build-webui`、`check:audio`、`extension-check`。
+
 ## 0.17.2
 
 - **SoftVoice macOS 运行时整包已构建上传并启用一键下载**：

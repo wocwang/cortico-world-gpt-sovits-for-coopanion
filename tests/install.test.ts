@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { fetchVerified, isRuntimeDir, Job, removeTreeSafely, rocmPathProblem, RuntimeJob, SourceRanker } from '../src/install.ts';
+import { fetchVerified, isRuntimeDir, Job, orderSourcesBySpeed, removeTreeSafely, rocmPathProblem, RuntimeJob, SourceRanker } from '../src/install.ts';
 
 describe('removeTreeSafely', () => {
   it('先拆掉目录联接再删运行时，不碰联接目标里的权重', () => {
@@ -298,6 +298,179 @@ describe('fetchVerified 多连接下载', () => {
       await fetchVerified([srv.url], file, small.length, '', () => {}, new AbortController().signal);
       expect(readFileSync(file).equals(small)).toBe(true);
       expect(srv.state.maxActive).toBe(1);
+    } finally {
+      await srv.close();
+    }
+  });
+});
+
+describe('下载来源测速择优', () => {
+  it('并行探测：快的排前、连不上的排后，全挂时保持原顺序', async () => {
+    const server = createServer((req, res) => {
+      const fast = req.url === '/fast';
+      const chunk = Buffer.alloc(64 * 1024, 1);
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(chunk.length * 8) });
+      let sent = 0;
+      const tick = (): void => {
+        if (res.destroyed) return;
+        if (sent >= 8) { res.end(); return; }
+        res.write(chunk);
+        sent += 1;
+        if (fast) tick();
+        else setTimeout(tick, 40);
+      };
+      tick();
+    });
+    await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+    const port = (server.address() as AddressInfo).port;
+    const fast = `http://127.0.0.1:${port}/fast`;
+    const slow = `http://127.0.0.1:${port}/slow`;
+    try {
+      const signal = new AbortController().signal;
+      expect(await orderSourcesBySpeed([slow, fast], signal)).toEqual([fast, slow]);
+      const deadA = 'http://127.0.0.1:1/dead-a';
+      const deadB = 'http://127.0.0.1:1/dead-b';
+      expect(await orderSourcesBySpeed([deadA, deadB], signal)).toEqual([deadA, deadB]);
+      expect(await orderSourcesBySpeed([deadA], signal)).toEqual([deadA]);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((ok) => server.close(() => ok()));
+    }
+  });
+
+  it('挂起来源不阻塞：统一截止后按未测出排后，可连通来源立即可用', async () => {
+    const held: import('node:http').ServerResponse[] = [];
+    const server = createServer((req, res) => {
+      if (req.url === '/hang') { held.push(res); return; }
+      res.writeHead(200, { 'content-type': 'application/octet-stream' });
+      res.end(Buffer.alloc(256 * 1024, 2));
+    });
+    await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+    const port = (server.address() as AddressInfo).port;
+    const hang = `http://127.0.0.1:${port}/hang`;
+    const fast = `http://127.0.0.1:${port}/fast`;
+    try {
+      const started = Date.now();
+      const ordered = await orderSourcesBySpeed([hang, fast], new AbortController().signal, { bytes: 32 * 1024 * 1024 });
+      expect(ordered).toEqual([fast, hang]);
+      expect(Date.now() - started).toBeLessThan(5000);
+      // 未测出的结果也进短时缓存：紧接着再排一次不再等 3 秒
+      const again = Date.now();
+      expect(await orderSourcesBySpeed([hang, fast], new AbortController().signal, { bytes: 32 * 1024 * 1024 })).toEqual([fast, hang]);
+      expect(Date.now() - again).toBeLessThan(500);
+    } finally {
+      for (const r of held) r.destroy();
+      server.closeAllConnections();
+      await new Promise<void>((ok) => server.close(() => ok()));
+    }
+  });
+
+  it('进程内短时缓存：同一 URL 短时间内不重复探测', async () => {
+    let requests = 0;
+    const server = createServer((_req, res) => {
+      requests += 1;
+      res.writeHead(200, { 'content-type': 'application/octet-stream' });
+      res.end(Buffer.alloc(128 * 1024, 3));
+    });
+    await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+    const port = (server.address() as AddressInfo).port;
+    const a = `http://127.0.0.1:${port}/a`;
+    const b = `http://127.0.0.1:${port}/b`;
+    try {
+      const signal = new AbortController().signal;
+      const first = await orderSourcesBySpeed([a, b], signal);
+      expect(first.slice().sort()).toEqual([a, b].sort());
+      const afterFirst = requests;
+      expect(afterFirst).toBeGreaterThan(0);
+      const second = await orderSourcesBySpeed([a, b], signal);
+      expect(second.slice().sort()).toEqual([a, b].sort());
+      expect(requests).toBe(afterFirst);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((ok) => server.close(() => ok()));
+    }
+  });
+
+  it('下载中速率反馈：当前源持续明显慢于备选时中止并换源续传完成', async () => {
+    const body = Buffer.alloc(4 * 1024 * 1024, 9);
+    const sha = createHash('sha256').update(body).digest('hex');
+    const rangeOf = (req: import('node:http').IncomingMessage): { from: number; to: number } | null => {
+      const m = /^bytes=(\d+)-(\d+)$/.exec(String(req.headers.range ?? ''));
+      return m ? { from: Number(m[1]), to: Number(m[2]) } : null;
+    };
+    const server = createServer((req, res) => {
+      const range = rangeOf(req);
+      if (req.url === '/slow-after-probe') {
+        // 探测请求带 Range 时立即返回；真正下载（无 Range）先吐 64 KiB 后变慢
+        if (range) {
+          const to = Math.min(body.length - 1, range.to);
+          res.writeHead(206, {
+            'content-type': 'application/octet-stream',
+            'content-length': String(to - range.from + 1),
+            'content-range': `bytes ${range.from}-${to}/${body.length}`,
+          });
+          res.end(body.subarray(range.from, to + 1));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(body.length) });
+        res.write(body.subarray(0, 64 * 1024));
+        const timer = setInterval(() => {
+          if (res.destroyed) { clearInterval(timer); return; }
+          res.write(Buffer.alloc(1024, 9));
+        }, 60);
+        res.on('close', () => clearInterval(timer));
+        return;
+      }
+      const from = range?.from ?? 0;
+      const to = range ? Math.min(body.length - 1, range.to) : body.length - 1;
+      res.writeHead(range ? 206 : 200, {
+        'content-type': 'application/octet-stream',
+        'content-length': String(to - from + 1),
+        ...(range ? { 'content-range': `bytes ${from}-${to}/${body.length}` } : {}),
+      });
+      let pos = from;
+      const pump = (): void => {
+        if (res.destroyed) return;
+        if (pos > to) { res.end(); return; }
+        const end = Math.min(to, pos + 128 * 1024 - 1);
+        res.write(body.subarray(pos, end + 1));
+        pos = end + 1;
+        setTimeout(pump, 8);
+      };
+      pump();
+    });
+    await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+    const port = (server.address() as AddressInfo).port;
+    const slow = `http://127.0.0.1:${port}/slow-after-probe`;
+    const alt = `http://127.0.0.1:${port}/alt`;
+    const file = join(mkdtempSync(join(tmpdir(), 'gsv-feedback-')), 'feedback.bin');
+    const used: string[] = [];
+    try {
+      await fetchVerified([slow, alt], file, body.length, sha, () => {}, new AbortController().signal, {
+        resume: true, attempts: 1, connections: 1,
+        onSource: (url) => { used.push(url); },
+        feedback: { checkMs: 80, streak: 2, ratio: 0.5 },
+      });
+      expect(readFileSync(file).equals(body)).toBe(true);
+      expect(used).toEqual([slow, alt]);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((ok) => server.close(() => ok()));
+    }
+  });
+
+  it('fetchVerified 会先测速并优先从最快的来源下载', async () => {
+    const body = Buffer.alloc(2 * 1024 * 1024, 5);
+    const srv = await fileServer(body);
+    const file = join(mkdtempSync(join(tmpdir(), 'gsv-rank-fetch-')), 'ranked.bin');
+    const used: string[] = [];
+    try {
+      await fetchVerified([srv.url, srv.url], file, body.length, '', () => {}, new AbortController().signal, {
+        onSource: (url) => { used.push(url); },
+      });
+      expect(readFileSync(file).equals(body)).toBe(true);
+      expect(used.length).toBe(1);
+      expect(used[0]).toBe(srv.url);
     } finally {
       await srv.close();
     }

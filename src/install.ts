@@ -200,38 +200,102 @@ async function fetchRanges(
 
 /** 测速缓存保留 12 小时：链路不会天天变，避免每下一个小文件都探一遍。 */
 const SPEED_TTL_MS = 12 * 60 * 60 * 1000;
-/** 每个主机只读这么多就停，别为了测速把几 GB 的权重整个拖下来。 */
-const SPEED_SAMPLE_BYTES = 512 * 1024;
-const SPEED_TIMEOUT_MS = 4000;
+/**
+ * 测速抽样：最多读 2 MiB，并在首字节后至少观察 1.5 秒（已有 64 KiB 即可收尾）。
+ * 512 KiB 在 8–10 MB/s 链路上只有几十毫秒，容易被 TTFB/TCP 慢启动带偏；
+ * 速率只按「首字节之后」的字节数/时间计算；TTFB 单独记录，排序时按「TTFB + 文件大小 / 带宽」估算总耗时。
+ */
+const SPEED_SAMPLE_BYTES = 2 * 1024 * 1024;
+const SPEED_READ_WINDOW_MS = 1500;
+const SPEED_MIN_BYTES = 64 * 1024;
+const SPEED_TIMEOUT_MS = 6000;
+/** 多来源并行探测的统一截止时间：挂起的来源不阻塞下载启动，超时未探完的按未测出处理。 */
+const PROBE_BUDGET_MS = 3000;
+/** 探测结果进程内短时缓存：同一 URL（同一并发档位）成功结果 10 分钟内有效，失败/未知结果 60 秒内不重探。 */
+const PROBE_CACHE_TTL_MS = 10 * 60 * 1000;
+const PROBE_FAIL_TTL_MS = 60 * 1000;
+/** 下载中速率反馈默认值：每 5 秒看一次，连续 2 次低于最佳备选源的 35% 就换源续传。 */
+const SLOW_CHECK_MS = 5000;
+const SLOW_RATIO = 0.35;
+const SLOW_STREAK = 2;
 
-/** 下载一小段测出大约多少字节/毫秒；失败或超时返回 0。 */
-async function probeSpeed(url: string, signal: AbortSignal): Promise<number> {
-  const ctrl = new AbortController();
-  const onAbort = () => ctrl.abort();
-  signal.addEventListener('abort', onAbort, { once: true });
-  const timer = setTimeout(() => ctrl.abort(), SPEED_TIMEOUT_MS);
-  const started = Date.now();
-  let got = 0;
-  try {
-    const res = await fetch(url, { signal: ctrl.signal, redirect: 'follow', headers: { range: `bytes=0-${SPEED_SAMPLE_BYTES - 1}` } });
-    if (!res.ok || !res.body) {
-      await res.body?.cancel().catch(() => {});
-      return 0;
+interface ProbeSample { bytes: number; firstAt: number | null; lastAt: number | null; complete: boolean }
+interface ProbeResult { ttfbMs: number; rate: number }
+interface RankedSource extends ProbeResult { url: string }
+
+const probeCache = new Map<string, ProbeResult & { at: number; ttl: number }>();
+
+const probeKey = (url: string, parts: number): string => `${parts}|${url}`;
+
+function probePart(url: string, from: number, want: number, signal: AbortSignal): Promise<ProbeSample> {
+  return (async () => {
+    let bytes = 0;
+    let firstAt: number | null = null;
+    let lastAt: number | null = null;
+    const ctrl = new AbortController();
+    const onAbort = () => ctrl.abort();
+    if (signal.aborted) ctrl.abort();
+    signal.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(() => ctrl.abort(), SPEED_TIMEOUT_MS);
+    try {
+      const res = await fetch(url, { signal: ctrl.signal, redirect: 'follow', headers: { range: `bytes=${from}-${from + want - 1}` } });
+      if (!res.ok || !res.body) {
+        await res.body?.cancel().catch(() => {});
+        return { bytes: 0, firstAt, lastAt, complete: false };
+      }
+      const reader = res.body.getReader();
+      while (bytes < want) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value?.byteLength) continue;
+        const now = performance.now();
+        if (firstAt === null) firstAt = now;
+        lastAt = now;
+        bytes += value.byteLength;
+        if (bytes >= SPEED_MIN_BYTES && now - firstAt >= SPEED_READ_WINDOW_MS) break;
+      }
+      await reader.cancel().catch(() => {});
+      return { bytes, firstAt, lastAt, complete: true };
+    } catch {
+      // 超时/中断：样本不完整，不能当作真实带宽（缓慢滴流几毫秒算出的速率会虚高）。
+      return { bytes, firstAt, lastAt, complete: false };
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
     }
-    const reader = res.body.getReader();
-    while (got < SPEED_SAMPLE_BYTES) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      got += value?.length ?? 0;
-    }
-    await reader.cancel().catch(() => {});
-    return got > 0 ? got / Math.max(1, Date.now() - started) : 0;
-  } catch {
-    return 0;
-  } finally {
-    clearTimeout(timer);
-    signal.removeEventListener('abort', onAbort);
+  })();
+}
+
+/**
+ * 对单个来源测速：返回 TTFB 与「首字节之后的吞吐（字节/毫秒）」。
+ * parts > 1 时用多路 Range 并发探测（与实际分段下载一致），否则单连接。
+ * 只有所有分片都完整读完采样窗口/数据才采信速率；被截止时间打断或失败的结果记为未知（rate=0）。
+ */
+async function probeSpeed(
+  url: string,
+  signal: AbortSignal,
+  opts: { parts?: number; totalBytes?: number } = {},
+): Promise<ProbeResult> {
+  const parts = Math.max(1, Math.min(4, opts.parts ?? 1));
+  const total = opts.totalBytes ?? 0;
+  const key = probeKey(url, parts);
+  const cached = probeCache.get(key);
+  if (cached && Date.now() - cached.at <= cached.ttl) return { ttfbMs: cached.ttfbMs, rate: cached.rate };
+  if (cached) probeCache.delete(key);
+  const perPart = Math.max(64 * 1024, Math.min(Math.floor(SPEED_SAMPLE_BYTES / parts), total > 0 ? Math.floor(total / parts) : SPEED_SAMPLE_BYTES));
+  const startedAt = performance.now();
+  const samples = await Promise.all(Array.from({ length: parts }, (_, i) => probePart(url, i * perPart, perPart, signal)));
+  const active = samples.filter((s) => s.bytes > 0 && s.firstAt !== null && s.lastAt !== null);
+  let result: ProbeResult = { ttfbMs: 0, rate: 0 };
+  if (active.length > 0 && samples.every((s) => s.complete)) {
+    const start = Math.min(...active.map((s) => s.firstAt!));
+    const end = Math.max(...active.map((s) => s.lastAt!));
+    const bytes = active.reduce((sum, s) => sum + s.bytes, 0);
+    result = { ttfbMs: Math.max(0, start - startedAt), rate: bytes / Math.max(1, end - start) };
   }
+  if (probeCache.size >= 200) probeCache.clear();
+  probeCache.set(key, { ...result, at: Date.now(), ttl: result.rate > 0 ? PROBE_CACHE_TTL_MS : PROBE_FAIL_TTL_MS });
+  return result;
 }
 
 interface SpeedEntry { score: number; at: number }
@@ -288,10 +352,10 @@ export class SourceRanker {
     });
     // 只有一个候选主机时测速没有意义。
     if (hosts.length > 1 && stale.length > 0) {
-      const scores = await Promise.all(stale.map((host) => probeSpeed(first.get(host)!, signal)));
+      const probes = await Promise.all(stale.map((host) => probeSpeed(first.get(host)!, signal)));
       let changed = false;
       stale.forEach((host, i) => {
-        const score = scores[i];
+        const score = probes[i]?.rate ?? 0;
         // 0 只记在内存里：这次会话内不再重测，但不写进缓存，下次启动还给链路一次机会。
         this.entries.set(host, { score, at: Date.now() });
         if (score > 0) changed = true;
@@ -306,8 +370,63 @@ export class SourceRanker {
 }
 
 /**
+ * 并行探测全部来源并按「TTFB + 文件大小 / 带宽」估算耗时从短到长排序；
+ * 统一截止时间 PROBE_BUDGET_MS，挂起/未响应的来源不阻塞排序与后续下载（按未测出排后）。
+ * 多连接阈值与 fetchRanges 一致：大文件探 4 路并发吞吐。
+ */
+async function rankSources(
+  sources: readonly string[],
+  signal: AbortSignal,
+  opts: { bytes?: number; connections?: number } = {},
+): Promise<RankedSource[]> {
+  const blank = (url: string): RankedSource => ({ url, ttfbMs: 0, rate: 0 });
+  if (sources.length <= 1) return sources.map(blank);
+  const bytes = opts.bytes ?? 0;
+  const connections = opts.connections ?? 1;
+  const parts = connections > 1 && bytes >= MULTIPART_MIN_BYTES ? Math.min(4, connections) : 1;
+  const ctrl = new AbortController();
+  const onAbort = () => ctrl.abort();
+  if (signal.aborted) ctrl.abort();
+  signal.addEventListener('abort', onAbort, { once: true });
+  const deadline = setTimeout(() => ctrl.abort(), PROBE_BUDGET_MS);
+  let probes: ProbeResult[];
+  try {
+    probes = await Promise.all(sources.map((url) => probeSpeed(url, ctrl.signal, { parts, totalBytes: bytes })));
+  } finally {
+    clearTimeout(deadline);
+    signal.removeEventListener('abort', onAbort);
+  }
+  if (signal.aborted) return sources.map(blank);
+  // 排序依据：TTFB + 估计下载耗时；没测出来源排最后并保留清单内原顺序。
+  const estBytes = Math.max(bytes, 8 * 1024 * 1024);
+  return sources
+    .map((url, index) => {
+      const p = probes[index] ?? { ttfbMs: 0, rate: 0 };
+      const ok = p.rate > 0;
+      return { url, ttfbMs: ok ? p.ttfbMs : 0, rate: ok ? p.rate : 0, eta: ok ? p.ttfbMs + estBytes / p.rate : Number.POSITIVE_INFINITY, index };
+    })
+    .sort((a, b) => a.eta - b.eta || a.index - b.index)
+    .map(({ url, ttfbMs, rate }) => ({ url, ttfbMs, rate }));
+}
+
+/**
+ * 下载前对候选来源并行测速：能连通的按「TTFB + 大小 / 带宽」从快到慢排，
+ * 连不上的保持原顺序排在后面；只有一个来源、全部测不出或已取消时保持清单原顺序。
+ */
+export async function orderSourcesBySpeed(
+  sources: readonly string[],
+  signal: AbortSignal,
+  opts: { bytes?: number; connections?: number } = {},
+): Promise<readonly string[]> {
+  if (sources.length <= 1) return sources;
+  return (await rankSources(sources, signal, opts)).map((s) => s.url);
+}
+
+/**
  * 按顺序试来源，直到下下来的文件大小与 SHA-256 都对。
  *
+ * 多个来源时先并行测速（统一截止时间，挂起源不阻塞），按「TTFB + 文件大小 / 带宽」选期望耗时最短的；
+ * 失败再按排序顺序回落。续传下载期间还有速率反馈：当前源持续明显慢于备选源时中止并换源续传。
  * 大文件（运行时 1–4 GB）在国内常见两种死法：
  * 1. 魔搭返回的是带 `auth_key` 的临时地址，下到一半签名过期 → 连接断在 99%；
  * 2. 家宽掉线几秒。
@@ -321,13 +440,58 @@ export async function fetchVerified(
   sha256: string,
   progress: (n: number) => void,
   signal: AbortSignal,
-  opts: { resume?: boolean; attempts?: number; connections?: number; onStart?: (size: number) => void; onSource?: (url: string) => void } = {},
+  opts: {
+    resume?: boolean; attempts?: number; connections?: number;
+    onStart?: (size: number) => void; onSource?: (url: string) => void; rank?: boolean;
+    /** 下载中速率反馈切换（单测可调小三项）；传 false 关闭。 */
+    feedback?: false | { checkMs?: number; streak?: number; ratio?: number };
+  } = {},
 ): Promise<void> {
-  const { resume = false, attempts = 3, connections = MULTIPART_CONNECTIONS, onStart, onSource } = opts;
+  const { resume = false, attempts = 3, connections = MULTIPART_CONNECTIONS, onStart, onSource, rank = true } = opts;
+  const feedback = opts.feedback === false ? null : {
+    checkMs: opts.feedback?.checkMs ?? SLOW_CHECK_MS,
+    streak: opts.feedback?.streak ?? SLOW_STREAK,
+    ratio: opts.feedback?.ratio ?? SLOW_RATIO,
+  };
   const errors: string[] = [];
-  for (const url of sources) {
+  // 下载前择优：多来源并行测速，按期望耗时排序；rank=false 时沿用调用方顺序（权重走 SourceRanker 缓存）。
+  const plan: RankedSource[] = rank
+    ? await rankSources(sources, signal, { bytes, connections })
+    : sources.map((url) => ({ url, ttfbMs: 0, rate: 0 }));
+  if (signal.aborted) {
+    const err = new Error('下载已取消');
+    err.name = 'AbortError';
+    throw err;
+  }
+  for (let si = 0; si < plan.length; si += 1) {
+    const { url } = plan[si];
+    const altRates = plan.slice(si + 1).map((p) => p.rate).filter((r) => r > 0);
+    const bestAltRate = altRates.length ? Math.max(...altRates) : 0;
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
       let got = 0;
+      let slowSwitch = false;
+      const attemptCtrl = new AbortController();
+      const onOuterAbort = () => attemptCtrl.abort();
+      if (signal.aborted) attemptCtrl.abort();
+      signal.addEventListener('abort', onOuterAbort, { once: true });
+      let watchdog: ReturnType<typeof setInterval> | null = null;
+      if (feedback && resume && bestAltRate > 0) {
+        let lastBytes = 0;
+        let lastAt = performance.now();
+        let slowStreak = 0;
+        watchdog = setInterval(() => {
+          const now = performance.now();
+          const recentRate = (got - lastBytes) / Math.max(1, now - lastAt);
+          lastBytes = got;
+          lastAt = now;
+          slowStreak = recentRate < bestAltRate * feedback.ratio ? slowStreak + 1 : 0;
+          if (slowStreak >= feedback.streak && !attemptCtrl.signal.aborted) {
+            slowSwitch = true;
+            attemptCtrl.abort();
+          }
+        }, feedback.checkMs);
+        watchdog.unref?.();
+      }
       try {
         onSource?.(url);
         const start = resume && existsSync(dest) ? statSync(dest).size : 0;
@@ -336,10 +500,11 @@ export async function fetchVerified(
         // 大文件先试 4 路分段；服务端不认 Range 或某段失败就退回单流，校验与续传语义不变。
         let fetched = false;
         if (connections > 1 && bytes >= MULTIPART_MIN_BYTES) {
-          fetched = await fetchRanges(url, dest, bytes, start, report, signal, connections);
+          fetched = await fetchRanges(url, dest, bytes, start, report, attemptCtrl.signal, connections);
           if (!fetched) onStart?.(resume && existsSync(dest) ? statSync(dest).size : 0);
         }
-        if (!fetched) await fetchTo(url, dest, report, signal, resume);
+        if (!fetched) await fetchTo(url, dest, report, attemptCtrl.signal, resume);
+        if (watchdog) { clearInterval(watchdog); watchdog = null; }
         const size = statSync(dest).size;
         if (bytes && size !== bytes) throw new Error(`大小 ${size},应为 ${bytes}`);
         if (sha256 && await sha256File(dest) !== sha256) {
@@ -350,6 +515,10 @@ export async function fetchVerified(
         return;
       } catch (err) {
         if (signal.aborted) throw err;
+        if (slowSwitch) {
+          errors.push(`${url}: 下载速度持续低于备选来源，切换下一来源`);
+          break;
+        }
         if (!resume) {
           progress(-got);
           rmSync(dest, { force: true });
@@ -357,6 +526,9 @@ export async function fetchVerified(
         errors.push(`${url}${attempt > 1 ? `（第 ${attempt} 次）` : ''}: ${err instanceof Error ? err.message : String(err)}`);
         // 续传模式下保留已下字节，下一轮从断点continue；非续传模式已经清干净了。
         if (!resume) break;
+      } finally {
+        if (watchdog) clearInterval(watchdog);
+        signal.removeEventListener('abort', onOuterAbort);
       }
     }
   }
@@ -636,6 +808,7 @@ export class WeightsJob extends Job {
       const base = this.state.done;
       await fetchVerified(sources, partial, f.bytes, f.sha256, (n) => { this.state.done += n; }, signal, {
         resume: true,
+        rank: false, // 已由 SourceRanker 按主机测速排序（带 12 小时缓存），不重复探测
         onStart: (size) => { this.state.done = base + size; },
         onSource: (url) => { this.state.detail = `${f.path} · 来源 ${sourceLabel(url)}`; },
       });

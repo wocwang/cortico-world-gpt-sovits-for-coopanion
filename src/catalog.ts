@@ -162,13 +162,17 @@ export const SOFTVOICE_FULL_MODELS: readonly PinnedFile[] = [
  * 由 .github/workflows/build-softvoice-mac.yml（macos-15 arm64）从 qwentts.cpp Metal 分支构建，
  * 含 libqwen.dylib、Q8 模型与独立 Python（numpy/soundfile）。字节数与 SHA-256 取自
  * GitHub Release `softvoice-mac-v0.5.8` 的实测值（2026-12-22，Actions run 50999988325）。
- * 整包来源：GitHub Release tag `softvoice-mac-v<版本>`，与 workflow 的触发标签一致。
+ * 国内主源：ModelScope `wocwang/softvoice-for-coopanion` 根目录（同一文件镜像）；GitHub Release 及
+ * 两个加速前缀作回落。下载前 `fetchVerified` 会并行探测所有来源并优先走实测最快的可连通来源。
  */
 export const SOFTVOICE_MAC_RUNTIME: PinnedFile = {
   path: `softvoice-${SOFTVOICE_VERSION}-mac-arm64.tar.gz`,
   bytes: 1_254_148_512,
   sha256: 'c516e51b242980e30c92070a6a46e09c622e1ef6e9e734a33e15f17a7301adfd',
-  sources: ghParts(`https://github.com/wocwang/cortico-world-gpt-sovits-for-coopanion/releases/download/softvoice-mac-v${SOFTVOICE_VERSION}/softvoice-${SOFTVOICE_VERSION}-mac-arm64.tar.gz`),
+  sources: [
+    `${SOFTVOICE_MS}/softvoice-${SOFTVOICE_VERSION}-mac-arm64.tar.gz`,
+    ...ghParts(`https://github.com/wocwang/cortico-world-gpt-sovits-for-coopanion/releases/download/softvoice-mac-v${SOFTVOICE_VERSION}/softvoice-${SOFTVOICE_VERSION}-mac-arm64.tar.gz`),
+  ],
 };
 
 /** macOS 托管运行时的字节数与 SHA-256 都回填后才算已发布；未发布时面板提示自备或自行构建。 */
