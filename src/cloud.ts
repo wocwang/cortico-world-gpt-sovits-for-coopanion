@@ -493,52 +493,76 @@ export async function synthCloud(text: string, opts: CloudOptions, signal?: Abor
   const started = Date.now();
   let res: Response | undefined;
   let firstFailure: CloudError | undefined;
+  let ctrl: AbortController | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  const onAbort = (): void => { ctrl?.abort(signal?.reason); };
+  const stopGuard = (): void => {
+    if (timer) clearTimeout(timer);
+    timer = undefined;
+    if (signal) signal.removeEventListener('abort', onAbort);
+  };
+  // 超时与取消要覆盖整个请求，包括响应头回来之后的读响应体阶段；否则厂商发完头就卡住会把工具拖死。
+  const guardFailure = (): CloudError | null => {
+    if (signal?.aborted) return new CloudError('这一句被取消了', 'failed');
+    if (timedOut) return new CloudError(`云端超时（${Math.round(timeoutMs / 1000)} s 没回完）`, 'timeout');
+    return null;
+  };
+  const mapNetwork = (err: unknown): CloudError => {
+    const raw = err instanceof Error ? err.message : String(err);
+    const cause = err instanceof Error ? (err as Error & { cause?: unknown }).cause : undefined;
+    const causeText = cause instanceof Error ? `${cause.name}: ${cause.message}` : cause ? String(cause) : '';
+    const msg = redact(causeText ? `${raw}（${causeText}）` : raw, opts.key);
+    if (/ENOTFOUND|EAI_AGAIN|getaddrinfo/i.test(msg)) return new CloudError('云端地址解析失败（DNS）', 'network');
+    if (/ECONNREFUSED|ECONNRESET|socket hang up|terminated|UND_ERR_SOCKET|other side closed/i.test(msg)) {
+      return new CloudError('连不上云端（连接被拒或中断）', 'network');
+    }
+    if (/certificate|TLS|SSL/i.test(msg)) return new CloudError('云端 TLS 握手失败（证书问题）', 'network');
+    if (/UND_ERR_CONNECT_TIMEOUT|ETIMEDOUT|timeout/i.test(msg)) return new CloudError('连接云端超时', 'timeout');
+    return new CloudError(`云端请求失败：${msg}`, 'network');
+  };
   // Breeze Blue 这类厂商偶尔会直接断连，undici 只给一个笼统的 `fetch failed`。
   // 网络层失败自动重试一次，并把 err.cause 里的真实错误码带出来，别让用户只看到四个字。
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    if (signal?.aborted) throw new CloudError('这一句被取消了', 'failed');
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(new Error('timeout')), timeoutMs);
-    const onAbort = (): void => ctrl.abort(signal?.reason);
-    signal?.addEventListener('abort', onAbort, { once: true });
-    try {
-      res = await fetch(url, {
-        method: 'POST',
-        headers,
-        body: typeof body === 'string' ? body : new Uint8Array(body),
-        signal: ctrl.signal,
-      });
-      break;
-    } catch (err) {
+  try {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
       if (signal?.aborted) throw new CloudError('这一句被取消了', 'failed');
-      if (ctrl.signal.aborted) throw new CloudError(`云端超时（${Math.round(timeoutMs / 1000)} s 没回完）`, 'timeout');
-      const raw = err instanceof Error ? err.message : String(err);
-      const cause = err instanceof Error ? (err as Error & { cause?: unknown }).cause : undefined;
-      const causeText = cause instanceof Error ? `${cause.name}: ${cause.message}` : cause ? String(cause) : '';
-      const msg = redact(causeText ? `${raw}（${causeText}）` : raw, opts.key);
-      let mapped: CloudError;
-      if (/ENOTFOUND|EAI_AGAIN|getaddrinfo/i.test(msg)) mapped = new CloudError('云端地址解析失败（DNS）', 'network');
-      else if (/ECONNREFUSED|ECONNRESET|socket hang up|terminated|UND_ERR_SOCKET|other side closed/i.test(msg)) {
-        mapped = new CloudError('连不上云端（连接被拒或中断）', 'network');
-      } else if (/certificate|TLS|SSL/i.test(msg)) mapped = new CloudError('云端 TLS 握手失败（证书问题）', 'network');
-      else if (/UND_ERR_CONNECT_TIMEOUT|ETIMEDOUT|timeout/i.test(msg)) mapped = new CloudError('连接云端超时', 'timeout');
-      else mapped = new CloudError(`云端请求失败：${msg}`, 'network');
-      if (attempt === 0) {
-        firstFailure = mapped;
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        continue;
+      timedOut = false;
+      ctrl = new AbortController();
+      timer = setTimeout(() => { timedOut = true; ctrl?.abort(); }, timeoutMs);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      try {
+        res = await fetch(url, {
+          method: 'POST',
+          headers,
+          body: typeof body === 'string' ? body : new Uint8Array(body),
+          signal: ctrl.signal,
+        });
+        break;
+      } catch (err) {
+        const stopped = guardFailure();
+        stopGuard();
+        ctrl = undefined;
+        if (stopped) throw stopped;
+        const mapped = mapNetwork(err);
+        if (attempt === 0) {
+          firstFailure = mapped;
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          continue;
+        }
+        const note = spec.id === 'breeze' ? '；Breeze Blue 已自动重试一次' : '（已自动重试 1 次）';
+        throw new CloudError(`${mapped.message}${note}`, mapped.kind);
       }
-      const note = spec.id === 'breeze' ? '；Breeze Blue 已自动重试一次' : '（已自动重试 1 次）';
-      throw new CloudError(`${mapped.message}${note}`, mapped.kind);
-    } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', onAbort);
     }
-  }
-  if (!res) throw firstFailure ?? new CloudError('云端请求失败', 'network');
+    if (!res) throw firstFailure ?? new CloudError('云端请求失败', 'network');
 
   if (!res.ok) {
-    const raw = await res.text().catch(() => '');
+    let raw = '';
+    try {
+      raw = await res.text();
+    } catch {
+      const stopped = guardFailure();
+      if (stopped) throw stopped;
+    }
     let detail = raw.slice(0, 300);
     try {
       const j = JSON.parse(raw) as { error?: { message?: string } | string; message?: string; detail?: string };
@@ -603,4 +627,13 @@ export async function synthCloud(text: string, opts: CloudOptions, signal?: Abor
   const pcm = downmix(rawPcm, head.channels);
   if (!pcm.length) throw new CloudError('云端回了空音频', 'bad-audio');
   return { wav, pcm, sampleRate: head.sampleRate, ms: Date.now() - started };
+  } catch (err) {
+    if (err instanceof CloudError) throw err;
+    const stopped = guardFailure();
+    if (stopped) throw stopped;
+    throw mapNetwork(err);
+  } finally {
+    stopGuard();
+    ctrl = undefined;
+  }
 }

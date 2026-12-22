@@ -1,7 +1,7 @@
 # TODO — 更好的GPTSovits 语音（Coopanion 插件）
 
 > 最后更新：2026-12-22（Asia/Shanghai）
-> 工作区版本：**0.16.11（未发布）**；本机 `data\extensions` 已安装 **0.16.11**（SoftVoice P1–P3 + 预设精简为 xll/dfy/魔搭镜像/便携可选 + 多情绪参考 + 表单拖拽复用 + 参考语言 zh/en/ja + gsv.cpp 情绪卡 + 参考 WAV 自动重采样 + 基础音色热切换 + 短/长句退化与分句边界修复 + 热切换异常/统计/分句/标点边界调试修复）供验收
+> 工作区版本：**0.16.12（未发布）**；本机 `data\extensions` 已安装 **0.16.12**（SoftVoice P1–P3 + 预设精简为 xll/dfy/魔搭镜像/便携可选 + 多情绪参考 + 表单拖拽复用 + 参考语言 zh/en/ja + gsv.cpp 情绪卡 + 参考 WAV 自动重采样 + 基础音色热切换 + 短/长句退化与分句边界修复 + 热切换异常/统计/分句/标点边界/云端读响应体/gsv 热配置调试修复）供验收
 > 详细交接见 [HANDOFF.md](HANDOFF.md)；机器可读的状态见 [docs/STATE.md](docs/STATE.md)（`node scripts/handoff.mjs --write` 重新生成）；
 > 开新会话的提示词见 [docs/handoff-prompt.md](docs/handoff-prompt.md)；ROCm 代验清单见 [docs/rocm-acceptance.md](docs/rocm-acceptance.md)。
 > 本机训练产物（「祀」音色）在 `D:/Program Files/Coopanion/data/home/companion/data/trainers/shi`，训练记录 `D:/Program Files/Coopanion/data/shi-training.md`。
@@ -94,6 +94,8 @@
 - [ ] 真机验收 0.16.10（重启宿主）：热切换失败后不反复触发切换（旧音色保留）；切换不同音色后统计窗口从 0 重新累计；33 字标点结尾整句一次正常合成。
 - [x] 0.16.11 继续调试：连续句末标点/收尾引号并入前句（避免纯标点片段 400）；尾部标点并入以 worker 60 字封顶；纯标点输入返回空并明确报错；同音色热切换失败后点「使用此音色」可手动重试；随机分句模糊测试 2 万例无越界/纯标点片段；真实运行时边界句通过；604 例单测通过。
 - [ ] 真机验收 0.16.11（重启宿主）：32 字后接 `！？` 或带收尾引号的长句能正常出声；同音色情绪热切换失败后再次点「使用此音色」可重试且不再循环；其余热切换/统计/首包保持正常。
+- [x] 0.16.12 云端/gsv 调试：`synthCloud` 与 `fetchCloudVoices` 超时/取消覆盖响应体读取（防卡死队列）；gsv 运行中改目录/地址/设备自动重启；gsv 启动代次保护修复停止后旧轮询覆盖状态与 sidecar 报错空等；新增 5 项单测，609 例通过。
+- [ ] 真机验收 0.16.12（重启宿主）：云端厂家返回 200 头后卡住/断流时能按超时或 hush 立即结束、不卡队列；gsv 运行中切换 Vulkan/CPU 或改地址/目录会重启服务并最终就绪；连接已有 gsv 服务期间点停止不会跳回 ready/error。
 
 
 

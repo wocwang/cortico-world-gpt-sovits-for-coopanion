@@ -1763,6 +1763,14 @@ export class GptSovitsWorld implements World {
     return this.gsvReport()?.ok === true;
   }
 
+  /** gsv.cpp 目录/地址/设备是启动参数：服务在跑时改了就地重启，别让新配置只写盘不生效。 */
+  private restartGsvIfRunning(): void {
+    if (!this.gsvActive() || this.stopped || this.serviceHeld) return;
+    if (this.gsv.state().phase !== 'ready') return;
+    this.gsvReportCache = null;
+    void this.restartServer();
+  }
+
   /**
    * 引擎推荐：先按硬件给先验，攒够 `RTF_MIN_LINES` 句后按实测改一次并锁定。
    * 只是建议，绝不自动切引擎；手动选择永远优先。
@@ -3711,6 +3719,7 @@ export class GptSovitsWorld implements World {
     this.opts.persist(patch as DeepPartial<GptSovitsConfigSection>);
     // 接口开关、端口与令牌即时生效：关掉就停、改端口/令牌就重绑（端口被占时由面板说原因）。
     if (key === `${prefix}httpApi` || key === `${prefix}httpPort` || key === `${prefix}httpToken`) void this.reconcileHttpApi();
+    if (key === `${prefix}gsvCppDir` || key === `${prefix}gsvCppUrl` || key === `${prefix}gsvCppDevice`) this.restartGsvIfRunning();
     this.maybeAutoStartSoftvoice();
     return { ok: true, key, value };
   }
@@ -3988,16 +3997,19 @@ export class GptSovitsWorld implements World {
         const dir = String(args[0] ?? '').trim();
         this.gsvReportCache = null;
         this.opts.persist({ gsvCppDir: dir, ttsEngine: 'local', localBackend: 'gsv-cpp' });
+        this.restartGsvIfRunning();
         return this.panelState();
       }
       case 'setGsvUrl': {
         const url = String(args[0] ?? '').trim();
         this.opts.persist({ gsvCppUrl: url, ttsEngine: 'local', localBackend: 'gsv-cpp' });
+        this.restartGsvIfRunning();
         return this.panelState();
       }
       case 'setGsvDevice': {
         const device = args[0] === 'cpu' ? 'cpu' : 'vulkan';
         this.opts.persist({ gsvCppDevice: device });
+        this.restartGsvIfRunning();
         return this.panelState();
       }
       case 'gsvInstall': {

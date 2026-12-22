@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.16.12
+
+- **云端与 gsv.cpp 调试修复**：
+  - **云端响应体读取卡死**：`synthCloud` 与 `fetchCloudVoices` 之前只在 `fetch` 等到响应头时清理超时定时器与取消监听；厂商返回 200 头后卡住不发/不发完响应体时，超时和 `hush` 取消都不再生效，云端语句会把播放队列卡死。现在超时与取消覆盖整个请求（含 `res.text/json/arrayBuffer` 与火山 V3 的 NDJSON 流），并把中途断连/超时/取消统一成 `CloudError`。
+  - **gsv.cpp 运行中改配置不生效**：在「语音」页或配置页改 `gsvCppDir` / `gsvCppUrl` / `gsvCppDevice` 时，之前只写配置不重启服务；现在 gsv 服务 ready 时会就地重启让新配置生效（手动停止/休眠时不自动拉起）。
+  - **gsv.cpp 启动/停止竞态**：`GsvCppServer` 增加启动代次保护，连接已有服务或等待 sidecar 时点停止后，旧轮询不会再晚到把状态改回 ready/error；sidecar 启动报错立即失败，不再空等 30 秒。
+  - 新增测试：云端响应体读取超时与 `AbortSignal` 取消、拉取音色清单响应体超时、gsv 运行中改设备触发重启、连接外部 gsv 期间停止不覆盖状态；验证：`pnpm typecheck`、609 单测、`pnpm build`、`check:audio`、`describe:extension`、`check:extension` 通过。
+
 ## 0.16.11
 
 - **SoftVoice 继续调试修复（分句标点边界与热切换重试）**：

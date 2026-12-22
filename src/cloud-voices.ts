@@ -186,31 +186,50 @@ export async function fetchCloudVoices(
   else if (spec.id === 'breeze' || spec.id === 'elevenlabs' || isBreezeBlueBase(baseUrl)) headers['xi-api-key'] = key;
   else headers.authorization = `Bearer ${key}`;
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(new Error('timeout')), Math.max(5000, timeoutMs));
-  let res: Response;
+  const timer = setTimeout(() => ctrl.abort(), Math.max(5000, timeoutMs));
+  const timedOut = new CloudError('拉取音色清单超时', 'timeout');
   try {
-    res = await fetch(url, { method: 'GET', headers, signal: ctrl.signal });
+    let res: Response;
+    try {
+      res = await fetch(url, { method: 'GET', headers, signal: ctrl.signal });
+    } catch (err) {
+      if (ctrl.signal.aborted) throw timedOut;
+      const msg = redact(err instanceof Error ? err.message : String(err), key);
+      throw new CloudError(`拉取音色清单失败：${msg}`, 'network');
+    }
+    if (!res.ok) {
+      let rawDetail = '';
+      try {
+        rawDetail = await res.text();
+      } catch {
+        if (ctrl.signal.aborted) throw timedOut;
+      }
+      const detail = redact(rawDetail.slice(0, 200), key).trim();
+      if (res.status === 401 || res.status === 403) throw new CloudError(`服务商拒绝鉴权（HTTP ${res.status}）：${detail || '密钥无效'}`, 'auth');
+      if (res.status === 404) throw new CloudError(`服务商没有提供音色清单端点（HTTP 404）：${url}`, 'failed');
+      throw new CloudError(`拉取音色清单失败（HTTP ${res.status}）：${detail || '稍后再试'}`, 'failed');
+    }
+    let raw: unknown = null;
+    try {
+      raw = await res.json();
+    } catch {
+      if (ctrl.signal.aborted) throw timedOut;
+    }
+    let voices = parseVoiceList(raw, 200);
+    // 厂商不支持服务端语种参数：本地按返回的 language 过滤，字段缺失的保留（不误杀）。
+    if (language && !spec.pullLanguageParam) {
+      const want = langRoot(language);
+      voices = voices.filter((v) => !v.language || langRoot(v.language) === want);
+    }
+    // 服务端 search 已经是过滤/相关度排序；本地路径只负责把命中项提到前面。
+    if (keyword) voices = rankByKeyword(voices, keyword);
+    return voices.slice(0, 50);
   } catch (err) {
-    if (ctrl.signal.aborted) throw new CloudError('拉取音色清单超时', 'timeout');
+    if (err instanceof CloudError) throw err;
+    if (ctrl.signal.aborted) throw timedOut;
     const msg = redact(err instanceof Error ? err.message : String(err), key);
     throw new CloudError(`拉取音色清单失败：${msg}`, 'network');
   } finally {
     clearTimeout(timer);
   }
-  if (!res.ok) {
-    const detail = redact((await res.text().catch(() => '')).slice(0, 200), key).trim();
-    if (res.status === 401 || res.status === 403) throw new CloudError(`服务商拒绝鉴权（HTTP ${res.status}）：${detail || '密钥无效'}`, 'auth');
-    if (res.status === 404) throw new CloudError(`服务商没有提供音色清单端点（HTTP 404）：${url}`, 'failed');
-    throw new CloudError(`拉取音色清单失败（HTTP ${res.status}）：${detail || '稍后再试'}`, 'failed');
-  }
-  const raw = await res.json().catch(() => null);
-  let voices = parseVoiceList(raw, 200);
-  // 厂商不支持服务端语种参数：本地按返回的 language 过滤，字段缺失的保留（不误杀）。
-  if (language && !spec.pullLanguageParam) {
-    const want = langRoot(language);
-    voices = voices.filter((v) => !v.language || langRoot(v.language) === want);
-  }
-  // 服务端 search 已经是过滤/相关度排序；本地路径只负责把命中项提到前面。
-  if (keyword) voices = rankByKeyword(voices, keyword);
-  return voices.slice(0, 50);
 }

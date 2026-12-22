@@ -685,6 +685,47 @@ describe('Fish Audio 合成', () => {
   });
 });
 
+describe('云端超时与取消', () => {
+  it('响应头回来后读取响应体的阶段仍受超时约束', async () => {
+    vi.useFakeTimers();
+    try {
+      stubFetch(async (_url, init) => {
+        const signal = init.signal!;
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('RIFF'));
+            signal.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError')), { once: true });
+          },
+        }), { status: 200 });
+      });
+      const p = synthCloud('你好', opts({ timeoutMs: 60_000 }));
+      const assertion = expect(p).rejects.toMatchObject({ kind: 'timeout' });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await assertion;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('读取响应体的阶段也能被 AbortSignal 取消', async () => {
+    const ctrl = new AbortController();
+    stubFetch(async (_url, init) => {
+      const signal = init.signal!;
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('RIFF'));
+          signal.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError')), { once: true });
+        },
+      }), { status: 200 });
+    });
+    const p = synthCloud('你好', opts({ timeoutMs: 60_000 }), ctrl.signal);
+    const assertion = expect(p).rejects.toMatchObject({ kind: 'failed', message: expect.stringContaining('取消') });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    ctrl.abort();
+    await assertion;
+  });
+});
+
 describe('未开放的厂商', () => {
   it('旧配置里的未开放厂商值回退成自定义，按 OpenAI 兼容发出请求', async () => {
     const spy = stubFetch(async () => new Response(new Uint8Array(okWav())));

@@ -2,7 +2,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ensureJtalkDict, gsvFailureHint, gsvTtsBody, inspectGsvDir, jtalkDictDir, pickFlag } from '../src/gsv-cpp.ts';
+import { ensureJtalkDict, gsvFailureHint, gsvTtsBody, GsvCppServer, inspectGsvDir, jtalkDictDir, pickFlag } from '../src/gsv-cpp.ts';
 import type { SynthRequest } from '../src/synth.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'sovits-gsv-'));
@@ -117,6 +117,23 @@ describe('gsv.cpp 日语词典', () => {
 
   it('不是 gsv.cpp 目录时不动手，返回 false', async () => {
     expect(await ensureJtalkDict(join(dir, 'no-python'))).toBe(false);
+  });
+});
+
+describe('gsv.cpp 服务进出', () => {
+  it('连接已有服务期间停止，旧轮询不会把状态改回 ready/error', async () => {
+    const exits: string[] = [];
+    const server = new GsvCppServer({ info: () => {}, warn: () => {} } as never, (detail) => exits.push(detail));
+    const starting = server.start({
+      dir: '', device: 'vulkan', dataDir: dir, allowPaths: [], externalUrl: 'http://127.0.0.1:1',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await server.stop();
+    await starting;
+    expect(server.state().phase).toBe('stopped');
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(server.state().phase).toBe('stopped');
+    expect(exits).toEqual([]);
   });
 });
 

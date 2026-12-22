@@ -323,6 +323,8 @@ export class GsvCppServer {
   private st: GsvServerState = { phase: 'stopped', url: null, pid: null, detail: null, startMs: null, external: false };
   private tail: string[] = [];
   private starting: Promise<void> | null = null;
+  /** 每次 stop/新启动递增；旧 launch 在异步等待后发现自己过期就静默退出，不覆盖新状态。 */
+  private generation = 0;
 
   constructor(private readonly log: Logger, private readonly onExit: (detail: string) => void = () => {}) {}
 
@@ -337,11 +339,13 @@ export class GsvCppServer {
   start(spec: GsvStartSpec): Promise<void> {
     if (this.starting) return this.starting;
     if (this.engine) return Promise.resolve();
-    this.starting = this.launch(spec)
+    const gen = this.generation;
+    const run = this.launch(spec, gen)
       .catch(async (err) => {
+        if (gen !== this.generation) return;
         const message = err instanceof Error ? err.message : String(err);
         const hint = gsvFailureHint(`${message}\n${this.tail.join('\n')}`);
-        await this.stop();
+        await this.stopProcesses();
         this.st = {
           phase: 'error',
           url: null,
@@ -353,16 +357,23 @@ export class GsvCppServer {
         this.log.warn('gsv.cpp 启动失败', { err: message, tail: this.tail.slice(-5) });
         this.onExit(this.st.detail ?? '');
       })
-      .finally(() => { this.starting = null; });
-    return this.starting;
+      .finally(() => { if (this.starting === run) this.starting = null; });
+    this.starting = run;
+    return run;
   }
 
-  async stop(): Promise<void> {
+  private async stopProcesses(): Promise<void> {
     const procs = [this.engine, this.sidecar].filter((child): child is ChildProcess => !!child);
     this.engine = null;
     this.sidecar = null;
     this.st = { phase: 'stopped', url: null, pid: null, detail: null, startMs: null, external: false };
     await Promise.all(procs.map((child) => this.kill(child)));
+  }
+
+  async stop(): Promise<void> {
+    this.generation += 1;
+    this.starting = null;
+    await this.stopProcesses();
   }
 
   private kill(child: ChildProcess): Promise<void> {
@@ -390,19 +401,23 @@ export class GsvCppServer {
     }
   }
 
-  private async launch(spec: GsvStartSpec): Promise<void> {
+  private async launch(spec: GsvStartSpec, gen = this.generation): Promise<void> {
+    const stale = (): boolean => gen !== this.generation;
     const started = Date.now();
     this.tail = [];
     const external = (spec.externalUrl ?? '').trim().replace(/\/+$/, '');
     if (external) {
       this.st = { phase: 'starting', url: external, pid: null, detail: '正在连接已有的 gsv.cpp 服务…', startMs: null, external: true };
       for (let i = 0; i < 60; i++) {
+        if (stale()) return;
         if (await answers(external)) {
+          if (stale()) return;
           this.st = { phase: 'ready', url: external, pid: null, detail: null, startMs: Date.now() - started, external: true };
           return;
         }
         await wait(POLL_MS);
       }
+      if (stale()) return;
       this.st = { phase: 'error', url: null, pid: null, detail: `连不上已有的 gsv.cpp 服务：${external}`, startMs: null, external: true };
       this.onExit(this.st.detail ?? '');
       return;
@@ -421,13 +436,16 @@ export class GsvCppServer {
     } catch (err) {
       this.log.warn('解压日语词典失败；首次日语合成会联网下载', { err: String(err) });
     }
+    if (stale()) return;
     const help = await probeGsvHelp(report.exe);
+    if (stale()) return;
     const allowFlag = help && !help.includes('--allow-path') ? null : '--allow-path';
     const modelsFlag = pickFlag(help, ['--models', '--model-dir'], '--models');
 
     // 文本前端：优先用独立的空闲端口，并通过 --sidecar 告诉引擎；老构建没有这个参数就退回 9882。
     const sidecarFlag = !help || help.includes('--sidecar') ? '--sidecar' : null;
     const sidecarPort = sidecarFlag ? await freePort() : GSV_SIDECAR_PORT;
+    if (stale()) return;
     if (!sidecarFlag && await portOpen(GSV_SIDECAR_PORT)) {
       this.log.warn('gsv.cpp 文本前端端口 9882 已被占用；按已有 sidecar 处理', { root });
     } else {
@@ -439,21 +457,25 @@ export class GsvCppServer {
         env: { ...process.env, ...sidecarEnv(root) },
       });
       this.sidecar = sidecar;
+      let sidecarFailed = false;
       sidecar.stdout!.on('data', (chunk: Buffer) => this.line(chunk, '[text] '));
       sidecar.stderr!.on('data', (chunk: Buffer) => this.line(chunk, '[text] '));
-      sidecar.on('error', (err) => this.line(Buffer.from(err.message), '[text] '));
+      sidecar.on('error', (err) => { sidecarFailed = true; this.line(Buffer.from(err.message), '[text] '); });
       let up = false;
       for (let i = 0; i < 60; i++) {
+        if (stale()) return;
         if (await portOpen(sidecarPort)) { up = true; break; }
-        if (sidecar.exitCode !== null) break;
+        if (sidecarFailed || sidecar.exitCode !== null) break;
         await wait(POLL_MS);
       }
+      if (stale()) return;
       if (!up) {
         throw new Error(`文本前端没能在 ${sidecarPort} 起来${this.tail.length ? `：${this.tail.slice(-2).join(' | ')}` : ''}`);
       }
     }
 
     const port = await freePort();
+    if (stale()) return;
     const url = `http://127.0.0.1:${port}`;
     const allow = allowFlag
       ? [...new Set([spec.dataDir, ...spec.allowPaths].filter(Boolean))].flatMap((path) => [allowFlag, path])
@@ -499,14 +521,16 @@ export class GsvCppServer {
       this.onExit(err.message);
     });
 
-    while (this.engine === engine && Date.now() - started < READY_TIMEOUT_MS) {
+    while (this.engine === engine && !stale() && Date.now() - started < READY_TIMEOUT_MS) {
       if (await answers(url)) {
+        if (stale()) return;
         this.st = { phase: 'ready', url, pid: engine.pid ?? null, detail: null, startMs: Date.now() - started, external: false };
         this.log.info('gsv.cpp 服务就绪', { url, device: spec.device, ms: this.st.startMs });
         return;
       }
       await wait(POLL_MS);
     }
+    if (stale()) return;
     if (this.engine === engine) {
       await this.stop();
       const hint = gsvFailureHint(this.tail.join('\n'));

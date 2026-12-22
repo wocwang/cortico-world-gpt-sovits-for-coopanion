@@ -204,6 +204,27 @@ describe('从服务商拉取', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('响应体读取超时不会一直挂起', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+        const signal = init?.signal;
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"voices":['));
+            signal?.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError')), { once: true });
+          },
+        }), { status: 200 });
+      }));
+      const p = fetchCloudVoices('https://tts.example.com/v1', KEY, 5000);
+      const assertion = expect(p).rejects.toThrow(/拉取音色清单超时/);
+      await vi.advanceTimersByTimeAsync(5000);
+      await assertion;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('Azure 用 Ocp-Apim-Subscription-Key 拉区域清单', async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify([
       { ShortName: 'zh-CN-XiaoxiaoNeural', LocalName: '晓晓' },

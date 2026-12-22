@@ -168,6 +168,34 @@ describe('gsv.cpp 作为本地后端', () => {
     await w.invoke('voice', 'stop', []);
   });
 
+  it('运行中改 gsv.cpp 设备/地址/目录会重启服务，而不是只写配置', async () => {
+    await listen();
+    const { world: w, cfg } = world();
+    cfg.gsvCppUrl = `http://127.0.0.1:${port}`;
+    cfg.autoStart = false;
+    await w.invoke('voice', 'start', []);
+    for (let i = 0; i < 50; i++) {
+      const state = await w.invoke('voice', 'state', []) as { gsv: { server: { phase: string; warmed: boolean } } };
+      if (state.gsv.server.phase === 'ready' && state.gsv.server.warmed) break;
+      await sleep(100);
+    }
+    requests.length = 0;
+    await w.invoke('voice', 'setGsvDevice', ['cpu']);
+    expect(cfg.gsvCppDevice).toBe('cpu');
+    let restarted = false;
+    for (let i = 0; i < 50; i++) {
+      const state = await w.invoke('voice', 'state', []) as { gsv: { server: { phase: string; warmed: boolean } } };
+      if (requests.some((r) => r.path === '/health') && requests.some((r) => r.path === '/tts')
+        && state.gsv.server.phase === 'ready' && state.gsv.server.warmed) {
+        restarted = true;
+        break;
+      }
+      await sleep(100);
+    }
+    expect(restarted).toBe(true);
+    await w.invoke('voice', 'stop', []);
+  });
+
   it('切回 PyTorch 后本地后端恢复 torch', async () => {
     const { world: w, cfg } = world();
     cfg.gsvCppUrl = 'http://127.0.0.1:1';
