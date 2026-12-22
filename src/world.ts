@@ -2830,10 +2830,6 @@ export class GptSovitsWorld implements World {
     }
     if (key) readSoftvoicePack(this.opts.dataDir, key); // 不存在/损坏直接抛出
     const prevKey = this.softvoiceVoiceKey();
-    if (key === prevKey && this.softvoice.state().phase === 'ready' && this.warmed) {
-      this.softvoiceLastSwitchError = null;
-      return this.panelState();
-    }
     let spec: SoftvoiceStartSpec;
     try {
       spec = this.softvoiceSpecFor(key);
@@ -2841,6 +2837,13 @@ export class GptSovitsWorld implements World {
       this.softvoiceLastSwitchError = err instanceof Error ? err.message : String(err);
       throw err;
     }
+    const running = this.softvoiceRunningSpec;
+    if (key === prevKey && this.softvoice.state().phase === 'ready' && this.warmed
+      && running && softvoiceSpecFingerprint(running) === softvoiceSpecFingerprint(spec)) {
+      this.softvoiceLastSwitchError = null;
+      return this.panelState();
+    }
+    // 同一音色但配置指纹有变化（如情绪清单热切换失败后想重试）也要继续走切换，而不是提前返回。
     this.softvoiceFailedSpec = null;
     const canHot = this.softvoice.state().phase === 'ready'
       && this.softvoiceRunningSpec !== null

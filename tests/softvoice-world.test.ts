@@ -784,10 +784,19 @@ describe('SoftVoice 音色包、切换事务与配置重载', () => {
     expect(fake.switchCalls).toHaveLength(1);
     expect(fake.startCalls).toBe(1);
 
+    // 同一音色直接点「使用此音色」可以手动重试失败的热切换（即使音色 key 没变）。
     fake.failVoiceKeys.delete('builtin');
+    const retried = await w.invoke('voice', 'softvoiceUseVoice', ['builtin']) as {
+      softvoice: { lastSwitchError: string | null };
+    };
+    expect(fake.switchCalls).toHaveLength(2);
+    expect(retried.softvoice.lastSwitchError).toBeNull();
+    expect(fake.startCalls).toBe(1);
+
+    // 配置（情绪清单）再次变化时仍会触发新的热切换。
     await w.invoke('voices', 'emotionAdd', ['builtin', '生气', b64, '今天真生气！']);
     w.panelState();
-    await waitFor(() => fake.switchCalls.length === 2, 2000);
+    await waitFor(() => fake.switchCalls.length === 3, 2000);
     expect(w.panelState().softvoice.lastSwitchError).toBeNull();
     expect(fake.startCalls).toBe(1);
   });

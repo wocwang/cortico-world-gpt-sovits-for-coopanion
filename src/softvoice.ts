@@ -855,23 +855,41 @@ export function removeSoftvoicePack(dataDir: string, key: string, activeKey = ''
  * 按 Unicode 码点切成约 ≤32 字片段（P3 起采用上游稳定分段：长句目标约 24 字、
  * 上限 32 字，减少长回复后半段音色漂移；短句不拆）。
  * 优先后在自然标点/空白切开，长句优先选离 24 字最近的边界，最后硬切；
- * 若硬切后剩余尾片只有标点，会并入最后一片（不单独发一个纯标点片段、也不拆开单词），
- * 因此尾片可能多出标点长度，但不超 worker 的 ≤60 字上限。
- * 不改写原文，返回非空片段。
+ * 连续句末标点/收尾引号并入前句，若硬切后剩余尾片只有标点，会并入最后一片
+ * （不单独发一个纯标点片段、也不拆开单词），合并后以 worker 的 60 字上限封顶。
+ * 纯标点输入返回空数组；除 emoji 等符号外，每个片段都保证可念且 ≤60 字。
+ * 不改写正常原文，返回非空片段。
  */
 export function splitSoftvoiceText(text: string): string[] {
   const chars = [...String(text ?? '')];
   if (!chars.length) return [];
   const MAX = 32;
   const TARGET = 24;
-  const sentenceChars: string[][] = [];
+  const WORKER_MAX = 60;
+  const PUNCT_ONLY = /^[\s\p{P}]+$/u;
+  const rawSentences: string[][] = [];
   const enders = new Set(['。', '！', '？', '!', '?', '；', ';', '\n']);
   let cur: string[] = [];
   for (const ch of chars) {
     cur.push(ch);
-    if (enders.has(ch)) { sentenceChars.push(cur); cur = []; }
+    if (enders.has(ch)) { rawSentences.push(cur); cur = []; }
   }
-  if (cur.length) sentenceChars.push(cur);
+  if (cur.length) rawSentences.push(cur);
+  // 句末连续标点（！？、。。）与收尾引号/括号（」、』、））会跟着上一句，
+  // 不能单独成一个纯标点片段（worker 会拒绝）；开头纯标点挂到第一句。
+  const sentences: string[][] = [];
+  let prefix: string[] = [];
+  for (const sentence of rawSentences) {
+    if (PUNCT_ONLY.test(sentence.join(''))) {
+      if (sentences.length) sentences[sentences.length - 1]!.push(...sentence);
+      else prefix.push(...sentence);
+      continue;
+    }
+    sentences.push([...prefix, ...sentence]);
+    prefix = [];
+  }
+  if (!sentences.length) return [];
+  if (prefix.length) sentences[sentences.length - 1]!.push(...prefix);
   const clauses = new Set(['，', ',', '：', ':', '、', '。', '！', '？', '!', '?', '；', ';', '—', '…']);
 
   const pieces: string[] = [];
@@ -898,17 +916,26 @@ export function splitSoftvoiceText(text: string): string[] {
       }
       if (!cut) cut = MAX;
       // 切完只剩标点/空白：不单独成片（否则 worker 报「没有可念的文字」，
-      // 强行多让一字还可能把单词截断），把整段 rest 作为最后一片交给 worker。
-      if (/^[\s\p{P}]+$/u.test(rest.slice(cut).join(''))) break;
+      // 强行多让一字还可能把单词截断），把整段 rest 并入这一片；
+      // 超过 worker 的 60 字上限时截掉多余尾部标点（念不出来，避免整句 400）。
+      if (PUNCT_ONLY.test(rest.slice(cut).join(''))) {
+        const merged = rest.slice(0, Math.min(rest.length, WORKER_MAX)).join('');
+        if (merged.trim()) out.push(merged);
+        rest = [];
+        break;
+      }
       const left = rest.slice(0, cut).join('');
-      if (left.trim()) out.push(left);
+      if (left.trim() && !PUNCT_ONLY.test(left)) out.push(left);
       rest = rest.slice(cut);
     }
-    if (rest.length && rest.join('').trim()) out.push(rest.join(''));
+    if (rest.length && rest.join('').trim()) {
+      const tail = rest.slice(0, Math.min(rest.length, WORKER_MAX)).join('');
+      if (tail.trim() && !PUNCT_ONLY.test(tail)) out.push(tail);
+    }
     return out;
   };
 
-  for (const sentence of sentenceChars) {
+  for (const sentence of sentences) {
     if (sentence.length > MAX) {
       flush();
       for (const part of cutLong(sentence)) {
@@ -1572,6 +1599,7 @@ export class SoftvoiceServer {
    */
   async *synthesize(text: string, setting: SpeechLang | string = 'zh', signal?: AbortSignal, emotion?: string): AsyncGenerator<SoftvoiceChunk> {
     const pieces = splitSoftvoiceText(text);
+    if (!pieces.length) throw new Error('没有可念的文字');
     for (const piece of pieces) {
       const lang = softvoiceLangFor(piece, setting);
       const release = await this.acquire(signal);

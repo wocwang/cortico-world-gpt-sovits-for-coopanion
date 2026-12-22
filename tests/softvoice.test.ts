@@ -498,6 +498,26 @@ describe('SoftVoice 分句与裸 PCM', () => {
     expect(longerParts.every((p) => [...p].some((ch) => /[\p{L}\p{N}]/u.test(ch)))).toBe(true);
   });
 
+  it('连续句末标点与收尾引号并入前句；纯标点不产出片段；尾部标点封顶 60 字', () => {
+    const burst = `${'甲'.repeat(32)}！？`;
+    expect(splitSoftvoiceText(burst)).toEqual([burst]);
+    const quoted = `「${'甲'.repeat(29)}。」」`;
+    expect(splitSoftvoiceText(quoted)).toEqual([quoted]);
+    expect(splitSoftvoiceText('。。')).toEqual([]);
+    expect(splitSoftvoiceText('！？')).toEqual([]);
+    const longTail = `${'甲'.repeat(32)}${'，'.repeat(100)}`;
+    const parts = splitSoftvoiceText(longTail);
+    expect(parts).toHaveLength(1);
+    expect([...parts[0]!].length).toBe(60);
+    expect(parts[0]!.startsWith('甲'.repeat(32))).toBe(true);
+    for (const bad of [burst, quoted, longTail]) {
+      for (const piece of splitSoftvoiceText(bad)) {
+        expect([...piece].length).toBeLessThanOrEqual(60);
+        expect(/[\p{L}\p{N}]/u.test(piece)).toBe(true);
+      }
+    }
+  });
+
   it('emoji 等代理对按码点计数', () => {
     const text = '😀'.repeat(61);
     const pieces = splitSoftvoiceText(text);
