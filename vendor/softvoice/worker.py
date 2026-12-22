@@ -45,6 +45,19 @@ HOP = 1920  # 与上游 NativeEngine 的生成上限单位一致（MAX_NEW_TOKEN
 LANG_MAP = {"zh": "Chinese", "en": "English", "ja": "Japanese"}  # P3 支持中/英/日
 VOICE_KEY_BUILTIN = "builtin"
 VOICE_NAME_BUILTIN = "soft-child-design-2"
+RETRY_SEEDS = (21, 22, 23, 29, 56, 77)
+BUFFER_RETRY_CHARS = 16
+
+
+class SoftvoiceGenerationTruncated(RuntimeError):
+    """生成到动态上限仍未收尾（固定 seed 偶发退化成长串）；可由 worker 换 seed 重试。"""
+
+
+def max_new_tokens_for_text(text: str) -> int:
+    """按字数给单句一个宽松的生成长度上限，避免短句退化时跑满 360 帧。"""
+    chars = max(1, len(text))
+    seconds = max(3.5, min(28.8, chars * 0.45 + 2.0))
+    return max(24, min(MAX_NEW_TOKENS, int(math.ceil(seconds * SR / HOP))))
 
 
 def pcm16(samples: np.ndarray) -> bytes:
@@ -877,7 +890,7 @@ class SoftvoiceEngine:
         """启动时常驻预热：跑一小段短句编译 Vulkan 管线/内核，避免第一句真正台词卡十几秒。"""
         self.synthesize("你好。", "zh", lambda _samples: None, warming=True)
 
-    def synthesize(self, text: str, language: str, on_samples, cancel_event=None, *, warming: bool = False, emotion: str | None = None) -> dict:
+    def synthesize(self, text: str, language: str, on_samples, cancel_event=None, *, warming: bool = False, emotion: str | None = None, seed: int | None = None) -> dict:
         if not self.ctx or not self._voice_states or (not warming and not self._ready):
             raise RuntimeError("SoftVoice 引擎尚未就绪")
         if language not in LANG_MAP:
@@ -893,7 +906,9 @@ class SoftvoiceEngine:
         dll = self.dll
         p = abi.Params()
         dll.qt_tts_default_params(C.byref(p))
-        p.text = complete_native_piece(text).encode("utf-8")
+        native_text = complete_native_piece(text)
+        token_limit = 9 if warming else max_new_tokens_for_text(native_text)
+        p.text = native_text.encode("utf-8")
         p.lang = LANG_MAP[language].encode("utf-8")
         p.ref_text = str(state["text"]).encode("utf-8")
         p.speaker = None
@@ -902,8 +917,8 @@ class SoftvoiceEngine:
         p.ref_codes = voice.ref_codes
         p.ref_T = voice.ref_T
         # P2 fast 预设：沿用 softvoice-stream 的采样口径（seed 21 / 0.81 / 0.68）。
-        p.seed = 21
-        p.max_new_tokens = 9 if warming else MAX_NEW_TOKENS
+        p.seed = 21 if seed is None else int(seed)
+        p.max_new_tokens = token_limit
         p.temperature = 0.81
         p.top_k = 50
         p.top_p = 1.0
@@ -959,8 +974,10 @@ class SoftvoiceEngine:
             raise RuntimeError(f"原生合成失败：{self._last_error()}")
         if not total_samples:
             raise RuntimeError("模型没有返回声音")
-        if not warming and total_samples >= MAX_NEW_TOKENS * HOP:
-            raise RuntimeError("生成达到上限，输出可能不完整")
+        if not warming and total_samples >= token_limit * HOP:
+            raise SoftvoiceGenerationTruncated(
+                f"生成达到上限（{total_samples / SR:.1f} 秒，seed {p.seed}），输出可能不完整"
+            )
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         return {
             "samples": total_samples,
@@ -1038,10 +1055,7 @@ class SoftvoiceWorker:
                 for block in hit:
                     send(pcm16(block))
                 return {"hit": True}
-            if on_meta is not None:
-                on_meta(False)
             emitted: list[np.ndarray] = []
-            peak = 0.0
 
             def gate_send(samples: np.ndarray) -> None:
                 if samples is None or len(samples) == 0:
@@ -1051,29 +1065,86 @@ class SoftvoiceWorker:
                     emitted.append(arr.copy())
                 send(pcm16(arr))
 
-            gate = Gate(
-                gate_send,
-                stable=self.gate_mode == "stable",
-                recent=self.recent,
-                timer=threading.Timer,
-                pre_roll=self.pre_roll,
-            )
+            def make_gate() -> Gate:
+                return Gate(
+                    gate_send,
+                    stable=self.gate_mode == "stable",
+                    recent=self.recent,
+                    timer=threading.Timer,
+                    pre_roll=self.pre_roll,
+                )
 
-            def receive(samples: np.ndarray) -> None:
-                nonlocal peak
-                if samples is None or len(samples) == 0:
-                    return
-                arr = np.asarray(samples, dtype=np.float32)
-                peak = max(peak, float(np.max(np.abs(arr))))
-                gate.push(arr)
+            if len(line) <= BUFFER_RETRY_CHARS:
+                # 短句先整段缓冲并校验：固定 seed 偶发退化成超长串时换 seed 重试，
+                # 避免把半截无效音频先流给客户端；短句本身生成很快，缓冲增加的延迟很小。
+                chosen = None
+                last_truncated: BaseException | None = None
+                for attempt, seed in enumerate(RETRY_SEEDS):
+                    blocks: list[np.ndarray] = []
+                    peak = 0.0
 
-            try:
-                trace = self.engine.synthesize(line, language, receive, emotion=resolved_emotion)["trace"]
-                if peak <= 0.002:
-                    raise RuntimeError("模型输出静音")
-                gate.flush()
-            finally:
-                gate.abort()
+                    def collect(samples: np.ndarray) -> None:
+                        nonlocal peak
+                        if samples is None or len(samples) == 0:
+                            return
+                        arr = np.asarray(samples, dtype=np.float32)
+                        peak = max(peak, float(np.max(np.abs(arr))))
+                        blocks.append(arr.copy())
+
+                    try:
+                        result = self.engine.synthesize(
+                            line, language, collect, emotion=resolved_emotion, seed=seed,
+                        )
+                    except SoftvoiceGenerationTruncated as exc:
+                        last_truncated = exc
+                        if attempt + 1 < len(RETRY_SEEDS):
+                            print(
+                                f"[softvoice] 短句生成超长（seed {seed}），换 seed {RETRY_SEEDS[attempt + 1]} 重试：{line[:24]}",
+                                file=sys.stderr, flush=True,
+                            )
+                        continue
+                    if peak <= 0.002:
+                        raise RuntimeError("模型输出静音")
+                    chosen = (seed, blocks, result)
+                    break
+                if chosen is None:
+                    raise last_truncated or RuntimeError("模型没有返回声音")
+                seed, blocks, result = chosen
+                if on_meta is not None:
+                    on_meta(False)
+                gate = make_gate()
+                try:
+                    for block in blocks:
+                        gate.push(block)
+                    gate.flush()
+                finally:
+                    gate.abort()
+                trace = result["trace"]
+                final_seed = seed
+            else:
+                if on_meta is not None:
+                    on_meta(False)
+                gate = make_gate()
+
+                def receive(samples: np.ndarray) -> None:
+                    nonlocal peak_for_stream
+                    if samples is None or len(samples) == 0:
+                        return
+                    arr = np.asarray(samples, dtype=np.float32)
+                    peak_for_stream = max(peak_for_stream, float(np.max(np.abs(arr))))
+                    gate.push(arr)
+
+                peak_for_stream = 0.0
+                try:
+                    trace = self.engine.synthesize(
+                        line, language, receive, emotion=resolved_emotion, seed=RETRY_SEEDS[0],
+                    )["trace"]
+                    if peak_for_stream <= 0.002:
+                        raise RuntimeError("模型输出静音")
+                    gate.flush()
+                finally:
+                    gate.abort()
+                final_seed = RETRY_SEEDS[0]
             if len(trace) > 2:
                 self.recent = min(0.215, max(0.90 * self.recent, trace[2][0] - trace[1][0]))
             if self.cache_enabled and emitted:
@@ -1084,6 +1155,7 @@ class SoftvoiceWorker:
                 "skip": gate.skip,
                 "removedPeak": gate.max_peak_removed,
                 "schedule": gate.schedule,
+                "seed": final_seed,
             }
 
 

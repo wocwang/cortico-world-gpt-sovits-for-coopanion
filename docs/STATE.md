@@ -1,16 +1,17 @@
 # 当前状态快照
 
-生成时间：2026-12-22T00:03:27.794Z
+生成时间：2026-12-22T00:11:38.632Z
 仓库：D:\Users\HW W\Documents\pr-gpt-sovits\repo
 
 ## 版本
 
-- 工作区：**0.16.7**（package.json）
+- 工作区：**0.16.8**（package.json）
 - npm latest：**0.15.1**（与工作区不同）
 
 ## 提交
 
 ```
+afd5d42 feat(softvoice): hot-switch base voice and emotion references
 5e9b055 feat(softvoice): remove retired female/male presets
 031adee docs(todo): note Vulkan/MoltenVK and Metal dylib build for macOS SoftVoice
 bf659cd docs(todo): plan SoftVoice macOS Metal support
@@ -18,7 +19,6 @@ bf659cd docs(todo): plan SoftVoice macOS Metal support
 c974be5 feat(softvoice): support zh/en/ja reference packs and show gsv.cpp emotions
 93c93b5 feat(ui): reuse WAV drag-drop and filename prefill in SoftVoice form
 7c238d1 feat(softvoice): multi-emotion references with per-line switching
-5309e03 chore(release): 0.16.1 preset voices and ModelScope mirror
 ```
 
 ## 工作树
@@ -27,11 +27,6 @@ c974be5 feat(softvoice): support zh/en/ja reference packs and show gsv.cpp emoti
 - ` M README.md`
 - ` M TODO.md`
 - ` M package.json`
-- ` M src/i18n.ts`
-- ` M src/softvoice.ts`
-- ` M src/world.ts`
-- ` M tests/softvoice-world.test.ts`
-- ` M tests/softvoice.test.ts`
 - ` M vendor/softvoice/worker.py`
 - `?? AGENTS.md`（别的工具生成的，未跟踪）
 - `?? CLAUDE.md`（别的工具生成的，未跟踪）
@@ -39,8 +34,8 @@ c974be5 feat(softvoice): support zh/en/ja reference packs and show gsv.cpp emoti
 
 ## 本机安装
 
-- 已装版本：**0.16.7**（与工作区一致）
-- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-22T00:00:37.114Z）
+- 已装版本：**0.16.8**（与工作区一致）
+- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-22T00:03:47.712Z）
 
 ## 宿主配置（gpt-sovits）
 
