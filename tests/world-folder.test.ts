@@ -165,7 +165,7 @@ describe('probeService / 换权重', () => {
 });
 
 describe('云端音色拉取', () => {
-  it('合并后超过上限会给出截断提示，且关键词标明只影响排序', async () => {
+  it('合并后不再截断，关键词在本地筛选', async () => {
     const { world, cfg } = harness();
     cfg.cloudProvider = 'custom';
     cfg.cloudBaseUrl = 'https://tts.example.com/v1';
@@ -178,23 +178,90 @@ describe('云端音色拉取', () => {
     const state = await world.invoke('voice', 'refreshCloudVoices', ['new']) as {
       notice?: { code: string; count: number; kept: number; total: number; keywordMode: string };
     };
-    expect(state.notice).toEqual({ code: 'cloudVoicesPulled', count: 10, kept: 50, total: 58, keywordMode: 'local' });
-    expect(cfg.cloudVoices).toHaveLength(50);
-    expect(cfg.cloudVoices?.at(-1)?.id).toBe('new1');
+    expect(state.notice).toEqual({ code: 'cloudVoicesPulled', count: 10, kept: 58, total: 58, keywordMode: 'local' });
+    expect(cfg.cloudVoices).toHaveLength(58);
+    expect(cfg.cloudVoices?.at(-1)?.id).toBe('new9');
     expect(cfg.cloudVoiceId).toBe('old0');
   });
 
-  it('面板给出拉取用的语种：显式语种照抄，自动识别时给推断结果', async () => {
+  it('拉取的用户自建音色排到最前，且不再被 50 条截断', async () => {
     const { world, cfg } = harness();
-    cfg.textLang = 'ja';
-    let state = await world.invoke('voice', 'state', []) as { cloud: { language: string; languageAuto: boolean } };
-    expect(state.cloud.language).toBe('ja');
-    expect(state.cloud.languageAuto).toBe(false);
-    cfg.textLang = 'auto';
-    cfg.voice = { ...cfg.voice, text: '你好，今天过得怎么样？' };
-    state = await world.invoke('voice', 'state', []) as { cloud: { language: string; languageAuto: boolean } };
-    expect(state.cloud.language).toBe('zh');
-    expect(state.cloud.languageAuto).toBe(true);
+    cfg.cloudProvider = 'breeze';
+    cfg.cloudBaseUrl = 'https://api.breeze.blue/v1';
+    cfg.cloudVoices = Array.from({ length: 60 }, (_, i) => ({ id: `old${i}`, name: `old${i}` }));
+    cfg.cloudVoiceId = 'old0';
+    await world.invoke('voice', 'saveCloudKey', ['k-1']);
+    globalThis.fetch = (async () => new Response(JSON.stringify({
+      voices: [
+        { voice_id: 'd1', name: '目录一', voice_type: 'default' },
+        { voice_id: 'mine1', name: '我的满满', voice_type: 'personal' },
+        { voice_id: 'mine2', name: '我的第二把', voice_type: 'personal' },
+      ],
+      has_more: false,
+    }), { status: 200 })) as typeof fetch;
+    await world.invoke('voice', 'refreshCloudVoices', []);
+    expect(cfg.cloudVoices).toHaveLength(63);
+    expect(cfg.cloudVoices?.slice(0, 2).map((v) => v.id)).toEqual(['mine1', 'mine2']);
+    expect(cfg.cloudVoices?.[0]?.personal).toBe(true);
+    expect(cfg.cloudVoiceId).toBe('old0');
+  });
+
+  it('setCloudVoices 不再截断且保留自建标记；useCloudVoice 也不截断', async () => {
+    const { world, cfg } = harness();
+    const many = Array.from({ length: 60 }, (_, i) => ({ id: `v${i}`, name: `V${i}`, personal: i === 3 }));
+    await world.invoke('voice', 'setCloudVoices', [many]);
+    expect(cfg.cloudVoices).toHaveLength(60);
+    expect(cfg.cloudVoices?.[3]?.personal).toBe(true);
+    cfg.cloudVoiceId = 'v0';
+    await world.invoke('voice', 'useCloudVoice', ['extra', '额外的']);
+    expect(cfg.cloudVoices).toHaveLength(61);
+    expect(cfg.cloudVoices?.at(-1)).toEqual({ id: 'extra', name: '额外的' });
+  });
+
+  it('拉取时关键词确实筛掉不匹配的条目', async () => {
+    const { world, cfg } = harness();
+    cfg.cloudProvider = 'custom';
+    cfg.cloudBaseUrl = 'https://tts.example.com/v1';
+    cfg.cloudVoices = [];
+    await world.invoke('voice', 'saveCloudKey', ['k-1']);
+    globalThis.fetch = (async () => new Response(JSON.stringify({
+      voices: [
+        { voice_id: 'a', name: 'Bright' },
+        { voice_id: 'b', name: '满满' },
+        { voice_id: 'c', name: 'Calm' },
+      ],
+    }), { status: 200 })) as typeof fetch;
+    const state = await world.invoke('voice', 'refreshCloudVoices', ['满满']) as {
+      notice?: { count: number; kept: number };
+    };
+    expect(state.notice?.count).toBe(1);
+    expect(cfg.cloudVoices).toEqual([{ id: 'b', name: '满满' }]);
+  });
+
+  it('拉取清单不受台词语种影响：选粤语也不报错、不带 language_code', async () => {
+    const { world, cfg } = harness();
+    cfg.cloudProvider = 'breeze';
+    cfg.cloudBaseUrl = 'https://api.breeze.blue/v1';
+    cfg.textLang = 'yue';
+    cfg.cloudVoices = [];
+    await world.invoke('voice', 'saveCloudKey', ['k-1']);
+    const urls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      urls.push(url);
+      const p = new URL(url).searchParams;
+      return new Response(JSON.stringify({
+        voices: p.get('voice_type') === 'personal'
+          ? [{ voice_id: 'mine1', name: '满满', voice_type: 'personal' }]
+          : [{ voice_id: 'd1', name: '目录一', voice_type: 'default' }],
+        has_more: false,
+      }), { status: 200 });
+    }) as typeof fetch;
+    const state = await world.invoke('voice', 'refreshCloudVoices', []) as { notice?: { code: string } };
+    expect(state.notice?.code).toBe('cloudVoicesPulled');
+    expect(cfg.cloudVoices.map((v) => v.id)).toEqual(['mine1', 'd1']);
+    expect(urls).toHaveLength(2);
+    expect(urls.every((u) => !u.includes('language_code'))).toBe(true);
   });
 });
 

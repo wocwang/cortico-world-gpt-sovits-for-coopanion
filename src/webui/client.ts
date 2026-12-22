@@ -6,7 +6,7 @@
 import type { WebUiClientBundle, WebUiPanel, WebUiPanelContext, WebUiSheet } from 'cortico/web/shared/client-panel.ts';
 import { panelText } from '../i18n.ts';
 import { cloudProvider, isForeignCloudKey, isVolcengineV3Cluster, listedCloudProviders, resolveCloudProvider, VOLCENGINE_CLUSTERS } from '../cloud-providers.ts';
-import { cloudListChrome, cloudManualSaveDisabled, cloudVoiceLabel, cloudVoicePage, showManualVoiceEntry } from '../cloud-voice-view.ts';
+import { cloudListChrome, cloudManualSaveDisabled, cloudVoiceLabel, cloudVoicePage, filterCloudVoicesByKeyword, showManualVoiceEntry } from '../cloud-voice-view.ts';
 import type { RvcProbe } from '../rvc-link.ts';
 import type { FolderReport } from '../gptsovits-folder.ts';
 import type { PanelState, UsageItem, UsageState } from '../world.ts';
@@ -952,17 +952,6 @@ const voicesPanel: WebUiPanel = {
   mount(ctx: WebUiPanelContext) {
     const { ui } = ctx;
     const t = panelText(ctx.language);
-    /** 语种代码 → 展示名；认不出就原样显示。 */
-    const langLabel = (code: string): string => {
-      const lower = code.trim().toLowerCase();
-      if (lower.startsWith('yue')) return t.langYue;
-      const key = lower.slice(0, 2);
-      if (key === 'zh') return t.langZh;
-      if (key === 'en') return t.langEn;
-      if (key === 'ja') return t.langJa;
-      if (key === 'ko') return t.langKo;
-      return code;
-    };
     const msg = ui.msgline();
     let state: PanelState | null = null;
     let editingId: string | null = null;
@@ -1622,6 +1611,11 @@ const voicesPanel: WebUiPanel = {
     const cloudList = ui.h('div');
     const cloudRefresh = ui.button(t.cloudVoicesRefresh, { size: 'sm', onClick: () => void refreshCloudVoices() });
     const cloudSearch = ui.input({ placeholder: t.cloudVoicesSearchPh });
+    // 关键词即时生效：输入就按名称/id 过滤当前清单，不必等拉取；翻页回到第 1 页。
+    cloudSearch.addEventListener('input', () => {
+      cloudPage = 1;
+      if (state) renderCloud(state);
+    });
     const cloudPull = ui.h('div');
     cloudPull.append(
       ui.field(t.cloudVoicesSearch, cloudSearch),
@@ -1630,7 +1624,6 @@ const voicesPanel: WebUiPanel = {
     const cloudUseNote = ui.h('div', 'gsv-detail', t.cloudUseHint);
     const cloudListTitle = ui.h('div', 'gsv-detail', `${t.cloudVoicesList} · ${t.cloudWavOnly}`);
     // 语种只做展示：真正的控件在「台词与翻译」卡里。
-    const cloudLangNote = ui.h('div', 'gsv-detail');
     const cloudPager = ui.actions();
     const cloudPrev = ui.button(t.cloudPrev, { size: 'sm', onClick: () => { cloudPage = Math.max(1, cloudPage - 1); if (state) renderCloud(state); } });
     const cloudNext = ui.button(t.cloudNext, { size: 'sm', onClick: () => { cloudPage += 1; if (state) renderCloud(state); } });
@@ -1684,7 +1677,6 @@ const voicesPanel: WebUiPanel = {
       cloudVolcNote,
       cloudKeyMismatchNote,
       cloudFields,
-      cloudLangNote,
       keyBox,
       cloudListTitle,
       cloudList,
@@ -1889,8 +1881,6 @@ const voicesPanel: WebUiPanel = {
       if (c.providerFallback) cloudFallbackNote.textContent = t.cloudProviderUnlisted(cloudProvider(c.providerFallback).name);
       cloudRefresh.hidden = !c.canListVoices;
       cloudRefresh.disabled = !c.canListVoices || refreshing;
-      // 语种只展示，不复制控件：真正改语种的地方在「台词与翻译」卡。
-      cloudLangNote.textContent = `${t.cloudLanguageNow(langLabel(c.language), c.languageAuto)} ${t.cloudLanguageHint}`;
       // 首次拿到状态、或切了厂商才回填输入框，之后别每秒覆盖用户正在输入的值。
       if (!primed || spec.id !== primedProvider) {
         primed = true;
@@ -1902,14 +1892,15 @@ const voicesPanel: WebUiPanel = {
         fAppId.value = c.appId;
         fCluster.value = c.cluster;
         fTimeout.value = String(c.timeoutMs);
+        cloudSearch.value = '';
       }
-      const sig = c.voices.map((v) => `${v.id}\u0000${v.name}\u0000${v.official ? 1 : 0}`).join('\u0001');
+      const sig = c.voices.map((v) => `${v.id}\u0000${v.name}\u0000${v.official ? 1 : 0}\u0000${v.personal ? 1 : 0}`).join('\u0001');
       if (sig !== voiceSig) {
         voiceSig = sig;
         fVoice.replaceChildren();
         if (c.voices.length) {
           for (const v of c.voices) {
-            const option = ui.h('option', null, `${v.name && v.name !== v.id ? `${v.name} · ${v.id}` : v.id}${v.official ? t.cloudOfficialTag : ''}`);
+            const option = ui.h('option', null, `${v.name && v.name !== v.id ? `${v.name} · ${v.id}` : v.id}${v.personal ? t.cloudPersonalTag : ''}${v.official ? t.cloudOfficialTag : ''}`);
             option.value = v.id;
             fVoice.append(option);
           }
@@ -1928,21 +1919,27 @@ const voicesPanel: WebUiPanel = {
         ? (c.keyMask ? t.cloudKeyMaskNote(c.keyMask) : t.cloudKeyUnreadable)
         : t.cloudKeyUnset;
       keyClear.disabled = !c.keySet;
-      const pg = cloudVoicePage(c.voices, cloudPage, c.voiceId);
+      // 关键词在本地即时筛选显示清单；空关键词展示全部。
+      const keyword = cloudSearch.value.trim();
+      const shown = filterCloudVoicesByKeyword(c.voices, keyword);
+      const pg = cloudVoicePage(shown, cloudPage, c.voiceId);
       const chrome = cloudListChrome(cloudCollapsed, pg.total, pg.pages);
       cloudPage = pg.page;
       cloudSelectedPage = pg.selectedPage;
+      cloudListTitle.textContent = `${t.cloudVoicesList} · ${t.cloudWavOnly}${keyword ? ` · ${t.cloudVoicesMatched(pg.total, c.voices.length)}` : ''}`;
       // 收起时整块不渲染；展开时才重建行。
       cloudListTitle.hidden = !chrome.showList;
       cloudList.hidden = !chrome.showList;
       cloudList.replaceChildren();
-      if (chrome.showList && !pg.total) cloudList.append(ui.h('div', 'gsv-detail', t.cloudVoicesEmpty));
+      if (chrome.showList && !pg.total) {
+        cloudList.append(ui.h('div', 'gsv-detail', keyword && c.voices.length ? t.cloudVoicesNoMatch(keyword, c.voices.length) : t.cloudVoicesEmpty));
+      }
       for (const v of chrome.showList ? pg.items : []) {
         const line = ui.h('div', 'gsv-row');
         const pill = ui.h('span', 'gsv-pill');
         const acts = ui.h('span', 'gsv-acts');
         line.append(
-          ui.h('span', 'gsv-name', `${v.name || v.id}${v.official ? t.cloudOfficialTag : ''}`),
+          ui.h('span', 'gsv-name', `${v.name || v.id}${v.personal ? t.cloudPersonalTag : ''}${v.official ? t.cloudOfficialTag : ''}`),
           pill,
           ui.h('span', 'gsv-detail', v.name && v.name !== v.id ? v.id : ''),
           acts,
@@ -1978,7 +1975,7 @@ const voicesPanel: WebUiPanel = {
       if (!cloudJump.hidden) cloudJump.textContent = t.cloudVoiceOnPage(pg.selectedPage);
       cloudListActs.hidden = !chrome.showCollapse;
       cloudCollapsedNote.hidden = !chrome.showSummary;
-      cloudUseNote.hidden = !chrome.showList || !c.voices.length;
+      cloudUseNote.hidden = !chrome.showList || !pg.total;
       // 手填入口只跟厂商的「列音色」能力走；切厂商即时生效，已存的 id 不动。
       cloudManual.hidden = !showManualVoiceEntry(c.canListVoices);
       if (chrome.showSummary) {
@@ -2246,7 +2243,12 @@ async function mountRvcCard(ctx: WebUiPanelContext, host: HTMLElement, values: R
     const v = values[`worlds.gpt-sovits.rvc.${key}`];
     return v == null || v === '' ? fallback : String(v);
   };
-  const enabled = ui.checkbox(t.rvcEnabled, { checked: values['worlds.gpt-sovits.rvc.enabled'] === true });
+  const enabledKey = Object.keys(values).find((k) => k.endsWith('.rvc.enabled')) ?? 'worlds.gpt-sovits.rvc.enabled';
+  let savedEndpoint = read('endpoint', 'http://127.0.0.1:9881');
+  const enabled = ui.checkbox(t.rvcEnabled, {
+    checked: values[enabledKey] === true,
+    onChange: (checked: boolean) => void saveEnabled(checked),
+  });
   const endpoint = ui.input({ value: read('endpoint', 'http://127.0.0.1:9881') });
   const timeout = ui.input({ type: 'number', value: read('timeoutMs', '8000') });
   timeout.min = '500';
@@ -2281,7 +2283,23 @@ async function mountRvcCard(ctx: WebUiPanelContext, host: HTMLElement, values: R
   const acts = ui.actions();
   acts.append(probeBtn, writeBtn, testBtn);
 
-  host.append(ui.h('div', 'gsv-detail', t.rvcTestHint), enabled.el, endpointField, knobs, acts, status, audio, msg);
+  host.append(ui.h('div', 'gsv-detail', t.rvcTestHint), enabled.el, endpointField, knobs, ui.h('div', 'gsv-detail', t.rvcWriteHint), acts, status, audio, msg);
+
+  /** 启用/停用即时写盘，不等「保存参数」；保存失败就把勾选还原。 */
+  async function saveEnabled(checked: boolean): Promise<void> {
+    msg.textContent = '';
+    msg.classList.remove('bad');
+    try {
+      await ctx.invoke('setConfigValue', [enabledKey, checked]);
+      values[enabledKey] = checked;
+      ui.toast(t.saved);
+      onWrite?.({ enabled: checked, endpoint: savedEndpoint });
+    } catch (err) {
+      enabled.input.checked = !checked;
+      msg.textContent = errText(err);
+      msg.classList.add('bad');
+    }
+  }
 
   async function probe(): Promise<void> {
     probeBtn.disabled = true;
@@ -2304,14 +2322,14 @@ async function mountRvcCard(ctx: WebUiPanelContext, host: HTMLElement, values: R
     msg.classList.remove('bad');
     try {
       await ctx.invoke('rvcWrite', [{
-        enabled: enabled.checked,
         endpoint: endpoint.value.trim(),
         timeoutMs: Number(timeout.value),
         pitch: Number(pitch.value),
         indexRate: Number(indexRate.value),
       }]);
+      savedEndpoint = endpoint.value.trim();
       ui.toast(t.rvcWriteOk);
-      onWrite?.({ enabled: enabled.checked, endpoint: endpoint.value.trim() });
+      onWrite?.({ enabled: values[enabledKey] === true, endpoint: savedEndpoint });
       await probe();
     } catch (err) {
       msg.textContent = errText(err);

@@ -57,6 +57,16 @@ describe('生效清单与选中项', () => {
     expect(effectiveCloudVoiceId(' nova ', [{ id: 'alloy', name: 'alloy' }])).toBe('nova');
     expect(effectiveCloudVoiceId('', [])).toBe('');
   });
+
+  it('保留清单里的自建/语种/官方标记', () => {
+    expect(effectiveCloudVoices([
+      { id: 'mine', name: '我的', personal: true, language: 'zh' },
+      { id: 'gpt', name: '官方', official: true },
+    ], 'https://api.openai.com/v1', 'mine')).toEqual([
+      { id: 'mine', name: '我的', personal: true, language: 'zh' },
+      { id: 'gpt', name: '官方', official: true },
+    ]);
+  });
 });
 
 describe('清单端点与解析', () => {
@@ -83,6 +93,16 @@ describe('清单端点与解析', () => {
     expect(parseVoiceList({ data: [{ name: 'onyx' }] })).toEqual([{ id: 'onyx', name: 'onyx' }]);
     expect(parseVoiceList(null)).toEqual([]);
     expect(parseVoiceList({ nope: true })).toEqual([]);
+  });
+
+  it('默认不截断条数，并识别自建音色标记', () => {
+    const many = parseVoiceList(Array.from({ length: 260 }, (_, i) => ({ id: `v${i}`, name: `V${i}` })));
+    expect(many).toHaveLength(260);
+    expect(parseVoiceList([{ voice_id: 'p1', name: 'P1', voice_type: 'personal' }])[0]).toEqual({ id: 'p1', name: 'P1', personal: true });
+    expect(parseVoiceList([{ voice_id: 'p2', name: 'P2', voice_type: 'default' }])[0]?.personal).toBeUndefined();
+    expect(parseVoiceList([{ voice_id: 'p3', name: 'P3', category: 'cloned' }])[0]?.personal).toBe(true);
+    expect(parseVoiceList([{ voice_id: 'p4', name: 'P4', category: 'premade' }])[0]?.personal).toBeUndefined();
+    expect(parseVoiceList([{ voice_id: 'p5', name: 'P5', custom: true }])[0]?.personal).toBe(true);
   });
 
   it('认 Breeze Blue 的 { voices: [{ voice_id, name }] } 结构', () => {
@@ -181,20 +201,84 @@ describe('从服务商拉取', () => {
     expect(message).not.toContain(KEY);
   });
 
-  it('Breeze Blue 用 xi-api-key 拉 /v1/voices，返回它的 voice_id 清单', async () => {
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
-      voices: [{ voice_id: 'voc_xeh3w54cqvnp', name: 'Mia' }],
-      has_more: false,
-      total: 1,
-    }), { status: 200 }));
+  it('Breeze Blue 用 xi-api-key 拉 /v1/voices：自建音色 + 默认目录第一页', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      const type = new URL(url).searchParams.get('voice_type');
+      return new Response(JSON.stringify({
+        voices: type === 'personal'
+          ? [{ voice_id: 'voc_xeh3w54cqvnp', name: 'Mia', voice_type: 'personal' }]
+          : [{ voice_id: 'voc_default', name: 'Default', voice_type: 'default' }],
+        has_more: false,
+        total: 1,
+      }), { status: 200 });
+    });
     vi.stubGlobal('fetch', fetchMock);
     const voices = await fetchCloudVoices('https://api.breeze.blue/v1', KEY, 10_000);
-    expect(voices).toEqual([{ id: 'voc_xeh3w54cqvnp', name: 'Mia' }]);
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe('https://api.breeze.blue/v1/voices');
+    expect(voices).toEqual([
+      { id: 'voc_xeh3w54cqvnp', name: 'Mia', personal: true },
+      { id: 'voc_default', name: 'Default' },
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [url1, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url1).toBe('https://api.breeze.blue/v1/voices?voice_type=personal&page_size=100&page=1');
+    expect((fetchMock.mock.calls[1] as unknown as [string])[0]).toBe('https://api.breeze.blue/v1/voices?voice_type=default&page_size=100&page=1');
     const headers = init.headers as Record<string, string>;
     expect(headers['xi-api-key']).toBe(KEY);
     expect(headers.authorization).toBeUndefined();
+  });
+
+  it('Breeze 翻完自建音色的所有页，默认目录只取第一页（不翻上万条），自建排最前', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      const p = new URL(url).searchParams;
+      if (p.get('voice_type') === 'personal') {
+        return new Response(JSON.stringify(p.get('page') === '1'
+          ? { voices: [{ voice_id: 'mine_1', name: '我的满满', voice_type: 'personal' }], has_more: true, total: 2 }
+          : { voices: [{ voice_id: 'mine_2', name: '我的第二把', voice_type: 'personal' }], has_more: false, total: 2 }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        voices: [
+          { voice_id: 'default_1', name: '目录音色一', voice_type: 'default' },
+          { voice_id: 'default_2', name: '目录音色二', voice_type: 'default' },
+        ],
+        has_more: true,
+        total: 14148,
+      }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const voices = await fetchCloudVoices('https://api.breeze.blue/v1', KEY, 10_000, 'breeze');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls.map((c) => (c as unknown as [string])[0])).toEqual([
+      'https://api.breeze.blue/v1/voices?voice_type=personal&page_size=100&page=1',
+      'https://api.breeze.blue/v1/voices?voice_type=personal&page_size=100&page=2',
+      'https://api.breeze.blue/v1/voices?voice_type=default&page_size=100&page=1',
+    ]);
+    expect(voices.map((v) => v.id)).toEqual(['mine_1', 'mine_2', 'default_1', 'default_2']);
+    expect(voices[0]?.personal).toBe(true);
+    expect(voices[2]?.personal).toBeUndefined();
+  });
+
+  it('清单不再截断到 50 条', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      voices: Array.from({ length: 137 }, (_, i) => ({ voice_id: `v${i}`, name: `Voice ${i}` })),
+    }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const voices = await fetchCloudVoices('https://tts.example.com/v1', KEY, 10_000, 'custom');
+    expect(voices).toHaveLength(137);
+    expect(voices.at(-1)?.id).toBe('v136');
+  });
+
+  it('ElevenLabs 的用户音色按 category 标为 personal 并排前', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      voices: [
+        { voice_id: 'premade_1', name: 'George', category: 'premade' },
+        { voice_id: 'mine_1', name: '我的克隆', category: 'cloned' },
+        { voice_id: 'mine_2', name: '我的生成', category: 'generated' },
+        { voice_id: 'pro_1', name: '专业音色', category: 'professional' },
+      ],
+    }), { status: 200 })));
+    const voices = await fetchCloudVoices('https://api.elevenlabs.io/v1', KEY, 10_000, 'elevenlabs');
+    expect(voices.map((v) => v.id)).toEqual(['mine_1', 'mine_2', 'pro_1', 'premade_1']);
+    expect(voices.filter((v) => v.personal).map((v) => v.id)).toEqual(['mine_1', 'mine_2', 'pro_1']);
   });
 
   it('没有密钥就不发请求', async () => {
@@ -253,21 +337,31 @@ describe('从服务商拉取', () => {
     expect(headers.authorization).toBeUndefined();
   });
 
-  it('Breeze 把语种与关键词交给服务端 language_code / search', async () => {
+  it('Breeze 用服务端 search 按音色名直接命中：不带语种、不翻页、自建排最前', async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({
-      voices: [{ voice_id: 'v1', name: 'Calm Narrator', language_code: 'zh' }],
+      voices: [
+        { voice_id: 'v1', name: 'Calm Narrator', language_code: 'zh' },
+        { voice_id: 'v2', name: '我的满满', voice_type: 'personal', language_code: 'zh' },
+      ],
+      has_more: true,
+      total: 50,
     }), { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
     const voices = await fetchCloudVoices('https://api.breeze.blue/v1', KEY, 10_000, 'breeze', '', {
-      language: 'zh',
-      keyword: 'calm',
+      keyword: '满满',
     });
-    expect(voices.map((v) => v.id)).toEqual(['v1']);
+    expect(voices.map((v) => v.id)).toEqual(['v2', 'v1']);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     const url = (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[0];
-    expect(url).toBe('https://api.breeze.blue/v1/voices?language_code=zh&search=calm');
+    const p = new URL(url).searchParams;
+    expect(p.get('search')).toBe('满满');
+    expect(p.get('page_size')).toBe('100');
+    expect(p.get('page')).toBe('1');
+    expect(p.has('voice_type')).toBe(false);
+    expect(p.has('language_code')).toBe(false);
   });
 
-  it('不支持服务端语种的厂商在本地按 language 过滤，缺字段的保留', async () => {
+  it('拉取不再按语种过滤：各语种音色都保留，也不发 language_code', async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({
       voices: [
         { voice_id: 'a', name: 'A', language_code: 'zh' },
@@ -277,21 +371,24 @@ describe('从服务商拉取', () => {
       ],
     }), { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
-    const voices = await fetchCloudVoices('https://tts.example.com/v1', KEY, 10_000, 'custom', '', { language: 'zh' });
-    expect(voices.map((v) => v.id)).toEqual(['a', 'c', 'd']);
+    const voices = await fetchCloudVoices('https://tts.example.com/v1', KEY, 10_000, 'custom');
+    expect(voices.map((v) => v.id)).toEqual(['a', 'b', 'c', 'd']);
     expect((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[0]).toBe('https://tts.example.com/v1/audio/voices');
   });
 
-  it('本地关键词只影响排序：命中的在前，其余保持原顺序', async () => {
+  it('本地关键词真正过滤：只保留名称/id 命中的音色（不区分大小写）', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
       voices: [
         { voice_id: 'x1', name: 'Bright' },
         { voice_id: 'calm_2', name: 'Second' },
         { voice_id: 'x3', name: 'CALM Narrator' },
+        { voice_id: '满满', name: '我的满满' },
       ],
     }), { status: 200 })));
     const voices = await fetchCloudVoices('https://tts.example.com/v1', KEY, 10_000, 'custom', '', { keyword: 'calm' });
-    expect(voices.map((v) => v.id)).toEqual(['calm_2', 'x3', 'x1']);
+    expect(voices.map((v) => v.id)).toEqual(['calm_2', 'x3']);
+    const zh = await fetchCloudVoices('https://tts.example.com/v1', KEY, 10_000, 'custom', '', { keyword: '满满' });
+    expect(zh.map((v) => v.id)).toEqual(['满满']);
   });
 
   it('关键词留空时保持返回顺序', async () => {

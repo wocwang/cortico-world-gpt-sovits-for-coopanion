@@ -24,6 +24,8 @@ export interface CloudVoice {
   official?: boolean;
   /** 服务商返回的语种（`zh` / `zh-CN` / `en`…）；用于厂商不支持服务端语种参数时本地筛选。 */
   language?: string;
+  /** true = 用户自己创建/克隆的音色（Breeze `voice_type=personal`、ElevenLabs cloned/generated/professional 等）；清单里优先展示。 */
+  personal?: boolean;
 }
 
 /** OpenAI 官方 `tts-1` / `tts-1-hd` 支持的音色。 */
@@ -62,7 +64,18 @@ export function effectiveCloudVoices(
   baseUrl: string,
   selectedId: string,
 ): CloudVoice[] {
-  const user = (configured ?? []).map((v) => ({ id: String(v.id ?? '').trim(), name: String(v.name ?? '').trim() })).filter((v) => v.id);
+  const user = (configured ?? [])
+    .map((v): CloudVoice => {
+      const id = String(v.id ?? '').trim();
+      const name = String(v.name ?? '').trim();
+      const voice: CloudVoice = { id, name: name || id };
+      if (v.official) voice.official = true;
+      const language = String(v.language ?? '').trim();
+      if (language) voice.language = language;
+      if (v.personal) voice.personal = true;
+      return voice;
+    })
+    .filter((v) => v.id);
   const selected = selectedId.trim();
   if (user.length) {
     return selected && !user.some((v) => v.id === selected) ? [...user, { id: selected, name: selected }] : user;
@@ -122,11 +135,21 @@ function voiceOf(item: unknown): CloudVoice | null {
   // 语种用来在「厂商不支持服务端语种参数」时本地过滤；各家字段名不同，取不到就不带。
   const labels = row.labels && typeof row.labels === 'object' ? row.labels as Record<string, unknown> : {};
   const language = String(row.language_code ?? row.languageCode ?? row.language ?? row.Locale ?? row.locale ?? labels.language ?? '').trim();
-  return { id, name: name || id, ...(language ? { language } : {}) };
+  // 自建音色标记：Breeze 用 voice_type=personal；ElevenLabs 用 category=cloned/generated/professional；
+  // 其它厂商若有 personal / is_custom / custom 也认。
+  const kind = String(row.voice_type ?? row.voiceType ?? row.category ?? '').trim().toLowerCase();
+  const personal = row.personal === true || row.is_custom === true || row.custom === true
+    || kind === 'personal' || kind === 'cloned' || kind === 'generated' || kind === 'professional';
+  return {
+    id,
+    name: name || id,
+    ...(language ? { language } : {}),
+    ...(personal ? { personal: true } : {}),
+  };
 }
 
-/** 解析服务商返回的清单：裸数组、`{voices}`、`{data}` 都认，id 去重；`limit` 只是兜底上限。 */
-export function parseVoiceList(raw: unknown, limit = 50): CloudVoice[] {
+/** 解析服务商返回的清单：裸数组、`{voices}`、`{data}` 都认，id 去重；默认不限制条数。 */
+export function parseVoiceList(raw: unknown, limit = Number.POSITIVE_INFINITY): CloudVoice[] {
   const rows: unknown[] = Array.isArray(raw)
     ? raw
     : raw && typeof raw === 'object' && Array.isArray((raw as { voices?: unknown }).voices)
@@ -139,30 +162,48 @@ export function parseVoiceList(raw: unknown, limit = 50): CloudVoice[] {
     const voice = voiceOf(row);
     if (voice && !out.some((v) => v.id === voice.id)) out.push(voice);
   }
-  return out.slice(0, Math.max(1, limit));
+  if (!Number.isFinite(limit)) return out;
+  return out.slice(0, Math.max(1, Math.floor(limit)));
 }
 
-/** `zh-CN` / `zh_CN` / `zh` → `zh`，用来比较语种。 */
-function langRoot(value: string): string {
-  return value.trim().toLowerCase().split(/[-_]/)[0] ?? '';
-}
-
-/** 关键词只影响排序：命中的排前面，其余保持原顺序。 */
-function rankByKeyword(voices: CloudVoice[], keyword: string): CloudVoice[] {
+/** 关键词匹配单个音色：名称或 id 包含关键词（不区分大小写）；空关键词恒为真。 */
+export function voiceMatchesKeyword(voice: CloudVoice, keyword: string): boolean {
   const kw = keyword.trim().toLowerCase();
-  if (!kw) return voices;
-  const hit = (v: CloudVoice): boolean => v.name.toLowerCase().includes(kw) || v.id.toLowerCase().includes(kw);
-  return [...voices.filter(hit), ...voices.filter((v) => !hit(v))];
+  if (!kw) return true;
+  return voice.name.toLowerCase().includes(kw) || voice.id.toLowerCase().includes(kw);
+}
+
+/** 本地关键词筛选：命中的保留，其余去掉；空关键词返回原清单。 */
+function filterByKeyword(voices: CloudVoice[], keyword: string): CloudVoice[] {
+  if (!keyword.trim()) return voices;
+  return voices.filter((v) => voiceMatchesKeyword(v, keyword));
+}
+
+/** 用户自建音色排最前，其余保持服务商返回顺序（稳定排序）。 */
+export function personalVoicesFirst(voices: ReadonlyArray<CloudVoice>): CloudVoice[] {
+  return [...voices.filter((v) => v.personal), ...voices.filter((v) => !v.personal)];
+}
+
+/** Breeze 每页最多 100 条；翻页上限只是防服务商一直回 has_more 导致死循环。 */
+const BREEZE_PAGE_SIZE = 100;
+const MAX_BREEZE_PAGES = 100;
+
+/** Breeze 响应里的 `has_more`；缺失按 false 处理（只取一页）。 */
+function hasMore(raw: unknown): boolean {
+  return !!raw && typeof raw === 'object' && (raw as { has_more?: unknown }).has_more === true;
 }
 
 /**
  * 尽力拉取服务商的音色清单，鉴权按厂商走：Azure 用订阅密钥头，Breeze / ElevenLabs 用 `xi-api-key`，
  * 其余用 `Bearer`。没有清单端点的服务商直接给可读错误；密钥始终脱敏。
  *
- * `query.language` / `query.keyword` 按厂商能力处理：
- * - 厂商声明了服务端参数（Breeze：`language_code` / `search`）就交给服务端；
- * - 没声明就在本地处理：语种按返回的 `language` 字段过滤（缺字段的保留），
- *   关键词只做排序（命中的排前面，其余保持原顺序）。
+ * 不按语种过滤：云端音色自带发音语种，`yue` 等非 ISO 639-1 代码还会被服务商直接 400。
+ * `query.keyword` 是音色名：Breeze 走服务端 `search` 直接命中；其它厂商在本地按名称/id 过滤。
+ *
+ * Breeze 目录有上万条默认音色，全量翻页非常慢，所以：
+ * - 给了音色名：只请求 `search=音色名` 的第一页，直接命中；
+ * - 没给音色名：翻完用户自建音色（`voice_type=personal`，通常几条）+ 默认目录第一页（100 条）。
+ * 返回前把用户自建音色稳定排到最前。
  */
 export async function fetchCloudVoices(
   baseUrl: string,
@@ -170,17 +211,12 @@ export async function fetchCloudVoices(
   timeoutMs = 60_000,
   provider = '',
   region = '',
-  query: { language?: string; keyword?: string } = {},
+  query: { keyword?: string } = {},
 ): Promise<CloudVoice[]> {
   if (!key) throw new CloudError('云端密钥还没设置', 'config');
   const spec: CloudProviderSpec = resolveCloudProvider(provider, baseUrl);
-  const language = (query.language ?? '').trim().toLowerCase();
   const keyword = (query.keyword ?? '').trim();
-  const params = new URLSearchParams();
-  if (language && spec.pullLanguageParam) params.set(spec.pullLanguageParam, langRoot(language));
-  if (keyword && spec.pullSearchParam) params.set(spec.pullSearchParam, keyword);
   const base = voicesUrl(baseUrl, spec.id, region);
-  const url = params.size ? `${base}${base.includes('?') ? '&' : '?'}${params.toString()}` : base;
   const headers: Record<string, string> = { accept: 'application/json' };
   if (spec.id === 'azure') headers['Ocp-Apim-Subscription-Key'] = key;
   else if (spec.id === 'breeze' || spec.id === 'elevenlabs' || isBreezeBlueBase(baseUrl)) headers['xi-api-key'] = key;
@@ -188,7 +224,7 @@ export async function fetchCloudVoices(
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), Math.max(5000, timeoutMs));
   const timedOut = new CloudError('拉取音色清单超时', 'timeout');
-  try {
+  const readPage = async (url: string): Promise<unknown> => {
     let res: Response;
     try {
       res = await fetch(url, { method: 'GET', headers, signal: ctrl.signal });
@@ -209,21 +245,44 @@ export async function fetchCloudVoices(
       if (res.status === 404) throw new CloudError(`服务商没有提供音色清单端点（HTTP 404）：${url}`, 'failed');
       throw new CloudError(`拉取音色清单失败（HTTP ${res.status}）：${detail || '稍后再试'}`, 'failed');
     }
-    let raw: unknown = null;
     try {
-      raw = await res.json();
+      return await res.json();
     } catch {
       if (ctrl.signal.aborted) throw timedOut;
+      return null;
     }
-    let voices = parseVoiceList(raw, 200);
-    // 厂商不支持服务端语种参数：本地按返回的 language 过滤，字段缺失的保留（不误杀）。
-    if (language && !spec.pullLanguageParam) {
-      const want = langRoot(language);
-      voices = voices.filter((v) => !v.language || langRoot(v.language) === want);
+  };
+  const pageUrl = (params: Record<string, string>): string => {
+    const p = new URLSearchParams(params);
+    return `${base}${base.includes('?') ? '&' : '?'}${p.toString()}`;
+  };
+  const breezeVoices = async (): Promise<CloudVoice[]> => {
+    if (keyword) {
+      // 服务端 search 直接按音色名命中，只取第一页不翻页，避免慢。
+      const raw = await readPage(pageUrl({ search: keyword, page_size: String(BREEZE_PAGE_SIZE), page: '1' }));
+      return parseVoiceList(raw);
     }
-    // 服务端 search 已经是过滤/相关度排序；本地路径只负责把命中项提到前面。
-    if (keyword) voices = rankByKeyword(voices, keyword);
-    return voices.slice(0, 50);
+    const mine: CloudVoice[] = [];
+    for (let page = 1; page <= MAX_BREEZE_PAGES; page++) {
+      const raw = await readPage(pageUrl({ voice_type: 'personal', page_size: String(BREEZE_PAGE_SIZE), page: String(page) }));
+      const pageVoices = parseVoiceList(raw);
+      mine.push(...pageVoices);
+      if (!hasMore(raw) || !pageVoices.length) break;
+    }
+    // 默认目录只取第一页（100 条）：上万条全量翻页要几分钟，找指定音色用上面的音色名搜索直接命中。
+    const catalog = parseVoiceList(await readPage(pageUrl({ voice_type: 'default', page_size: String(BREEZE_PAGE_SIZE), page: '1' })));
+    return [...mine, ...catalog];
+  };
+  try {
+    const voices = spec.id === 'breeze'
+      ? await breezeVoices()
+      : parseVoiceList(await readPage(base));
+    const seen = new Set<string>();
+    const unique = voices.filter((v) => (seen.has(v.id) ? false : (seen.add(v.id), true)));
+    // 服务端有 search 的厂商已由服务端筛选；没有的在本地按名称/id 过滤，让音色名真正生效。
+    const filtered = keyword && !spec.pullSearchParam ? filterByKeyword(unique, keyword) : unique;
+    // 用户自建音色排最前，避免被大量目录音色挤到后面。
+    return personalVoicesFirst(filtered);
   } catch (err) {
     if (err instanceof CloudError) throw err;
     if (ctrl.signal.aborted) throw timedOut;

@@ -212,7 +212,7 @@ export interface GptSovitsConfigSection {
   /** 当前选中的云端音色 id。 */
   cloudVoiceId: string;
   /** 面板里维护的云端音色清单（id + 显示名），只给下拉用；留空时 OpenAI 官方地址自动用内置默认。 */
-  cloudVoices: Array<{ id: string; name: string }>;
+  cloudVoices: Array<{ id: string; name: string; official?: boolean; language?: string; personal?: boolean }>;
   /** 云端密钥的掩码（展示用；明文只以 AES-GCM 密文存在数据目录）。 */
   cloudKeyMask: string;
   /** 云端请求超时（毫秒）。 */

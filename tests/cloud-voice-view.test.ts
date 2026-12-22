@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
-import { CLOUD_VOICE_PAGE_SIZE, cloudListChrome, cloudManualSaveDisabled, cloudVoiceLabel, cloudVoicePage, showManualVoiceEntry } from '../src/cloud-voice-view.ts';
+import { CLOUD_VOICE_PAGE_SIZE, cloudListChrome, cloudManualSaveDisabled, cloudVoiceLabel, cloudVoicePage, filterCloudVoicesByKeyword, showManualVoiceEntry } from '../src/cloud-voice-view.ts';
 import { CLOUD_PROVIDERS, cloudProvider } from '../src/cloud-providers.ts';
 
 const voices = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `v${i}`, name: `V${i}` }));
@@ -45,6 +45,19 @@ describe('云端音色分页', () => {
 
   it('选中的音色不在清单里时为 0', () => {
     expect(cloudVoicePage(voices(3), 1, 'gone').selectedPage).toBe(0);
+  });
+
+  it('关键词按名称/id 过滤（不区分大小写），空关键词返回全部', () => {
+    const all = [
+      { id: 'voc_1', name: '我的满满', personal: true },
+      { id: 'calm_2', name: 'Second' },
+      { id: 'x3', name: 'CALM Narrator' },
+      { id: 'voc_4', name: 'Bright' },
+    ];
+    expect(filterCloudVoicesByKeyword(all, '').map((v) => v.id)).toEqual(['voc_1', 'calm_2', 'x3', 'voc_4']);
+    expect(filterCloudVoicesByKeyword(all, ' 满满 ').map((v) => v.id)).toEqual(['voc_1']);
+    expect(filterCloudVoicesByKeyword(all, 'calm').map((v) => v.id)).toEqual(['calm_2', 'x3']);
+    expect(filterCloudVoicesByKeyword(all, '不存在')).toEqual([]);
   });
 });
 

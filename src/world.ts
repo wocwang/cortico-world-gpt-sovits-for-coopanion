@@ -28,7 +28,7 @@ import { GsvCppServer, gsvSynthesize, inspectGsvDir, type GsvReport, type GsvSer
 import { GsvJob } from './gsv-install.ts';
 import { SoftvoiceServer, RETIRED_SOFTVOICE_PRESET_KEYS, createSoftvoicePack, importSoftvoiceZip, inspectSoftvoiceRuntime, isRetiredSoftvoicePresetKey, listSoftvoicePacks, listSoftvoicePresets, normalizeSoftvoiceRefWav, readSoftvoicePack, removeSoftvoicePack, softvoiceCanHotSwitch, softvoiceLangFor, softvoicePlatformProblem, softvoicePlatformSupported, softvoiceSpecFingerprint, splitSoftvoiceText, validateSoftvoiceWav, type SoftvoicePackMeta, type SoftvoiceRuntimeReport, type SoftvoiceSnapshot, type SoftvoiceStartSpec } from './softvoice.ts';
 import { SoftvoiceJob } from './softvoice-install.ts';
-import { defaultCloudVoices, effectiveCloudVoiceId, effectiveCloudVoices, fetchCloudVoices, isOpenAiBase, OPENAI_VOICES, type CloudVoice } from './cloud-voices.ts';
+import { defaultCloudVoices, effectiveCloudVoiceId, effectiveCloudVoices, fetchCloudVoices, isOpenAiBase, OPENAI_VOICES, personalVoicesFirst, type CloudVoice } from './cloud-voices.ts';
 import { CloudKeyStore } from './secret-store.ts';
 import { dirBytes, topLevelBytes } from './disk.ts';
 import { detectGpus, fallbackToCpu, pickTier, type AmdProbe, type GpuVendor } from './gpu.ts';
@@ -797,15 +797,8 @@ export class GptSovitsWorld implements World {
   /**
    * 面板「从服务商拉取清单」：成功就合并进清单并选中第一个；没有这个端点的服务商按失败说明，
    * 但保留现有清单，用户仍可手动添加。密钥只在这次请求里解密，错误文本已脱敏。
+   * 拉取不再按台词语种过滤（音色自带发音语种，按语种筛会漏掉音色或直接被服务商拒绝）。
    */
-  /** 拉取清单用的语种：显式 textLang 优先；`auto` 时按当前参考文本推断，推不出按中文。 */
-  private cloudPullLanguage(): string {
-    const lang = this.cfg.textLang;
-    if (lang !== 'auto') return lang;
-    const text = (this.cfg.voice?.text ?? '').trim();
-    return text ? promptLanguageOf(text) : 'zh';
-  }
-
   private async refreshCloudVoices(keyword = ''): Promise<PanelState | { text: string; failed: true }> {
     const t = panelText(this.uiLanguage);
     const spec = this.cloudSpec();
@@ -813,18 +806,21 @@ export class GptSovitsWorld implements World {
     let key = '';
     try { key = this.cloudKeys.read() ?? ''; } catch { /* 解不开按未设置处理 */ }
     if (!key) return { text: t.cloudVoicesNeedKey, failed: true };
-    const language = this.cloudPullLanguage();
     const search = keyword.trim();
     try {
       const fetched = await fetchCloudVoices(this.cfg.cloudBaseUrl, key, this.cfg.cloudTimeoutMs || 60_000, spec.id, this.cfg.cloudRegion, {
-        language,
         keyword: search,
       });
       if (!fetched.length) return { text: t.cloudVoicesPullEmpty, failed: true };
-      const merged = [...(this.cfg.cloudVoices ?? [])];
-      for (const v of fetched) if (!merged.some((x) => x.id === v.id)) merged.push(v);
-      const keep = merged.some((v) => v.id === this.cfg.cloudVoiceId);
-      const kept = merged.slice(0, 50);
+      const merged: CloudVoice[] = [...(this.cfg.cloudVoices ?? [])];
+      for (const v of fetched) {
+        const at = merged.findIndex((x) => x.id === v.id);
+        if (at < 0) merged.push(v);
+        else merged[at] = { ...merged[at], ...v };
+      }
+      // 不截断条数；用户自建音色排到最前，避免被大量目录音色挤到后面。
+      const kept = personalVoicesFirst(merged);
+      const keep = kept.some((v) => v.id === this.cfg.cloudVoiceId);
       this.opts.persist({ cloudVoices: kept, ...(keep ? {} : { cloudVoiceId: kept[0]?.id ?? '' }) });
       return {
         ...this.panelState(),
@@ -3734,7 +3730,7 @@ export class GptSovitsWorld implements World {
     }
   }
 
-  /** 联动页「一键写入」：把端点 / 超时 / 变调 / 索引率写进配置并启用。 */
+  /** 联动页「保存参数」：只把端点 / 超时 / 变调 / 索引率写进配置，不动启用状态（启用/停用由复选框即时保存）。 */
   private rvcWrite(asked: unknown): unknown {
     const o = (asked && typeof asked === 'object' ? asked : {}) as Record<string, unknown>;
     const num = (v: unknown, fallback: number, min: number, max: number): number => {
@@ -3744,7 +3740,7 @@ export class GptSovitsWorld implements World {
     const cur = this.rvc.config();
     const endpoint = typeof o.endpoint === 'string' && o.endpoint.trim() ? o.endpoint.trim().replace(/\/+$/, '') : cur.endpoint;
     const rvc = {
-      enabled: o.enabled === undefined ? true : o.enabled === true,
+      enabled: cur.enabled,
       endpoint,
       token: typeof o.token === 'string' ? o.token.trim() : cur.token,
       timeoutMs: Math.round(num(o.timeoutMs, cur.timeoutMs, RVC_TIMEOUT_MIN, RVC_TIMEOUT_MAX)),
@@ -4214,10 +4210,18 @@ export class GptSovitsWorld implements World {
       }
       case 'setCloudVoices': {
         const raw = Array.isArray(args[0]) ? args[0] as Array<Record<string, unknown>> : [];
-        const voices = raw
-          .map((v) => ({ id: String(v.id ?? '').trim(), name: String(v.name ?? '').trim() }))
-          .filter((v) => v.id)
-          .slice(0, 50);
+        const voices: CloudVoice[] = raw
+          .map((v): CloudVoice => {
+            const id = String(v.id ?? '').trim();
+            const name = String(v.name ?? '').trim();
+            const voice: CloudVoice = { id, name: name || id };
+            if (v.official === true) voice.official = true;
+            if (v.personal === true) voice.personal = true;
+            const language = String(v.language ?? '').trim();
+            if (language) voice.language = language;
+            return voice;
+          })
+          .filter((v) => v.id);
         const keep = voices.some((v) => v.id === this.cfg.cloudVoiceId);
         this.opts.persist({ cloudVoices: voices, ...(keep ? {} : { cloudVoiceId: voices[0]?.id ?? '' }) });
         return this.panelState();
@@ -4232,7 +4236,7 @@ export class GptSovitsWorld implements World {
         const voices = [...(this.cfg.cloudVoices ?? [])];
         if (!voices.some((v) => v.id === id)) voices.push({ id, name });
         this.lastError = null;
-        this.opts.persist({ cloudVoices: voices.slice(0, 50), cloudVoiceId: id });
+        this.opts.persist({ cloudVoices: voices, cloudVoiceId: id });
         return { ...this.panelState(), notice: { code: 'cloudVoiceSelected', name } };
       }
       case 'setStreamingOff':
@@ -4373,9 +4377,6 @@ export class GptSovitsWorld implements World {
         appId: this.cfg.cloudAppId ?? '',
         cluster: this.cfg.cloudCluster ?? '',
         canListVoices: this.cloudSpec().voiceList,
-        /** 拉取清单实际使用的语种（auto 时是推断结果），只用于展示。 */
-        language: this.cloudPullLanguage(),
-        languageAuto: this.cfg.textLang === 'auto',
       },
       platform: process.platform,
       tierSetting: this.cfg.tier,
@@ -4618,7 +4619,7 @@ export interface PanelState {
     baseUrl: string;
     model: string;
     voiceId: string;
-    voices: Array<{ id: string; name: string; official?: boolean }>;
+    voices: Array<{ id: string; name: string; official?: boolean; language?: string; personal?: boolean }>;
     /** true = 用户没维护清单，正在用内置默认（OpenAI 官方地址）。 */
     autoVoices: boolean;
     /** true = 生效音色是 OpenAI 官方音色，但接口不是 OpenAI（厂商很可能不认）。 */
@@ -4641,10 +4642,6 @@ export interface PanelState {
     cluster: string;
     /** 该厂商有没有「列出音色」端点。 */
     canListVoices: boolean;
-    /** 拉取清单实际使用的语种；`auto` 时是推断结果。 */
-    language: string;
-    /** true = 台词语种是「自动识别」，上面是推断值。 */
-    languageAuto: boolean;
   };
   /** 面板在哪个平台上；macOS 的档位说明与 Windows 不同（没有可下载的运行时包）。 */
   platform: NodeJS.Platform;

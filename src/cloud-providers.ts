@@ -66,9 +66,7 @@ export interface CloudProviderSpec {
   extras: readonly CloudExtraField[];
   /** 有没有「列出音色」端点；false 时面板禁用拉取，并显示「音色 id」手填入口。 */
   voiceList: boolean;
-  /** 拉取清单时的服务端语种参数名（Breeze 是 `language_code`）；没有就在本地按返回字段筛。 */
-  pullLanguageParam?: string;
-  /** 拉取清单时的服务端关键词参数名（Breeze 是 `search`）；没有就在本地只做排序。 */
+  /** 拉取清单时的服务端音色名搜索参数名（Breeze 是 `search`）；没有就在本地按名称/id 过滤。 */
   pullSearchParam?: string;
   /** 面板是否显示基址输入框（Azure 用区域拼，不显示）。 */
   showBaseUrl: boolean;
@@ -137,7 +135,6 @@ export const CLOUD_PROVIDERS: readonly CloudProviderSpec[] = [
     voice: '',
     extras: [],
     voiceList: true,
-    pullLanguageParam: 'language_code',
     pullSearchParam: 'search',
     showBaseUrl: true,
     showModel: true,

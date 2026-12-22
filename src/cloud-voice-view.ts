@@ -64,6 +64,13 @@ export function cloudListChrome(collapsed: boolean, total: number, pages: number
   };
 }
 
+/** 关键词筛选：名称或 id 包含关键词（不区分大小写）；空关键词返回全部。 */
+export function filterCloudVoicesByKeyword(voices: ReadonlyArray<CloudVoice>, keyword: string): CloudVoice[] {
+  const kw = keyword.trim().toLowerCase();
+  if (!kw) return [...voices];
+  return voices.filter((v) => v.name.toLowerCase().includes(kw) || v.id.toLowerCase().includes(kw));
+}
+
 /** 摘要里显示的当前音色：优先显示名，其次 id；没选时返回空串。 */
 export function cloudVoiceLabel(voices: ReadonlyArray<CloudVoice>, selectedId: string): string {
   const voice = voices.find((item) => item.id === selectedId);
