@@ -84,10 +84,13 @@ describe('配置页的 x-options（下拉选项）', () => {
 
   it('本地后端默认 PyTorch，选项按平台过滤，schema enum 含 SoftVoice', () => {
     expect(GPT_SOVITS_DEFAULTS.localBackend).toBe('torch');
-    expect(localBackendOptions('zh', 'win32').map((option) => option.value)).toEqual(['torch', 'gsv-cpp', 'softvoice']);
-    expect(localBackendOptions('zh', 'darwin').map((option) => option.value)).toEqual(['torch', 'gsv-cpp']);
+    expect(localBackendOptions('zh', 'win32', 'x64').map((option) => option.value)).toEqual(['torch', 'gsv-cpp', 'softvoice']);
+    expect(localBackendOptions('zh', 'darwin', 'arm64').map((option) => option.value)).toEqual(['torch', 'gsv-cpp', 'softvoice']);
+    expect(localBackendOptions('zh', 'darwin', 'x64').map((option) => option.value)).toEqual(['torch', 'gsv-cpp']);
+    expect(localBackendOptions('zh', 'linux', 'arm64').map((option) => option.value)).toEqual(['torch', 'gsv-cpp']);
+    const supported = process.platform === 'win32' || (process.platform === 'darwin' && process.arch === 'arm64');
     expect(panelOptionsFor(LOCAL_BACKEND_OPTIONS, 'zh')?.map((option) => option.value))
-      .toEqual(process.platform === 'win32' ? ['torch', 'gsv-cpp', 'softvoice'] : ['torch', 'gsv-cpp']);
+      .toEqual(supported ? ['torch', 'gsv-cpp', 'softvoice'] : ['torch', 'gsv-cpp']);
     const props = configGroups('zh').flatMap((group) => Object.entries(group.schema.properties ?? {}));
     const field = props.find(([key]) => key === 'worlds.gpt-sovits.localBackend')?.[1] as { enum?: string[] } | undefined;
     expect(field?.enum).toEqual(['torch', 'gsv-cpp', 'softvoice']);

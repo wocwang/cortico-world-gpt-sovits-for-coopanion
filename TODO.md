@@ -1,14 +1,34 @@
 # TODO — 更好的GPTSovits 语音（Coopanion 插件）
 
 > 最后更新：2026-12-22（Asia/Shanghai）
-> 工作区版本：**0.16.17（未发布）**；本机 `data\extensions` 已安装 **0.16.17**（SoftVoice P1–P3 + 预设精简为 dfy/魔搭镜像/便携可选 + 多情绪参考 + 表单拖拽复用 + 参考语言自动判断与运行时兼容 + gsv.cpp 情绪卡 + 参考 WAV 自动重采样 + 基础音色热切换 + 短/长句退化与分句边界修复 + 热切换异常/统计/分句/标点边界/云端读响应体/gsv 热配置调试修复 + 移除 SoftVoice 星落落与切换确认框 + 各引擎首声/气泡对齐修复 + 模型自主判断情绪热更新修复 + 情绪页误锁与布局修复）供验收
+> 工作区版本：**0.17.1（未发布）**；本机 `data\extensions` 已安装 **0.17.1**（SoftVoice macOS Apple Silicon + Metal 方案 B 代码适配 + 本机构建脚本 + GitHub Actions 自建/一键下载代码，待构建上传与 Mac 真机验证）
 > 详细交接见 [HANDOFF.md](HANDOFF.md)；机器可读的状态见 [docs/STATE.md](docs/STATE.md)（`node scripts/handoff.mjs --write` 重新生成）；
 > 开新会话的提示词见 [docs/handoff-prompt.md](docs/handoff-prompt.md)；ROCm 代验清单见 [docs/rocm-acceptance.md](docs/rocm-acceptance.md)。
 > 本机训练产物（「祀」音色）在 `D:/Program Files/Coopanion/data/home/companion/data/trainers/shi`，训练记录 `D:/Program Files/Coopanion/data/shi-training.md`。
 
 ## 后续规划 — SoftVoice macOS（Apple Silicon + Metal）
 
-> 状态：**仅调研与规划，未开工**；当前 0.16.5 在 macOS 上仍不提供 SoftVoice 选项（仅云端 / PyTorch 自备运行时 / 可选连已有 gsv.cpp 服务）。调研日期：2026-12-21。
+> 状态：**0.17.1 已按方案 B 落地代码 + 本机构建脚本 + GitHub Actions 自建/插件端 darwin 一键下载代码；macOS 整包尚未构建上传，且尚未在 Mac 真机验证**；Intel Mac 不支持。调研日期：2026-12-21。
+
+### 0.17.1 已落地（CI 自建 + 一键下载，待构建上传/真机验证）
+
+- [x] `.github/workflows/build-softvoice-mac.yml`：`macos-14`（arm64）拉取 qwentts.cpp Metal PR 分支（优先固定提交 `e3ac783`）`buildmetal.sh` 编译 `libqwen.dylib`，下载校验 Q8 模型，引入固定 SHA-256 的 python-build-standalone 3.12（aarch64-apple-darwin）并装 `numpy`/`soundfile`，写 `native-runtime.json`，打包 `softvoice-0.5.8-mac-arm64.tar.gz`；手动触发产物在 Artifacts，推 `softvoice-mac-v*` 标签时附加到 GitHub Release。
+- [x] `src/catalog.ts` 新增 `SOFTVOICE_MAC_RUNTIME` + `softvoiceMacRuntimePublished()`；`SoftvoiceJob` 增加 darwin 托管安装（校验 SHA-256、解压、检查完整性、替换托管目录），macOS 拒绝便携版；面板按 `downloadPublished` 显示下载区或未发布提示（隐藏便携版按钮）。
+- [x] macOS 取消纯英文路径限制（仅 Windows 保留）；新增单测覆盖 darwin 托管安装、Unicode 路径、清单与工作流一致。
+- [ ] **构建并上传 macOS 运行时整包**：在 GitHub 手动触发 `Build SoftVoice macOS runtime` workflow（或推 tag `softvoice-mac-v0.5.8`），下载 Artifacts / Release 整包，确认 `libqwen.dylib` 符号与 sha256，把实测 `bytes` 与 `sha256` 回填 `src/catalog.ts` 的 `SOFTVOICE_MAC_RUNTIME`。
+- [ ] **Mac 真机验证一键下载**：面板显示并可用「下载完整运行时」、校验解压、启动 worker 出声。
+
+### 0.17.0 已落地（方案 B，待真机验证）
+
+- [x] 插件侧平台判定 `softvoicePlatformSupported` / `softvoicePlatformProblem`：`localBackendOptions`、`world.ts` 状态/启动/安装/推荐、`client.ts` 下拉与提示统一改为 Windows x64 或 macOS arm64；Intel Mac / 其它平台隐藏选项并给出原因。
+- [x] `inspectSoftvoiceRuntime` 支持 macOS 自备运行时：`bin/python3` 候选、`native-runtime.json` 的 `dylib`（兼容 `dll`）/ `model` / `codec`；mac 只认 `native-runtime.json`，缺文件点名 `libqwen.dylib` 与 `bin/python3`。
+- [x] 面板在 macOS 隐藏托管下载按钮并提示自备目录；托管下载/便携版仍仅 Windows；配置/面板/i18n/README/包简介同步。
+- [x] `vendor/softvoice/worker.py`：`C.CDLL` 加载 dylib、Metal 设备（不强制 `GGML_BACKEND`，清除 Vulkan 变量由 ggml 自动选 Metal）、`vm_stat` 内存检查、`setpriority` 降优先级、macOS/Linux venv 的 `lib/python*/site-packages` 路径、阶段文案通用化。
+- [x] `scripts/build-softvoice-mac.sh`：Apple Silicon 上从 qwentts.cpp Metal 分支构建 `libqwen.dylib`、下载校验 Q8 模型、创建含 `numpy`/`soundfile` 的 venv 并写入 `native-runtime.json`（未在真机实测）。
+- [x] `vendor/softvoice/mac_compat/coopanion_soft_voice/`（MIT，源自上游 v0.5.8）：`native_abi`、`native_engine`（mac 版 settings/devices/校验）、`config`、`voice_pack`、`reference_cache`、`integrity_cache`、`memory_policy`、`native_capabilities` 与内置参考音频 `assets/soft-child-design-2.wav`；worker 在 macOS 下优先加载它。
+- [x] 单测：平台判定、mac 运行时识别与缺文件、Windows 便携包在 mac 被拒、后端选项按平台裁剪；`tsc --noEmit`、单测、`build`、`check:audio`、`py_compile` 通过。
+- [ ] **Mac 真机验证（无 Mac，待补）**：用 qwentts.cpp Metal 分支构建 `libqwen.dylib`（ABI 5）并准备含 `numpy`/`soundfile` 的 Python 环境与 Q8 模型，按 `native-runtime.json`（`dylib` 字段）布局；验证安装/选择目录、内置/预设/自建音色、多情绪热切换、zh/en/ja、长句分段、休眠重启、缓存/RTF、afplay 播放与首声延迟。
+- [ ] 真机通过后再考虑：macOS 运行时构建/分发（GitHub Actions macOS arm64 自建 + SHA256 固定）、是否放开托管下载与 `README` 性能基线数据。
 
 ### 调研结论
 

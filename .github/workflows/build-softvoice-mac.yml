@@ -1,0 +1,163 @@
+name: Build SoftVoice macOS runtime
+
+# 在 GitHub Actions 的 macOS arm64 runner 上从源码构建 SoftVoice（轻核语音）运行时：
+# qwentts.cpp Metal 分支 -> libqwen.dylib（ABI 5）+ 两个 Q8 GGUF 模型 + 独立 Python（numpy/soundfile），
+# 打成一个 tar.gz，供插件在 macOS Apple Silicon 上一键下载。
+#
+# 触发：
+#   - 手动 workflow_dispatch（产物在 Actions Artifacts，可先下载验证，sha256 打印在日志里）
+#   - 推送 tag `softvoice-mac-v0.5.8`（自动附加到同名 GitHub Release）
+# 发布后需把日志/Artifacts 里的「字节数 + SHA-256」回填到 src/catalog.ts 的 SOFTVOICE_MAC_RUNTIME。
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'softvoice-mac-v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 150
+    env:
+      SOFTVOICE_VERSION: '0.5.8'
+      QWEN_REPO: https://github.com/ServeurpersoCom/qwentts.cpp.git
+      QWEN_PR_REF: pull/39/head
+      QWEN_PINNED_COMMIT: e3ac783ef703935b584c89fe6476004cfe9f0ab8
+      PY_STANDALONE_URL: https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-aarch64-apple-darwin-install_only.tar.gz
+      PY_STANDALONE_SHA256: 8f49cf65aeaf5f9e412ba809c8fd298bdd062e51995dcbe68fc566d70495ead4
+      MODEL_REV: b7ee2e8c7459c3bea99da23e3d178125a7d1713c
+      TALKER: qwen-talker-0.6b-base-Q8_0.gguf
+      TOKENIZER: qwen-tokenizer-12hz-Q8_0.gguf
+      TALKER_SHA: d54dbaf10591421fa764ed630d764efa717ae40cd959bd48c66d4eb1af226426
+      TOKENIZER_SHA: 1883beeed99348fc35e23dd225e9082f93f6f8c109330a33d935baa8acdbfd94
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Runner info
+        run: |
+          set -euo pipefail
+          uname -a
+          sw_vers
+          xcode-select -p
+          cmake --version || true
+          python3 --version
+
+      - name: Build qwentts.cpp (Metal + QWEN_SHARED)
+        run: |
+          set -euo pipefail
+          if ! command -v cmake >/dev/null 2>&1; then
+            brew install cmake
+          fi
+          git clone "$QWEN_REPO" qwentts.cpp
+          git -C qwentts.cpp fetch --force origin "${QWEN_PR_REF}:refs/remotes/origin/metal-build"
+          git -C qwentts.cpp checkout -B metal-build origin/metal-build
+          if git -C qwentts.cpp cat-file -e "${QWEN_PINNED_COMMIT}^{commit}" 2>/dev/null; then
+            git -C qwentts.cpp checkout "$QWEN_PINNED_COMMIT"
+          else
+            echo "Pinned commit ${QWEN_PINNED_COMMIT} not found; using PR head $(git -C qwentts.cpp rev-parse HEAD)"
+          fi
+          git -C qwentts.cpp submodule update --init --recursive
+          test -f qwentts.cpp/buildmetal.sh
+          (cd qwentts.cpp && bash buildmetal.sh)
+          find qwentts.cpp/build -name 'libqwen.dylib' -type f
+
+      - name: Fetch Q8 models (pinned)
+        run: |
+          set -euo pipefail
+          mkdir -p stage/models
+          fetch() {
+            curl -fL --retry 3 --retry-delay 2 -o "stage/models/$1" \
+              "https://hf-mirror.com/Serveurperso/Qwen3-TTS-GGUF/resolve/${MODEL_REV}/$1" \
+            || curl -fL --retry 3 --retry-delay 2 -o "stage/models/$1" \
+              "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/${MODEL_REV}/$1"
+          }
+          fetch "$TALKER"
+          fetch "$TOKENIZER"
+          echo "${TALKER_SHA}  stage/models/${TALKER}" | shasum -a 256 -c -
+          echo "${TOKENIZER_SHA}  stage/models/${TOKENIZER}" | shasum -a 256 -c -
+
+      - name: Fetch standalone Python and install deps
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 -o python.tar.gz "$PY_STANDALONE_URL"
+          echo "${PY_STANDALONE_SHA256}  python.tar.gz" | shasum -a 256 -c -
+          mkdir -p stage/python
+          tar -xzf python.tar.gz -C stage/python --strip-components=1
+          stage/python/bin/python3 --version
+          stage/python/bin/python3 -m pip install --no-cache-dir --upgrade pip
+          stage/python/bin/python3 -m pip install --no-cache-dir numpy soundfile
+          stage/python/bin/python3 -c "import numpy, soundfile; print('numpy', numpy.__version__, 'soundfile', soundfile.__version__)"
+          rm -f python.tar.gz
+
+      - name: Assemble runtime
+        run: |
+          set -euo pipefail
+          mkdir -p stage/native
+          DYLIB="$(find qwentts.cpp/build -name libqwen.dylib -type f -print -quit)"
+          test -n "$DYLIB"
+          cp "$DYLIB" stage/native/libqwen.dylib
+          stage/python/bin/python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+
+          stage = Path("stage").resolve()
+          talker = os.environ["TALKER"]
+          tokenizer = os.environ["TOKENIZER"]
+
+          def sha256(path: Path) -> str:
+              digest = hashlib.sha256()
+              with path.open("rb") as handle:
+                  for block in iter(lambda: handle.read(8 * 1024 * 1024), b""):
+                      digest.update(block)
+              return digest.hexdigest()
+
+          cfg = {
+              "dylib": "native/libqwen.dylib",
+              "dylibSha256": sha256(stage / "native" / "libqwen.dylib"),
+              "model": f"models/{talker}",
+              "modelSha256": sha256(stage / "models" / talker),
+              "codec": f"models/{tokenizer}",
+              "codecSha256": sha256(stage / "models" / tokenizer),
+              "kvContext": 1024,
+              "compactGraphs": True,
+              "streamTextEmbedding": True,
+              "adaptiveKv": True,
+          }
+          (stage / "native-runtime.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+          print("wrote native-runtime.json", cfg)
+          PY
+
+      - name: Package runtime
+        run: |
+          set -euo pipefail
+          ARCHIVE="softvoice-${SOFTVOICE_VERSION}-mac-arm64.tar.gz"
+          tar -czf "$ARCHIVE" -C stage .
+          shasum -a 256 "$ARCHIVE" | tee "${ARCHIVE}.sha256"
+          ls -l "$ARCHIVE"
+          echo "ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
+
+      - name: Upload Actions artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: softvoice-mac-runtime
+          path: |
+            softvoice-0.5.8-mac-arm64.tar.gz
+            softvoice-0.5.8-mac-arm64.tar.gz.sha256
+          if-no-files-found: error
+
+      - name: Publish to GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/softvoice-mac-v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" \
+            --title "SoftVoice macOS runtime ${TAG}" \
+            --notes "SoftVoice macOS Apple Silicon runtime: qwentts.cpp Metal libqwen.dylib (ABI 5), Qwen3-TTS Q8 models, standalone Python with numpy/soundfile. Built from commit ${GITHUB_SHA}."
+          gh release upload "$TAG" "$ARCHIVE" "${ARCHIVE}.sha256" --clobber

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import { afterAll, describe, expect, it } from 'vitest';
-import { SOFTVOICE_COMPLETE_RUNTIME, SOFTVOICE_DOWNLOAD_BYTES, SOFTVOICE_LEGACY_DOWNLOAD_BYTES, SOFTVOICE_PORTABLE_DOWNLOAD_BYTES } from '../src/catalog.ts';
+import { SOFTVOICE_COMPLETE_RUNTIME, SOFTVOICE_DOWNLOAD_BYTES, SOFTVOICE_LEGACY_DOWNLOAD_BYTES, SOFTVOICE_MAC_RUNTIME, SOFTVOICE_PORTABLE_DOWNLOAD_BYTES, softvoiceMacRuntimePublished } from '../src/catalog.ts';
 import { SoftvoiceJob, softvoiceFullRuntimeConfig, softvoicePortableRuntimeConfig } from '../src/softvoice-install.ts';
 import {
   SoftvoiceServer,
@@ -23,6 +23,8 @@ import {
   softvoiceLangFor,
   softvoicePackKey,
   softvoicePathProblem,
+  softvoicePlatformProblem,
+  softvoicePlatformSupported,
   softvoiceSpecFingerprint,
   softvoiceWorkerArgs,
   splitSoftvoiceText,
@@ -226,6 +228,63 @@ function runtimeDir(opts: { speechOnly?: boolean; missingModel?: boolean; python
   return root;
 }
 
+function macRuntimeDir(opts: { missingDylib?: boolean; python?: boolean; subdir?: string } = {}): string {
+  const root = opts.subdir ? join(tempDir('softvoice-mac-rt-'), opts.subdir) : tempDir('softvoice-mac-rt-');
+  mkdirSync(root, { recursive: true });
+  const cfg: Record<string, unknown> = {
+    dylib: 'native/libqwen.dylib',
+    model: 'models/qwen-talker.gguf',
+    codec: 'models/qwen-tokenizer.gguf',
+    dylibSha256: '0'.repeat(64),
+    kvContext: 1024,
+    compactGraphs: true,
+    streamTextEmbedding: true,
+    adaptiveKv: true,
+  };
+  writeFileSync(join(root, 'native-runtime.json'), JSON.stringify(cfg));
+  mkdirSync(join(root, 'native'), { recursive: true });
+  mkdirSync(join(root, 'models'), { recursive: true });
+  if (!opts.missingDylib) writeFileSync(join(root, 'native', 'libqwen.dylib'), 'dylib');
+  writeFileSync(join(root, 'models', 'qwen-talker.gguf'), 'model');
+  writeFileSync(join(root, 'models', 'qwen-tokenizer.gguf'), 'codec');
+  if (opts.python !== false) {
+    mkdirSync(join(root, '.runtime-native', 'venv', 'bin'), { recursive: true });
+    writeFileSync(join(root, '.runtime-native', 'venv', 'bin', 'python3'), 'py');
+  }
+  return root;
+}
+
+describe('SoftVoice 平台判定', () => {
+  it('默认参数按 process.platform/arch 走 macOS Apple Silicon 的 dylib 布局', () => {
+    const platformDesc = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const archDesc = Object.getOwnPropertyDescriptor(process, 'arch')!;
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+    Object.defineProperty(process, 'arch', { value: 'arm64', configurable: true });
+    try {
+      const root = macRuntimeDir();
+      const report = inspectSoftvoiceRuntime(root);
+      expect(report.ok).toBe(true);
+      expect(report.dll).toContain('libqwen.dylib');
+      expect(softvoicePlatformSupported()).toBe(true);
+      expect(softvoicePlatformProblem()).toBeNull();
+    } finally {
+      Object.defineProperty(process, 'platform', platformDesc);
+      Object.defineProperty(process, 'arch', archDesc);
+    }
+  });
+
+  it('Windows 与 Apple Silicon Mac 支持，Intel Mac 与其它平台给出明确原因', () => {
+    expect(softvoicePlatformSupported('win32', 'x64')).toBe(true);
+    expect(softvoicePlatformSupported('darwin', 'arm64')).toBe(true);
+    expect(softvoicePlatformSupported('darwin', 'x64')).toBe(false);
+    expect(softvoicePlatformSupported('linux', 'x64')).toBe(false);
+    expect(softvoicePlatformProblem('win32', 'x64')).toBeNull();
+    expect(softvoicePlatformProblem('darwin', 'arm64')).toBeNull();
+    expect(softvoicePlatformProblem('darwin', 'x64')).toContain('Apple Silicon');
+    expect(softvoicePlatformProblem('linux', 'x64')).toContain('Windows');
+  });
+});
+
 describe('SoftVoice 运行时检查', () => {
   it('完整运行时（无 speechOnly）可识别并找到 Python 与模型', () => {
     const root = runtimeDir();
@@ -247,11 +306,39 @@ describe('SoftVoice 运行时检查', () => {
     expect(report.problem).toBeNull();
   });
 
-  it('缺模型、缺 Python、dir 不存在、非 Windows 都给明确原因', () => {
+  it('缺模型、缺 Python、dir 不存在、不支持平台都给明确原因', () => {
     expect(inspectSoftvoiceRuntime(runtimeDir({ missingModel: true }), 'win32').problem).toContain('缺文件');
     expect(inspectSoftvoiceRuntime(runtimeDir({ python: false }), 'win32').problem).toContain('Python');
     expect(inspectSoftvoiceRuntime(join(tempDir('softvoice-none-'), 'nope'), 'win32').problem).toContain('目录不存在');
-    expect(inspectSoftvoiceRuntime(runtimeDir(), 'darwin').problem).toContain('Windows');
+    expect(inspectSoftvoiceRuntime(runtimeDir(), 'darwin', 'x64').problem).toContain('Apple Silicon');
+    expect(inspectSoftvoiceRuntime(runtimeDir(), 'linux', 'x64').problem).toContain('Windows');
+  });
+
+  it('macOS Apple Silicon 识别自备 dylib 运行时并给出缺文件原因', () => {
+    const root = macRuntimeDir();
+    const report = inspectSoftvoiceRuntime(root, 'darwin', 'arm64');
+    expect(report.ok).toBe(true);
+    expect(report.full).toBe(true);
+    expect(report.problem).toBeNull();
+    expect(report.python).toContain(join('bin', 'python3'));
+    expect(report.dll).toContain('libqwen.dylib');
+    expect(report.models).toBe(join(root, 'models'));
+    expect(inspectSoftvoiceRuntime(macRuntimeDir({ python: false }), 'darwin', 'arm64').problem).toContain('bin/python3');
+    expect(inspectSoftvoiceRuntime(macRuntimeDir({ missingDylib: true }), 'darwin', 'arm64').problem).toContain('libqwen.dylib');
+    // macOS 的 dylib/Python 能处理 Unicode 路径；Windows 仍拒绝
+    expect(inspectSoftvoiceRuntime(macRuntimeDir({ subdir: '中文目录' }), 'darwin', 'arm64').ok).toBe(true);
+    expect(inspectSoftvoiceRuntime(macRuntimeDir({ subdir: '中文目录' }), 'win32', 'x64').problem).toContain('中文');
+  });
+
+  it('macOS 只认 native-runtime.json，不接受只有 portable-manifest 的 Windows 便携包', () => {
+    const root = tempDir('softvoice-mac-portable-');
+    writeFileSync(join(root, 'portable-manifest.json'), JSON.stringify({
+      version: '0.5.8',
+      runtime: { dll: 'native/libqwen.dll', model: 'models/talker.gguf', codec: 'models/codec.gguf' },
+    }));
+    const report = inspectSoftvoiceRuntime(root, 'darwin', 'arm64');
+    expect(report.ok).toBe(false);
+    expect(report.problem).toContain('native-runtime.json');
   });
 
   it('运行时路径含中文/非 ASCII 时明确提示切到英文路径', () => {
@@ -979,6 +1066,35 @@ describe('SoftVoice 托管下载配置', () => {
     expect(portable.dir()).toMatch(/softvoice[\\/]0\.5\.8-portable$/);
     expect(portable.bytes()).toBe(SOFTVOICE_PORTABLE_DOWNLOAD_BYTES);
     expect(() => softvoiceFullRuntimeConfig('D:/runtime', { dll: '../evil.dll' })).toThrow(/越界/);
+  });
+
+  it('macOS 托管安装：清单路径/字节数，未发布时给出构建提示，便携版不可用', async () => {
+    expect(SOFTVOICE_MAC_RUNTIME.path).toBe('softvoice-0.5.8-mac-arm64.tar.gz');
+    expect(SOFTVOICE_MAC_RUNTIME.sources.some((s) => s.includes('/releases/download/softvoice-mac-v0.5.8/'))).toBe(true);
+    const full = new SoftvoiceJob(() => tempDir('softvoice-mac-job-'), async () => {}, 'full', 'darwin');
+    expect(full.dir()).toMatch(/softvoice[\\/]0\.5\.8$/);
+    expect(full.bytes()).toBe(SOFTVOICE_MAC_RUNTIME.bytes);
+    if (!softvoiceMacRuntimePublished()) {
+      await full.install();
+      expect(full.status().phase).toBe('error');
+      expect(full.status().detail).toContain('build-softvoice-mac.sh');
+    }
+    const portable = new SoftvoiceJob(() => tempDir('softvoice-mac-job-'), async () => {}, 'portable', 'darwin');
+    await portable.install();
+    expect(portable.status().phase).toBe('error');
+    expect(portable.status().detail).toContain('便携版');
+    const linux = new SoftvoiceJob(() => tempDir('softvoice-linux-job-'), async () => {}, 'full', 'linux');
+    await linux.install();
+    expect(linux.status().phase).toBe('error');
+  });
+
+  it('macOS 运行时清单与 GitHub Actions 工作流一致', () => {
+    const yml = readFileSync(new URL('../.github/workflows/build-softvoice-mac.yml', import.meta.url), 'utf8');
+    expect(yml).toContain('macos-14');
+    expect(yml).toContain('buildmetal.sh');
+    expect(yml).toContain('libqwen.dylib');
+    expect(yml).toContain('softvoice-mac-v');
+    expect(yml).toContain('softvoice-${SOFTVOICE_VERSION}-mac-arm64.tar.gz');
   });
 
   it('便携配置保留 speechOnly，完整配置去掉 speechOnly', () => {

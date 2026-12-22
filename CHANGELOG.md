@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.17.1
+
+- **SoftVoice macOS 一键下载补齐（GitHub Actions 自建 + 插件端 darwin 托管安装）**：
+  - 新增 `.github/workflows/build-softvoice-mac.yml`：在 `macos-14`（arm64）runner 上拉取 qwentts.cpp Metal PR 分支（优先固定提交 `e3ac783`）编译 `libqwen.dylib`，下载并校验 Q8 模型，引入固定 SHA-256 的 python-build-standalone 3.12（aarch64-apple-darwin）并安装 `numpy`/`soundfile`，生成 `native-runtime.json`，打包 `softvoice-0.5.8-mac-arm64.tar.gz`。手动触发时产物在 Actions Artifacts；推送 `softvoice-mac-v*` 标签时自动创建/更新同名 GitHub Release 并附加整包与 sha256 文件。
+  - `src/catalog.ts` 新增 `SOFTVOICE_MAC_RUNTIME` 与 `softvoiceMacRuntimePublished()`：字节数为 0 时视为未发布；发布后把实测字节数与 SHA-256 回填即可生效。
+  - `SoftvoiceJob` 增加 darwin 分支：校验整包 SHA-256、解压、检查 `native-runtime.json` / `libqwen.dylib` / Python 与模型完整性后替换到托管目录；macOS 拒绝便携版；新增可选 `platform` 参数便于单测。
+  - 面板：macOS 在托管包已发布时显示「下载完整运行时」与安装/重装按钮（隐藏便携版按钮）；未发布时显示需要自行构建或自备的提示；自备目录入口保持不变。`PanelState.softvoice` 新增 `downloadPublished`，中英文案同步。
+  - macOS 不再强制纯英文路径（ASCII 限制仅保留给 Windows 原生文件接口）；`inspectSoftvoiceRuntime` 只在 win32 检查路径字符。
+  - 新增单测覆盖 macOS 托管安装未发布提示/便携版与 Linux 拒绝、macOS Unicode 路径可识别、清单与工作流一致；验证：`tsc --noEmit`、全量单测、`build-webui`、`check:audio`、`extension-check`、`py_compile`。
+  - 注意：macOS 运行时整包**尚未实际构建上传**（`SOFTVOICE_MAC_RUNTIME.bytes` 仍为 0）；需在 GitHub 上触发 workflow（或推 `softvoice-mac-v0.5.8` 标签）构建后回填字节数与 SHA-256，面板一键下载才会启用。
+
+## 0.17.0
+
+- **SoftVoice（轻核语音）macOS Apple Silicon + Metal 适配（方案 B：移植 worker + dylib，实验，待 Mac 真机验证）**：
+  - 插件侧新增 `softvoicePlatformSupported` / `softvoicePlatformProblem`：Windows x64（Vulkan）与 macOS Apple Silicon（M1+，Metal）可用；Intel Mac 与其它平台隐藏选项并给出明确原因。`localBackendOptions`、`world` 的状态/启动/安装/推荐门禁、面板下拉与提示文案、安装器错误统一改为平台判定。
+  - `inspectSoftvoiceRuntime` 支持 macOS 自备运行时：查找 `bin/python3`（`.runtime-native/venv/bin`、`runtime/bin`、`python/bin`、`venv/bin` 等），读取 `native-runtime.json` 的 `dylib`（兼容 `dll`）字段与 `model`/`codec`；mac 只接受 `native-runtime.json`（不接受 Windows 便携包），缺文件点名 `libqwen.dylib` / `bin/python3`。
+  - 面板在 macOS 隐藏托管下载按钮并提示自备运行时目录；托管下载与便携版仍仅支持 Windows。macOS 配置说明、README、包简介同步，版本升至 0.17.0。
+  - `vendor/softvoice/worker.py` 跨平台：macOS 下通过 `ctypes.CDLL` 加载 `libqwen.dylib`；选择 Metal 设备（不强制 `GGML_BACKEND`，清除 Vulkan 环境变量，由 ggml 自动选 Metal GPU）；用 `vm_stat` 读取可用内存、`setpriority` 降低优先级；运行时 Python 路径支持 macOS/Linux venv 的 `lib/python*/site-packages`；阶段文案改为「推理设备」。
+  - 新增 `scripts/build-softvoice-mac.sh`：在 Apple Silicon Mac 上从 qwentts.cpp Metal 分支（PR #39，固定提交优先）构建 `libqwen.dylib`、下载校验 Q8 模型、创建含 `numpy`/`soundfile` 的 venv 并写入 `native-runtime.json`，生成可直接填入面板的运行时目录（未在真机实测）。
+  - 新增 `vendor/softvoice/mac_compat/coopanion_soft_voice/`（MIT，改编自上游 v0.5.8）：`native_abi`、`native_engine`（macOS 版 `settings`/`vulkan_devices`/设备与校验，兼容 `dylib`/`dll` 字段）、`config`、`voice_pack`、`reference_cache`、`integrity_cache`、`memory_policy`、`native_capabilities` 与内置参考音频 `assets/soft-child-design-2.wav`（SHA256 与上游一致）；替代上游仅支持 Windows 的 `native_engine.py`。
+  - 新增单测覆盖平台判定、mac 运行时识别与缺文件原因、Windows 便携包在 mac 被拒、后端选项按平台裁剪、默认参数走 macOS arm64/dylib 布局；验证：`tsc --noEmit`、单测、`build`、`pnpm check:audio`、`py_compile`。
+
 ## 0.16.17
 
 - **修复情绪页切换音色后「自主判断」锁死，并拉开添加按钮与开关的间距**：

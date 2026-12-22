@@ -40,7 +40,7 @@
 
 `vendor/softvoice/worker.py` 是本插件独立维护的 MIT 适配 sidecar，参考/改编了以下 MIT 项目的接口与实现思路（保留原作者版权与许可，完整文本在 `LICENSES/`）：
 
-- [scarlet20252025-cloud/coopanion-soft-voice](https://github.com/scarlet20252025-cloud/coopanion-soft-voice/tree/v0.5.8) v0.5.8（Copyright (c) 2026 Asryto，MIT）：完整运行时加载、参考特征提取、音色包格式与 native ABI 适配参考；许可证见 `LICENSES/coopanion-soft-voice-MIT.txt`。
+- [scarlet20252025-cloud/coopanion-soft-voice](https://github.com/scarlet20252025-cloud/coopanion-soft-voice/tree/v0.5.8) v0.5.8（Copyright (c) 2026 Asryto，MIT）：完整运行时加载、参考特征提取、音色包格式与 native ABI 适配参考；许可证见 `LICENSES/coopanion-soft-voice-MIT.txt`。`vendor/softvoice/mac_compat/coopanion_soft_voice/` 的 ABI/校验/音色包/参考特征模块与内置参考音频 `assets/soft-child-design-2.wav` 改编自该版本，用于 macOS 自备 Metal 运行时（`libqwen.dylib`），不修改上游文件。
 - [Kpect10086/softvoice-stream](https://github.com/Kpect10086/softvoice-stream) 0.1.0（Copyright (c) 2026 Kpect10086 and SoftVoice Stream contributors，MIT）：HTTP 回环服务、宿主/令牌校验与裸 PCM 流式响应约定参考；许可证见 `LICENSES/softvoice-stream-MIT.txt`。
 
 SoftVoice 完整运行时由用户自备或由插件从上游下载，npm 包不内嵌模型权重与运行时二进制。上游运行时含 qwentts.cpp / ggml（MIT）与 Qwen3-TTS 权重（Apache-2.0，模型来源 `Qwen/Qwen3-TTS-12Hz-0.6B-Base` / `Serveurperso/Qwen3-TTS-GGUF`），其许可证与第三方声明随下载的运行时文件保留；说明见 `LICENSES/softvoice-upstream-notices.txt`。下载安装流程不修改上游 DLL/模型，也不向只读运行时目录写脚本或特征文件。

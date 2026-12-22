@@ -20,13 +20,13 @@ import type { Language } from 'cortico/core/language.ts';
 import type { EventEnvelope, Logger, ToolDef, ToolOutcome, World, WorldHost, WorldLamp, WorldWebUiDecl } from 'cortico/core/types.ts';
 import type { DeepPartial } from 'cortico/world.ts';
 import { nowIso } from 'cortico/core/util.ts';
-import { GSV_EXTRACT_BYTES, GSV_VERSION, normalizeVoiceModel, officialVoice, OUTPUT_GAIN, resolveModelVersion, RUNTIME_ASSETS, RUNTIME_EXTRACT_BYTES, RUNTIME_VERSION, SOFTVOICE_EXTRACT_BYTES, SOFTVOICE_VERSION, voiceModelNeedsNormalizing, weightPaths, type ModelVersion } from './catalog.ts';
+import { GSV_EXTRACT_BYTES, GSV_VERSION, normalizeVoiceModel, officialVoice, OUTPUT_GAIN, resolveModelVersion, RUNTIME_ASSETS, RUNTIME_EXTRACT_BYTES, RUNTIME_VERSION, SOFTVOICE_EXTRACT_BYTES, SOFTVOICE_VERSION, softvoiceMacRuntimePublished, voiceModelNeedsNormalizing, weightPaths, type ModelVersion } from './catalog.ts';
 import { synthCloud } from './cloud.ts';
 import { cloudProvider, hiddenCloudProviderId, isVolcengineV3Cluster, providerIdForStore, resolveCloudProvider } from './cloud-providers.ts';
 import { findFolders, inspectFolder, isLocalService, probeService } from './gptsovits-folder.ts';
 import { GsvCppServer, gsvSynthesize, inspectGsvDir, type GsvReport, type GsvServerState } from './gsv-cpp.ts';
 import { GsvJob } from './gsv-install.ts';
-import { SoftvoiceServer, RETIRED_SOFTVOICE_PRESET_KEYS, createSoftvoicePack, importSoftvoiceZip, inspectSoftvoiceRuntime, isRetiredSoftvoicePresetKey, listSoftvoicePacks, listSoftvoicePresets, normalizeSoftvoiceRefWav, readSoftvoicePack, removeSoftvoicePack, softvoiceCanHotSwitch, softvoiceLangFor, softvoiceSpecFingerprint, splitSoftvoiceText, validateSoftvoiceWav, type SoftvoicePackMeta, type SoftvoiceRuntimeReport, type SoftvoiceSnapshot, type SoftvoiceStartSpec } from './softvoice.ts';
+import { SoftvoiceServer, RETIRED_SOFTVOICE_PRESET_KEYS, createSoftvoicePack, importSoftvoiceZip, inspectSoftvoiceRuntime, isRetiredSoftvoicePresetKey, listSoftvoicePacks, listSoftvoicePresets, normalizeSoftvoiceRefWav, readSoftvoicePack, removeSoftvoicePack, softvoiceCanHotSwitch, softvoiceLangFor, softvoicePlatformProblem, softvoicePlatformSupported, softvoiceSpecFingerprint, splitSoftvoiceText, validateSoftvoiceWav, type SoftvoicePackMeta, type SoftvoiceRuntimeReport, type SoftvoiceSnapshot, type SoftvoiceStartSpec } from './softvoice.ts';
 import { SoftvoiceJob } from './softvoice-install.ts';
 import { defaultCloudVoices, effectiveCloudVoiceId, effectiveCloudVoices, fetchCloudVoices, isOpenAiBase, OPENAI_VOICES, type CloudVoice } from './cloud-voices.ts';
 import { CloudKeyStore } from './secret-store.ts';
@@ -570,11 +570,11 @@ export class GptSovitsWorld implements World {
   }
 
   /**
-   * 推荐用 SoftVoice 可用性：Windows + 完整运行时检查通过 + 当前音色可用。
+   * 推荐用 SoftVoice 可用性：平台支持（Windows / macOS Apple Silicon）+ 完整运行时检查通过 + 当前音色可用。
    * 不启动 worker、不猜硬件性能；只表示「用户装好且能跑」，推荐文案也提示需实测。
    */
   private softvoiceAvailable(): boolean {
-    if (process.platform !== 'win32') return false;
+    if (!softvoicePlatformSupported()) return false;
     const root = this.softvoiceRuntimeDir();
     if (!root) return false;
     const report = this.softvoiceReport();
@@ -695,7 +695,8 @@ export class GptSovitsWorld implements World {
 
   /** SoftVoice 不可用原因（只用于回执/状态；已激活且就绪时返回 null）。 */
   private softvoiceIssue(): string | null {
-    if (process.platform !== 'win32') return 'SoftVoice 仅支持 Windows 10/11 x64 + Vulkan；当前平台不可用';
+    const platformIssue = softvoicePlatformProblem();
+    if (platformIssue) return platformIssue;
     if (this.softvoiceSwitching) return '正在切换 SoftVoice 音色，请稍后';
     const root = this.softvoiceRuntimeDir();
     if (!root) return '还没有选择 SoftVoice 完整运行时目录，也没有安装托管运行时';
@@ -1351,7 +1352,8 @@ export class GptSovitsWorld implements World {
     // envPromptVars 的 sovits.state 和 HTTP API 的 stateText 也会跟着错。
     if (this.engine() === 'cloud') return this.cloudReady() ? w.available : w.error(this.cloudIssue());
     if (this.softvoiceActive()) {
-      if (process.platform !== 'win32') return w.error('SoftVoice 仅支持 Windows 10/11 x64 + Vulkan；当前平台不可用');
+      const platformIssue = softvoicePlatformProblem();
+      if (platformIssue) return w.error(platformIssue);
       if (this.softvoiceSwitching) return w.starting;
       const root = this.softvoiceRuntimeDir();
       if (!root) return w.notInstalled;
@@ -2664,7 +2666,7 @@ export class GptSovitsWorld implements World {
   private localResourcesReady(): boolean {
     if (this.softvoiceActive()) {
       const report = this.softvoiceReport();
-      return process.platform === 'win32' && !!this.softvoiceRuntimeDir()
+      return softvoicePlatformSupported() && !!this.softvoiceRuntimeDir()
         && report?.ok === true && this.softvoicePackIssue() === null
         && !(report.speechOnly && this.softvoiceVoiceKey());
     }
@@ -3968,8 +3970,9 @@ export class GptSovitsWorld implements World {
         const engine = args[0] === 'cloud' ? 'cloud' : args[0] === 'none' ? 'none' : 'local';
         const rawBackend = (args[1] as { localBackend?: string } | undefined)?.localBackend;
         const backend = rawBackend === 'gsv-cpp' ? 'gsv-cpp' : rawBackend === 'softvoice' ? 'softvoice' : 'torch';
-        if (engine === 'local' && backend === 'softvoice' && process.platform !== 'win32') {
-          throw new Error('SoftVoice 仅支持 Windows 10/11 x64 + Vulkan；当前平台不可用');
+        if (engine === 'local' && backend === 'softvoice') {
+          const platformIssue = softvoicePlatformProblem();
+          if (platformIssue) throw new Error(platformIssue);
         }
         // 换引擎/后端后，上一档的失败原因不该当成这一档的；清掉，等下一次合成再写。
         if (this.engine() !== engine || this.localBackend() !== backend) this.lastError = null;
@@ -4051,7 +4054,7 @@ export class GptSovitsWorld implements World {
         return this.panelState();
       case 'softvoiceInstallPortable': {
         if (this.softvoiceSwitching) throw new Error('正在切换 SoftVoice 音色，请稍后');
-        if (process.platform !== 'win32') throw new Error('SoftVoice 便携运行时目前只有 Windows x64 版');
+        if (process.platform !== 'win32') throw new Error('SoftVoice 便携运行时目前只有 Windows x64 版；macOS 请自备完整运行时目录');
         void this.softvoicePortableJob.install().then(() => {
           if (this.softvoicePortableJob.status().phase === 'ready') {
             this.softvoiceFailedSpec = null;
@@ -4065,7 +4068,8 @@ export class GptSovitsWorld implements World {
         this.softvoicePortableJob.cancel();
         return this.panelState();
       case 'softvoiceStart': {
-        if (process.platform !== 'win32') throw new Error('SoftVoice 仅支持 Windows 10/11 x64 + Vulkan；当前平台不可用');
+        const platformIssue = softvoicePlatformProblem();
+        if (platformIssue) throw new Error(platformIssue);
         this.serviceHeld = false;
         this.sleeping = false;
         this.softvoiceFailedSpec = null;
@@ -4344,7 +4348,8 @@ export class GptSovitsWorld implements World {
         presets: softvoicePresets,
         builtin: { key: 'builtin', name: 'soft-child-design-2' },
         lastSwitchError: this.softvoiceLastSwitchError,
-        platformSupported: process.platform === 'win32',
+        platformSupported: softvoicePlatformSupported(),
+        downloadPublished: process.platform === 'win32' || (process.platform === 'darwin' && softvoiceMacRuntimePublished()),
         languageUnsupported: this.softvoiceActive() && (this.cfg.textLang === 'yue' || this.cfg.textLang === 'ko')
           ? this.cfg.textLang
           : null,
@@ -4599,6 +4604,8 @@ export interface PanelState {
     builtin: { key: 'builtin'; name: string };
     lastSwitchError: string | null;
     platformSupported: boolean;
+    /** 当前平台的托管运行时下载是否可用（macOS 需 catalog 回填 macOS 整包后才为 true）。 */
+    downloadPublished: boolean;
     /** 配置的语音语言是 SoftVoice 不支持的显式语言（yue/ko）时给出；面板引擎区警告。 */
     languageUnsupported: 'yue' | 'ko' | null;
   };

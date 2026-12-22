@@ -598,7 +598,8 @@ const voicePanel: WebUiPanel = {
     sfDownloadActs.append(sfInstallBtn, sfInstallPortableBtn, sfReinstallBtn, sfCancelBtn);
     const sfJobNote = ui.h('div', 'gsv-detail');
     sfJobNote.hidden = true;
-    sfDownloadBox.append(ui.h('div', 'gsv-detail', t.sfDownloadNote), sfDownloadActs, sfJobNote);
+    const sfDownloadNote = ui.h('div', 'gsv-detail', t.sfDownloadNote);
+    sfDownloadBox.append(sfDownloadNote, sfDownloadActs, sfJobNote);
 
     const sfRows = ui.h('div');
     const sfServiceRow = row(t.sfStatus, sfRows);
@@ -674,8 +675,13 @@ const voicePanel: WebUiPanel = {
     function renderSf(s: PanelState): void {
       const sf = s.softvoice;
       if (document.activeElement !== sfDirInput && sfDirInput.value !== sf.configuredDir) sfDirInput.value = sf.configuredDir;
-      sfNote.textContent = sf.platformSupported ? '' : t.sfPlatformUnsupported;
+      const mac = s.platform === 'darwin';
+      sfNote.textContent = !sf.platformSupported
+        ? t.sfPlatformUnsupported
+        : mac ? (sf.downloadPublished ? t.sfMacHint : t.sfMacUnpublished) : '';
       sfNote.classList.toggle('gsv-bad', !sf.platformSupported);
+      sfDownloadBox.hidden = mac && !sf.downloadPublished;
+      sfDownloadNote.textContent = mac ? t.sfMacDownloadNote : t.sfDownloadNote;
       const report = sf.runtime;
       if (!sf.dir) sfInspectNote.textContent = t.sfRuntimeMissing;
       else if (!report) sfInspectNote.textContent = t.sfRuntimeMissing;
@@ -695,7 +701,7 @@ const voicePanel: WebUiPanel = {
       const managedReady = installed;
       const portableInstalled = !!portable.runtime?.ok;
       sfInstallBtn.hidden = working || installed || managedReady;
-      sfInstallPortableBtn.hidden = working || portableInstalled;
+      sfInstallPortableBtn.hidden = working || portableInstalled || mac;
       sfReinstallBtn.hidden = working || !!sf.configuredDir || (!installed && !managedReady);
       sfCancelBtn.hidden = !working;
       if (activeJob) {
@@ -738,7 +744,9 @@ const voicePanel: WebUiPanel = {
       sfStartBtn.disabled = busy || !sf.platformSupported;
       sfStopBtn.disabled = sf.switching;
       sfRestartBtn.disabled = busy || !sf.platformSupported;
-      sfInstallPortableBtn.disabled = busy || !sf.platformSupported;
+      sfInstallBtn.disabled = busy || !sf.platformSupported;
+      sfReinstallBtn.disabled = busy || !sf.platformSupported;
+      sfInstallPortableBtn.disabled = busy || !sf.platformSupported || mac;
       sfSwitchNote.hidden = !sf.lastSwitchError;
       if (sf.lastSwitchError) {
         sfSwitchNote.textContent = sf.lastSwitchError;
@@ -760,7 +768,7 @@ const voicePanel: WebUiPanel = {
       const softvoice = s.engine === 'local' && s.localBackend === 'softvoice';
       engineSel.value = softvoice ? 'local:softvoice' : gsv ? 'local:gsv' : (s.engine ?? '');
       for (const option of Array.from(engineSel.options)) {
-        if (option.value === 'local:softvoice') option.hidden = s.platform !== 'win32';
+        if (option.value === 'local:softvoice') option.hidden = !s.softvoice.platformSupported;
       }
       // 关闭后整行（含「不再提醒」入口）一起隐藏；恢复走配置页的「显示引擎推荐」。不启用时没有可推荐的引擎。
       engineRecommend.hidden = !s.recommendHints || s.engine === 'none';

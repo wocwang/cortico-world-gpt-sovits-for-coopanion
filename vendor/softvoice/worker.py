@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SoftVoice 配套 sidecar worker（完整运行时，支持 zh/en/ja）。
+"""SoftVoice 配套 sidecar worker（完整运行时，支持 zh/en/ja；Windows Vulkan / macOS Apple Silicon Metal）。
 
 独立进程，只监听 127.0.0.1 的随机端口：
   GET  /health              健康检查（Host + Bearer token）
@@ -9,7 +9,8 @@
 音色包目录的 features.json）；P2 起启用参考尾垫 / Flash Attention / 8 MiB 整句缓存 /
 起播 gate 与开头静音裁剪，P3 起支持英语/日语标记、混合语言
 段落补句号、低于普通优先级与校验回执缓存；音色包 language 元数据支持中/英/日（上游 0.5.8
-校验只认 Chinese 时由 worker 兼容加载，参考语言不参与推理）。
+校验只认 Chinese 时由 worker 兼容加载，参考语言不参与推理）。macOS 上通过 ctypes.CDLL 加载
+运行时目录里的 libqwen.dylib（Metal 后端），并使用随包分发的 mac_compat/coopanion_soft_voice。
 
 改编/参考自 Asryto 的 coopanion-soft-voice v0.5.8（MIT, Copyright (c) 2026
 Asryto）与 Kpect10086 的 softvoice-stream（MIT）；上游许可证见仓库 LICENSES/ 与
@@ -29,6 +30,7 @@ import re
 import signal
 import socket
 import sys
+import subprocess
 import threading
 import time
 import traceback
@@ -38,6 +40,7 @@ from collections import OrderedDict
 
 import numpy as np
 
+IS_DARWIN = sys.platform == "darwin"
 SR = 24000
 MAX_BODY = 16 * 1024
 MAX_CHARS = 60
@@ -246,6 +249,14 @@ def complete_native_piece(text: str) -> str:
 def lower_process_priority() -> None:
     """与桌宠/游戏共享 CPU 时把 worker 降到普通以下优先级（移植自 softvoice-stream）。"""
     if os.name != "nt":
+        # macOS/Linux：nice 5（尽力而为，失败不影响启动）
+        try:
+            if hasattr(os, "setpriority") and hasattr(os, "PRIO_PROCESS"):
+                os.setpriority(os.PRIO_PROCESS, 0, 5)
+            elif hasattr(os, "nice"):
+                os.nice(5)
+        except (OSError, AttributeError):
+            pass
         return
     try:
         kernel = C.windll.kernel32
@@ -270,7 +281,7 @@ def quiet_native_logs() -> None:
 
 
 def _runtime_python_paths(runtime: Path) -> list[Path]:
-    return [
+    paths = [
         runtime / "src",
         runtime / "python" / "Lib" / "site-packages",
         runtime / "runtime" / "Lib" / "site-packages",
@@ -279,13 +290,35 @@ def _runtime_python_paths(runtime: Path) -> list[Path]:
         runtime / "venv" / "Lib" / "site-packages",
         runtime / ".venv" / "Lib" / "site-packages",
     ]
+    # macOS/Linux venv layout: <env>/lib/python3.X/site-packages
+    for base in (
+        runtime,
+        runtime / "runtime",
+        runtime / "python",
+        runtime / "venv",
+        runtime / ".venv",
+        runtime / ".runtime-native" / "venv",
+    ):
+        try:
+            paths.extend(sorted(base.glob("lib/python*/site-packages")))
+        except OSError:
+            pass
+    return paths
 
 
 def _import_runtime_package(runtime: Path):
-    """从完整运行时的 Python 环境导入上游包；兼容 -I 隔离模式与便携 Python。"""
+    """从完整运行时的 Python 环境导入上游包；兼容 -I 隔离模式与便携 Python。
+
+    macOS 上运行时由用户自备（libqwen.dylib + 模型 + Python 环境），没有上游的 Windows 版
+    coopanion_soft_voice；改用随 worker 分发的 mac_compat 包（同一套 ABI/校验/音色包逻辑）。
+    """
     for path in reversed(_runtime_python_paths(runtime)):
         if path.is_dir() and str(path) not in sys.path:
             sys.path.insert(0, str(path))
+    if IS_DARWIN:
+        compat = Path(__file__).resolve().parent / "mac_compat"
+        if compat.is_dir() and str(compat) not in sys.path:
+            sys.path.insert(0, str(compat))
     try:
         pkg = importlib.import_module("coopanion_soft_voice")
         native_engine = importlib.import_module("coopanion_soft_voice.native_engine")
@@ -376,25 +409,66 @@ class SoftvoiceEngine:
     def _choose_device(self, native_engine, raw_config: dict) -> dict:
         devices = native_engine.vulkan_devices()
         if not devices:
-            raise RuntimeError("没有检测到可用的 Vulkan 显卡，请先安装显卡驱动")
+            raise RuntimeError("没有检测到可用的推理设备（Windows 需 Vulkan 显卡，macOS 需 Apple Silicon Metal）")
         if self.requested_device:
             matches = [d for d in devices if d.get("name") == self.requested_device]
             if len(matches) == 1:
                 return matches[0]
             names = "、".join(str(d.get("name")) for d in devices)
             if not matches:
-                raise RuntimeError(f"找不到指定的 Vulkan 设备：{self.requested_device}；检测到：{names}")
-            raise RuntimeError(f"Vulkan 设备名不唯一：{self.requested_device}；检测到：{names}")
+                raise RuntimeError(f"找不到指定的推理设备：{self.requested_device}；检测到：{names}")
+            raise RuntimeError(f"推理设备名不唯一：{self.requested_device}；检测到：{names}")
         want = raw_config.get("deviceName")
         if isinstance(want, str) and want:
             matches = [d for d in devices if d.get("name") == want]
             if len(matches) == 1:
                 return matches[0]
             if raw_config.get("deviceSelectedExplicitly") is True:
-                raise RuntimeError(f"运行时配置选择的 Vulkan 设备不可用：{want}")
+                raise RuntimeError(f"运行时配置选择的推理设备不可用：{want}")
         integrated = [d for d in devices if d.get("kind") == "integrated"]
         pool = integrated or devices
         return pool[0]
+
+    def _available_memory_bytes(self) -> float | None:
+        """当前系统可用内存（字节）；读不到返回 None（不阻塞加载）。"""
+        if os.name == "nt":
+            class MemoryStatus(C.Structure):
+                _fields_ = [("length", C.c_uint32), ("load", C.c_uint32)] + [
+                    (name, C.c_uint64) for name in (
+                        "total", "available", "pageTotal", "pageAvailable",
+                        "virtualTotal", "virtualAvailable", "extended",
+                    )
+                ]
+            status = MemoryStatus()
+            status.length = C.sizeof(status)
+            try:
+                if bool(C.windll.kernel32.GlobalMemoryStatusEx(C.byref(status))):
+                    return float(status.available)
+            except Exception:
+                return None
+            return None
+        if IS_DARWIN:
+            try:
+                out = subprocess.run(
+                    ["/usr/bin/vm_stat"], capture_output=True, text=True, timeout=5, check=True,
+                ).stdout
+                page_match = re.search(r"page size of (\d+) bytes", out)
+                page = int(page_match.group(1)) if page_match else 4096
+                pages = 0
+                for label in ("Pages free", "Pages inactive", "Pages speculative"):
+                    match = re.search(rf"{label}:\s+(\d+)\.", out)
+                    if match:
+                        pages += int(match.group(1))
+                return float(pages * page) if pages else None
+            except Exception:
+                return None
+        try:
+            for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+                if line.startswith("MemAvailable:"):
+                    return float(int(line.split()[1]) * 1024)
+        except Exception:
+            return None
+        return None
 
     def _check_memory(self, native_engine, config: dict) -> float:
         try:
@@ -402,26 +476,12 @@ class SoftvoiceEngine:
             minimum = float(loading_requirement(config))
         except Exception:
             minimum = 4.0
-        class MemoryStatus(C.Structure):
-            _fields_ = [("length", C.c_uint32), ("load", C.c_uint32)] + [
-                (name, C.c_uint64) for name in (
-                    "total", "available", "pageTotal", "pageAvailable",
-                    "virtualTotal", "virtualAvailable", "extended",
-                )
-            ]
-        status = MemoryStatus()
-        status.length = C.sizeof(status)
-        measured = False
-        try:
-            kernel = C.windll.kernel32
-            measured = bool(kernel.GlobalMemoryStatusEx(C.byref(status)))
-        except Exception:
-            measured = False
-        if not measured:
+        available = self._available_memory_bytes()
+        if available is None:
             # 读不到系统内存时不阻塞加载；原生层仍会自行检查。
             print("[softvoice] 无法读取系统可用内存，跳过内存门槛检查", file=sys.stderr, flush=True)
             return minimum
-        available_gib = status.available / (1024 ** 3)
+        available_gib = available / (1024 ** 3)
         if available_gib < minimum:
             raise RuntimeError(
                 f"SoftVoice 加载前需要至少 {minimum:g} GiB 可用系统内存（当前约 {available_gib:.2f} GiB）；请释放内存后重试"
@@ -429,12 +489,18 @@ class SoftvoiceEngine:
         return minimum
 
     def _configure_runtime(self, native_engine, config: dict, device: dict) -> None:
-        try:
-            native_engine.configure_vulkan(config)
-        except Exception:
-            pass
-        os.environ["GGML_BACKEND"] = "Vulkan0"
-        os.environ["GGML_VK_VISIBLE_DEVICES"] = str(config.get("deviceIndex", device.get("index", 0)))
+        if not IS_DARWIN:
+            try:
+                native_engine.configure_vulkan(config)
+            except Exception:
+                pass
+            os.environ["GGML_BACKEND"] = "Vulkan0"
+            os.environ["GGML_VK_VISIBLE_DEVICES"] = str(config.get("deviceIndex", device.get("index", 0)))
+        else:
+            # Metal：不强制 GGML_BACKEND（设备名随 ggml 版本/平台变化），清掉可能残留的 Vulkan 变量，
+            # 让 ggml_backend_init_best() 自动选 Metal（GPU 优先于 CPU）。
+            os.environ.pop("GGML_BACKEND", None)
+            os.environ.pop("GGML_VK_VISIBLE_DEVICES", None)
         os.environ["QWEN_CPU_THREADS"] = "4"
         os.environ["QWEN_TTS_KV_CONTEXT"] = str(config.get("kvContext", 4096))
         if config.get("compactGraphs"):
@@ -449,7 +515,7 @@ class SoftvoiceEngine:
             os.environ["QWEN_TTS_ADAPTIVE_KV"] = "1"
         else:
             os.environ.pop("QWEN_TTS_ADAPTIVE_KV", None)
-        if device.get("vendorId") == 0x10DE:
+        if not IS_DARWIN and device.get("vendorId") == 0x10DE:
             os.environ.setdefault("GGML_VK_MAX_NODES_PER_SUBMIT", "36")
         lower_process_priority()
 
@@ -478,7 +544,7 @@ class SoftvoiceEngine:
             integrity.verify = original
 
     def _load_library(self, native_engine, abi, config: dict):
-        dll_path = Path(config["dll"])
+        dll_path = Path(config.get("dylib") or config["dll"])
         dirs = [dll_path.parent]
         for folder in config.get("dllDirectories", []) or []:
             p = Path(folder)
@@ -859,7 +925,7 @@ class SoftvoiceEngine:
         if self.voice_pack_dir and not self.voice_pack_dir.is_dir():
             raise RuntimeError(f"音色包目录不存在：{self.voice_pack_dir}")
 
-        stage("selecting_device", "正在选择 Vulkan 设备")
+        stage("selecting_device", "正在选择推理设备")
         device = self._choose_device(native_engine, raw_config)
         self.device_name = str(device.get("name", ""))
         self.device_type = device.get("kind")
@@ -907,7 +973,7 @@ class SoftvoiceEngine:
         }
 
     def warm(self) -> None:
-        """启动时常驻预热：跑一小段短句编译 Vulkan 管线/内核，避免第一句真正台词卡十几秒。"""
+        """启动时常驻预热：跑一小段短句编译推理管线/内核（Vulkan/Metal），避免第一句真正台词卡十几秒。"""
         self.synthesize("你好。", "zh", lambda _samples: None, warming=True)
 
     def synthesize(self, text: str, language: str, on_samples, cancel_event=None, *, warming: bool = False, emotion: str | None = None, seed: int | None = None) -> dict:

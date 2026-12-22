@@ -6,7 +6,7 @@
 再安装新包 `@beitawang/cortico-world-voice-allinone`（两个包 id 相同，不能共存；扩展 id 仍为 `gpt-sovits`，原配置与数据可直接继承）。
 
 现已全面支持**本地 / 云端双引擎**与 **NVIDIA / AMD（ROCm，实验性）/ CPU** 三种方案；本地可选
-GPT-SoVITS（PyTorch）、gsv.cpp 加速（实验，仅 V5）或 SoftVoice 轻核语音（实验，Windows + Vulkan），云端支持自定义 OpenAI 兼容与多家厂商接口（填自己的 Key）。
+GPT-SoVITS（PyTorch）、gsv.cpp 加速（实验，仅 V5）或 SoftVoice 轻核语音（实验，Windows + Vulkan / macOS Apple Silicon + Metal），云端支持自定义 OpenAI 兼容与多家厂商接口（填自己的 Key）。
 
 给 Coopanion 桌宠配上真实的 GPT-SoVITS 语音：桌宠每次说话，插件就在**你自己的电脑上**把这句话合成出来、从声卡播出，全程本机运行、不上传任何录音。不想装运行时或这台机器跑不动本地模型时，也可以手动切到**云端接口**（OpenAI 兼容及多家厂商，填自己的 API Key；切到云端后，台词文字会发给所选服务商）。**AMD 与 NVIDIA 显卡都能用**——NVIDIA 走 V5 turbo；AMD 名单内的型号自动走 ROCm 档（**实验性功能，欢迎反馈**），名单外会提示「当前显卡不在支持名单内」，没有独显或 Intel 显卡走 CPU 档（v2ProPlus，慢一些但能用）。PyTorch 档在 CPU / 核显（或实测 RTF 持续大于 1）时，**播放预缓冲默认取 0.4**，减少「生成慢于播放」的断续；GPU 档维持关闭，手动调过的值不会被覆盖。语音页的状态卡会显示最近几句的**实测 RTF 与首包延迟**，引擎下拉旁给出**推荐与理由**（只建议，不会自动切引擎）。
 
@@ -207,6 +207,20 @@ runtime/bin/python3 -m pip install -r requirements.txt
 > macOS 从 **0.6.6** 起正式放开（`os` 含 `darwin`，市场在 Mac 上也会展示）。装法同 Windows，但**没有一键运行时**：
 > 必须先自备一份 GPT-SoVITS（见上）并在面板里填「自备运行时目录」。已在 Apple M3 上实测：服务就绪约 11 s、
 > 试听出声、闲置停服后自动拉起，`api_v2.py` 保持上游原样即可。
+
+### macOS 上的 SoftVoice 轻核语音（Apple Silicon + Metal，需自备运行时）
+
+从 **0.17.0** 起 macOS 上也能选「本地 · SoftVoice（轻核语音，实验）」，仅支持 Apple Silicon（M1 及以上、macOS 14+），Intel Mac 不可用；播放仍走系统 `afplay`，其余（分句、音色包、情绪参考、热切换、缓存/gate、统计）与 Windows 共用同一套插件侧逻辑。该路径**尚未在真机验证**，欢迎反馈。
+
+- **一键下载（托管运行时）**：GitHub Actions 工作流 [`.github/workflows/build-softvoice-mac.yml`](.github/workflows/build-softvoice-mac.yml) 在 `macos-14`（arm64）上从 qwentts.cpp 的 Metal 分支编译 `libqwen.dylib`、下载校验 Q8 模型、打包独立 Python（`numpy`/`soundfile`）与 `native-runtime.json`，产出 `softvoice-0.5.8-mac-arm64.tar.gz`。手动触发时从 Actions Artifacts 取包；推送 `softvoice-mac-v0.5.8` 标签会自动发到同名 GitHub Release。把字节数与 SHA-256 回填到 `src/catalog.ts` 的 `SOFTVOICE_MAC_RUNTIME` 后，面板即出现「下载完整运行时」按钮并校验解压到托管目录。**当前尚未实际构建上传，字节数仍为 0，面板会显示“托管包尚未发布”的提示**；发布后无需再自备。
+- **自行构建 / 自备**：在 Apple Silicon Mac 上运行 `bash scripts/build-softvoice-mac.sh`（可加 `--out <目录>`、`--models <已有模型目录>`）：从 qwentts.cpp 的 Metal 构建分支编译 `libqwen.dylib`，下载并校验 Q8 模型、创建含 `numpy`/`soundfile` 的 venv，并写好 `native-runtime.json`；完成后在面板选择输出目录即可。也可手动准备同样布局的运行时目录。
+
+- **运行时自备**（插件不提供 macOS 托管下载）：运行时目录需包含：
+  - `native-runtime.json`：`dylib`（如 `native/libqwen.dylib`）、`model`、`codec`（Qwen3-TTS 0.6B Base 的 Q8 GGUF）；可选 `dylibSha256`（缺省时启动自动计算）、`modelSha256` / `codecSha256`，以及 `kvContext` / `compactGraphs` / `streamTextEmbedding` / `adaptiveKv` 等参数；
+  - `python/bin/python3`（或 `venv/bin/python3`/.runtime-native/venv/bin/python3）的 Python 环境，装有 `numpy` 与 `soundfile`；参考音色特征提取依赖 `soundfile`；
+  - 由 [qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp) 的 macOS Metal 构建脚本（`-DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_BLAS=ON -DQWEN_SHARED=ON`）产出的 `libqwen.dylib`（ABI 5）。
+- worker（`vendor/softvoice/worker.py`）在 macOS 上通过 `ctypes.CDLL` 加载 dylib、使用 Metal 后端（不强制 `GGML_BACKEND`，清除 Vulkan 环境变量，由 ggml 自动选择 Metal GPU）、用 `vm_stat` 读取可用内存、用 `setpriority` 降低进程优先级；随包附带 `vendor/softvoice/mac_compat/`（MIT，改编自上游 `coopanion_soft_voice` 的校验/音色包/参考特征逻辑，内置参考音频 `soft-child-design-2.wav`），用于替代上游仅支持 Windows 的 `native_engine.py`。
+- 自备或下载的运行时目录交给插件只读使用，不写运行时目录（特征缓存写在插件数据目录或音色包/情绪文件旁）；纯英文/ASCII 路径限制只针对 Windows 原生文件接口，macOS 支持 Unicode 路径。
 
 ---
 
@@ -538,7 +552,7 @@ worlds.qqbot.voice.tts       = true
 - **局限**：默认 AR Q8，音质略低于 PyTorch；项目较新，接口可能变化。
   随时可在同一位置切回「本地（PyTorch）」。
 
-### SoftVoice 轻核语音后端（实验，Windows + Vulkan，支持中/英/日）
+### SoftVoice 轻核语音后端（实验，Windows + Vulkan / macOS Apple Silicon + Metal，支持中/英/日）
 
 「语音」页的语音引擎选「本地 · SoftVoice（轻核语音，实验）」后，本地推理改走
 [SoftVoice / coopanion-soft-voice v0.5.8](https://github.com/scarlet20252025-cloud/coopanion-soft-voice/tree/v0.5.8)
@@ -558,7 +572,7 @@ worlds.qqbot.voice.tts       = true
   预设与自建音色包、特征缓存只写插件数据目录的 `<dataDir>/softvoice/voices/<key>/`，不写运行时目录；预设音色不可删除，且同一参考在 Qwen3-TTS 下的音色与 GPT-SoVITS 不会完全一致，请自行试听。
 - **播放链路**：复用现有 `sovits_speak` / 面板试听 / 本机 HTTP `/tts` 与 `playLine` 播放、保存、附件链路；
   固定增益 1.0，不套用 gsv 的 800 ms 提前量，也不使用 GPT-SoVITS 权重/参考校验。
-- **平台与兼容**：仅 Windows 10/11 x64 + Vulkan（macOS 不提供该选项）；HTTP `/tts` 的 `voice` / `speed` / `seed` 会被忽略并记录日志。
+- **平台与兼容**：Windows 10/11 x64 + Vulkan，或 macOS Apple Silicon（M1+）+ Metal（需自备运行时，见上方「macOS 上的 SoftVoice」）；Intel Mac 与其它平台不提供该选项。HTTP `/tts` 的 `voice` / `speed` / `seed` 会被忽略并记录日志；`job.speed` / `seed` 同理。
 - **语言（P3）**：目标合成支持中文 / 英语 / 日语（`zh/en/ja`）；参考音频与台本同样支持中/英/日，参考语言元数据由台本自动判断（无需手选），且可与目标语言不同（跨语种克隆效果请自行试听）。显式 `zh/en/ja` 直接生效；`auto` 按分段压平（假名→日语、汉字→中文、拉丁→英语、其余中文，韩文拒绝）；显式粤语 `yue` / 韩语 `ko` 会明确拒绝并提示改用 zh/en/ja 或切回 PyTorch，不静默用中文冒充。配置页语音语言为 yue/ko 且选中 SoftVoice 时引擎区显示警告；翻译模式产生的英/日文本可正常送入 SoftVoice。
 - **短句与长句退化保护（0.16.8 / 0.16.9）**：单句生成长度按字数动态收紧（短句约 3.5 秒、60 字封顶 360 帧）；`<=16` 字短句先整段缓冲并在触发截断时按 `seed 21→22→23→29→56→77` 重试，成功后只输出最终音频，避免固定 seed 偶发不收敛时跑满 28.8 秒或把半截音频播出去；`>16` 字保持流式低延迟，使用 seed 23（0.16.9 起；实测可避开 `xll`/`dfy` 在个别长英文片段上的 seed 21 退化）。
 - **低延迟（P2 fast 预设）**：默认参考尾垫 8 帧（内置 55→63 帧，超过 187 帧自动降级并写日志）+ Flash Attention 开启；
@@ -566,7 +580,7 @@ worlds.qqbot.voice.tts       = true
   起播 gate（`fast` / `stable`，默认 `fast`）+ 开头静音裁剪（阈值 0.0005，保留 `8 ms` 预卷）。关闭尾垫/FA 或关闭缓存即可回到 baseline；FA 不兼容会明确启动失败，不静默降级。
 - **长回复与上游细节（P3）**：分句上限 32 字、长句优先在自然标点处靠近 24 字切开（短句不拆），减少长回复后半段音色漂移；连续句末标点/收尾引号并入前句，32 字硬切时若尾片只剩标点会并入最后一片并以 60 字封顶，不单独发纯标点片段也不拆开单词（0.16.10 / 0.16.11）；
   混合语言片段以悬空逗号/冒号/分号结尾时补句号；worker 使用低于普通优先级；模型/DLL 的 SHA256 校验回执缓存在插件数据目录 `softvoice/verify-cache`（不写只读运行时目录）。
-- **启动预热与常驻**：worker 加载模型后先跑一次短句预热再报告 ready，避免第一句台词才触发 Vulkan 内核编译；
+- **启动预热与常驻**：worker 加载模型后先跑一次短句预热再报告 ready，避免第一句台词才触发 Vulkan/Metal 内核编译；
   配置好目录或托管安装完成且 `autoStart` 开启时会提前拉起常驻 worker。配置页「推理服务」只显示「语音」页当前引擎对应的设置项。
 - **推荐与统计（P3）**：SoftVoice 装好且运行时/音色可用时，引擎推荐先验优先 SoftVoice；实测 RTF 高于 0.95 时建议降级到 gsv.cpp（无则云端），其他本地引擎偏慢且 SoftVoice 可用时建议 SoftVoice；切换引擎/本地后端/SoftVoice 可用性/音色时重建推荐，**始终只是建议、不会自动切换**。统计卡显示 SoftVoice 首包/RTF，缓存命中与冷启动不计入 RTF。
 - **同机 A/B 基准**：`pnpm bench:softvoice -- --runtime <完整运行时目录> [--voice-pack <音色包目录>] [--lang zh|en|ja] [--count 12] [--rounds 1]` 可对比 baseline 与 fast 的 firstMs/onsetMs 中位数及缓存命中；`--rounds 2` 第二轮倒序执行抵消顺序偏差（运行时需先空闲，避免与宿主同时占用 GPU）。

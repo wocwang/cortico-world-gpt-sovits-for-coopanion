@@ -11,7 +11,7 @@
  */
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { SOFTVOICE_COMPLETE_RUNTIME, SOFTVOICE_DOWNLOAD_BYTES, SOFTVOICE_FULL_MODELS, SOFTVOICE_LEGACY_DOWNLOAD_BYTES, SOFTVOICE_PORTABLE, SOFTVOICE_PORTABLE_DOWNLOAD_BYTES, SOFTVOICE_VERSION, type PinnedFile } from './catalog.ts';
+import { SOFTVOICE_COMPLETE_RUNTIME, SOFTVOICE_DOWNLOAD_BYTES, SOFTVOICE_FULL_MODELS, SOFTVOICE_LEGACY_DOWNLOAD_BYTES, SOFTVOICE_MAC_RUNTIME, SOFTVOICE_PORTABLE, SOFTVOICE_PORTABLE_DOWNLOAD_BYTES, SOFTVOICE_VERSION, softvoiceMacRuntimePublished, type PinnedFile } from './catalog.ts';
 import { assertFreeSpace, extract, fetchVerified, Job, removeTreeSafely, sourceLabel } from './install.ts';
 import { inspectSoftvoiceRuntime, softvoicePathProblem } from './softvoice.ts';
 
@@ -99,6 +99,8 @@ export class SoftvoiceJob extends Job {
     /** 替换目录前调用：Windows 上 worker 开着会锁住 DLL/模型文件。 */
     private readonly beforeReplace: () => Promise<void> = async () => {},
     private readonly kind: SoftvoiceInstallKind = 'full',
+    /** 仅单测需要显式覆盖平台；默认跟随 process.platform。 */
+    private readonly platform: NodeJS.Platform = process.platform,
   ) {
     super();
   }
@@ -110,16 +112,73 @@ export class SoftvoiceJob extends Job {
   }
 
   bytes(): number {
+    if (this.platform === 'darwin') return this.kind === 'portable' ? 0 : SOFTVOICE_MAC_RUNTIME.bytes;
     return this.kind === 'portable' ? SOFTVOICE_PORTABLE_DOWNLOAD_BYTES : SOFTVOICE_DOWNLOAD_BYTES;
   }
 
   protected present(): boolean {
-    return inspectSoftvoiceRuntime(this.dir()).ok;
+    return inspectSoftvoiceRuntime(this.dir(), this.platform, this.platform === 'darwin' ? 'arm64' : process.arch).ok;
   }
 
   protected async work(signal: AbortSignal): Promise<void> {
     if (this.kind === 'portable') return this.workPortable(signal);
+    if (this.platform === 'darwin') return this.workMac(signal);
     return this.workFull(signal);
+  }
+
+  /**
+   * macOS Apple Silicon 托管完整运行时：从 GitHub Release 下载官方自建整包
+   * （qwentts.cpp Metal libqwen.dylib + Q8 模型 + 独立 Python），校验 SHA-256 后解压。
+   * 运行时包尚未发布（catalog 里 bytes/sha256 未回填）时给出明确提示，引导自备或本机构建。
+   */
+  private async workMac(signal: AbortSignal): Promise<void> {
+    if (!softvoiceMacRuntimePublished()) {
+      throw new Error('macOS SoftVoice 托管运行时尚未发布（缺少已上传并经哈希校验的 macOS 整包）；请自备运行时目录，或在 Apple Silicon Mac 上运行 scripts/build-softvoice-mac.sh 自行构建');
+    }
+    const dir = this.dir();
+    const partial = `${dir}.partial`;
+    rmSync(partial, { recursive: true, force: true });
+    mkdirSync(partial, { recursive: true });
+    try {
+      assertFreeSpace(dir, SOFTVOICE_MAC_RUNTIME.bytes);
+      this.state.total = SOFTVOICE_MAC_RUNTIME.bytes;
+      this.state.done = 0;
+      const archive = await this.fetchAsset(SOFTVOICE_MAC_RUNTIME, partial, signal, 0);
+      this.state.detail = '正在解压 macOS 运行时';
+      await extract(archive, partial);
+      rmSync(archive, { force: true });
+      rmSync(join(partial, '.downloads'), { recursive: true, force: true });
+      const configPath = join(partial, 'native-runtime.json');
+      if (!existsSync(configPath)) throw new Error('macOS 运行时不完整：缺少 native-runtime.json');
+      let raw: unknown;
+      try {
+        raw = JSON.parse(readFileSync(configPath, 'utf8'));
+      } catch {
+        throw new Error('macOS 运行时的 native-runtime.json 无法解析');
+      }
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('macOS 运行时的 native-runtime.json 格式不正确');
+      if ((raw as Record<string, unknown>).speechOnly) throw new Error('macOS 运行时包不应是固定音色便携版');
+      const report = inspectSoftvoiceRuntime(partial, 'darwin', 'arm64');
+      if (!report.ok) throw new Error(`macOS 运行时不完整：${report.problem ?? '缺少必要文件'}`);
+      writeFileSync(join(partial, 'cortico-softvoice.json'), JSON.stringify({
+        id: 'softvoice',
+        version: SOFTVOICE_VERSION,
+        platform: 'darwin-arm64',
+        upstream: 'scarlet20252025-cloud/coopanion-soft-voice',
+        source: 'mac-archive',
+        archive: {
+          file: SOFTVOICE_MAC_RUNTIME.path,
+          bytes: SOFTVOICE_MAC_RUNTIME.bytes,
+          sha256: SOFTVOICE_MAC_RUNTIME.sha256,
+        },
+      }, null, 2));
+      await this.replaceDir(dir, partial);
+    } catch (err) {
+      if (!signal.aborted) {
+        try { removeTreeSafely(partial); } catch { /* 清不掉不影响报错 */ }
+      }
+      throw err;
+    }
   }
 
   private async fetchAsset(asset: PinnedFile, partial: string, signal: AbortSignal, before: number): Promise<string> {
@@ -170,7 +229,7 @@ export class SoftvoiceJob extends Job {
   }
 
   private async workFull(signal: AbortSignal): Promise<void> {
-    if (process.platform !== 'win32') throw new Error('SoftVoice 完整运行时目前只有 Windows x64 版');
+    if (this.platform !== 'win32') throw new Error('SoftVoice 托管运行时下载只支持 Windows x64 与 macOS Apple Silicon；当前平台不可用');
     const dir = this.dir();
     const pathIssue = softvoicePathProblem(dir);
     if (pathIssue) throw new Error(pathIssue);
@@ -310,7 +369,8 @@ export class SoftvoiceJob extends Job {
   }
 
   private async workPortable(signal: AbortSignal): Promise<void> {
-    if (process.platform !== 'win32') throw new Error('SoftVoice 便携运行时目前只有 Windows x64 版');
+    if (this.platform === 'darwin') throw new Error('macOS 不提供便携版运行时；请使用完整版（一键下载或自备）');
+    if (this.platform !== 'win32') throw new Error('SoftVoice 便携运行时目前只有 Windows x64 版；macOS 请使用完整版');
     const dir = this.dir();
     const pathIssue = softvoicePathProblem(dir);
     if (pathIssue) throw new Error(pathIssue);

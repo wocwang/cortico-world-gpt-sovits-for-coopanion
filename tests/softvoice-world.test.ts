@@ -230,7 +230,7 @@ describe('SoftVoice world 状态与生命周期', () => {
     const root = runtimeDir();
     const { w, fake } = world((cfg) => { cfg.softvoiceDir = root; });
     expect(w.panelState().softvoice.dir).toBe(root);
-    expect(w.panelState().softvoice.platformSupported).toBe(process.platform === 'win32');
+    expect(w.panelState().softvoice.platformSupported).toBe(process.platform === 'win32' || (process.platform === 'darwin' && process.arch === 'arm64'));
 
     await w.invoke('voice', 'start', []);
     await waitFor(() => fake.startCalls === 1 && w.panelState().softvoice.server.phase === 'ready');

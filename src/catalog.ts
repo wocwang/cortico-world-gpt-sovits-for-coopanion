@@ -157,6 +157,24 @@ export const SOFTVOICE_FULL_MODELS: readonly PinnedFile[] = [
   ),
 ];
 
+/**
+ * SoftVoice macOS（Apple Silicon + Metal）自建运行时整包：
+ * 由 .github/workflows/build-softvoice-mac.yml（macos-14 arm64）从 qwentts.cpp Metal 分支构建，
+ * 含 libqwen.dylib、Q8 模型与独立 Python（numpy/soundfile）。`bytes` 为 0 表示尚未发布：
+ * 发布后把日志/Artifacts 里的「字节数 + SHA-256」填到下面两处即可在面板一键下载。
+ * 整包来源：GitHub Release tag `softvoice-mac-v<版本>`，与 workflow 的触发标签一致。
+ */
+export const SOFTVOICE_MAC_RUNTIME: PinnedFile = {
+  path: `softvoice-${SOFTVOICE_VERSION}-mac-arm64.tar.gz`,
+  bytes: 0,
+  sha256: '',
+  sources: ghParts(`https://github.com/wocwang/cortico-world-gpt-sovits-for-coopanion/releases/download/softvoice-mac-v${SOFTVOICE_VERSION}/softvoice-${SOFTVOICE_VERSION}-mac-arm64.tar.gz`),
+};
+
+/** macOS 托管运行时的字节数与 SHA-256 都回填后才算已发布；未发布时面板提示自备或自行构建。 */
+export const softvoiceMacRuntimePublished = (): boolean =>
+  SOFTVOICE_MAC_RUNTIME.bytes > 0 && /^[a-f0-9]{64}$/.test(SOFTVOICE_MAC_RUNTIME.sha256);
+
 /** 首选完整包下载大小（旧流程 = 便携包 + 两模型，仅作兜底）。 */
 export const SOFTVOICE_DOWNLOAD_BYTES: number = SOFTVOICE_COMPLETE_RUNTIME.bytes;
 export const SOFTVOICE_LEGACY_DOWNLOAD_BYTES: number =

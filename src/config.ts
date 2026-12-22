@@ -164,7 +164,7 @@ export interface GptSovitsConfigSection {
   ttsEngine: '' | 'none' | 'local' | 'cloud';
   /**
    * 本地后端：`torch` = 原 GPT-SoVITS；`gsv-cpp` = ggml/Vulkan 加速版（实验性）；
-   * `softvoice` = 轻核语音 Qwen3-TTS Vulkan 引擎（实验性，仅 Windows）。
+   * `softvoice` = 轻核语音 Qwen3-TTS 引擎（实验性；Windows + Vulkan / macOS Apple Silicon + Metal）。
    * 只在 `ttsEngine` 为 local 时生效；云端与 PyTorch 链路都不受影响。
    */
   localBackend: 'torch' | 'gsv-cpp' | 'softvoice';
@@ -372,18 +372,18 @@ const TEXT = {
     groupLink: { title: '与其他插件联动', description: '把语音交给 QQ 等插件：旧 QQ 插件（cortico-world-qq-final / NapCat）用本地语音接口，QQ Bot 插件（cortico-world-qqbot）用音频句柄，最老的 QQ 插件（cortico-world-qq）也吃句柄。可按插件分别开启，互不冲突。' },
     groupService: { title: '推理服务', description: '推理档、随程序自启、闲置停服，以及改用自备运行时目录或已有服务。' },
     preset: { title: '音色', description: '预设或已保存的音色（音色名后 ✓ 表示已配置完整）。添加、改名、换音频/权重都在「音色」页里做。' },
-    engine: { title: '语音引擎', description: '本地 = 本机 GPT-SoVITS（底模/权重/音色都只在这边生效）；本地还可选 gsv.cpp 加速（实验，仅 V5）或 SoftVoice 轻核语音（实验，Windows + Vulkan）；云端 = OpenAI 兼容的 /audio/speech，不占显卡；不启用 = 关闭本插件语音（不启动本地运行时，也不发云端请求）。手动切换；云端模式不需要装运行时。主入口在「语音」页顶部的下拉；未选择时按本地合成。' },
+    engine: { title: '语音引擎', description: '本地 = 本机 GPT-SoVITS（底模/权重/音色都只在这边生效）；本地还可选 gsv.cpp 加速（实验，仅 V5）或 SoftVoice 轻核语音（实验，Windows + Vulkan / macOS Apple Silicon + Metal）；云端 = OpenAI 兼容的 /audio/speech，不占显卡；不启用 = 关闭本插件语音（不启动本地运行时，也不发云端请求）。手动切换；云端模式不需要装运行时。主入口在「语音」页顶部的下拉；未选择时按本地合成。' },
     localBackend: {
       title: '本机推理后端',
       torch: 'PyTorch（功能最全）',
       gsvcpp: 'gsv.cpp（V5 约 3 倍速，实验）',
-      softvoice: 'SoftVoice（首包最快、低显存，实验，Win+Vulkan）',
-      description: 'PyTorch 支持 v1~v5、训练、ASR 与降噪；gsv.cpp 基于 ggml/Vulkan，只做 V5 推理，速度快约 3 倍，适合低配或没有 NVIDIA 显卡的机器；SoftVoice 基于 Qwen3-TTS Q8 + Vulkan，支持零样本音色包（不训练模型，仅 Windows 10/11 x64）。选 gsv.cpp / SoftVoice 后，「语音」页会显示各自的目录、状态与启动按钮。',
+      softvoice: 'SoftVoice（首包最快、低显存，实验，Win+Vulkan / Mac Metal）',
+      description: 'PyTorch 支持 v1~v5、训练、ASR 与降噪；gsv.cpp 基于 ggml/Vulkan，只做 V5 推理，速度快约 3 倍，适合低配或没有 NVIDIA 显卡的机器；SoftVoice 基于 Qwen3-TTS Q8 + Vulkan/Metal，支持零样本音色包（不训练模型）：Windows 10/11 x64 + Vulkan，或 macOS Apple Silicon（M1+）配自备 Metal 运行时。选 gsv.cpp / SoftVoice 后，「语音」页会显示各自的目录、状态与启动按钮。',
     },
     gsvCppDir: { title: 'gsv.cpp 目录', description: '已解压的 gsv.cpp 一键包目录（含 gsv_server、models 与文本前端）。建议使用纯英文/ASCII 路径，含中文时面板会给出全局提示。填了由插件启动；也可以改用下面的已有服务地址。' },
     gsvCppUrl: { title: '已有的 gsv.cpp 服务地址', description: '已经自己启动了 gsv_server 时填这里（如 http://127.0.0.1:9880），插件只连接、不再启动进程。' },
     gsvCppDevice: { title: 'gsv.cpp 推理设备', vulkan: 'Vulkan（推荐）', cpu: 'CPU（很慢）', description: '有 Vulkan 1.2 驱动就选 Vulkan；老显卡或核显跑不起来时，可切 CPU 兜底（约为实时的十分之一，不建议日常使用）。' },
-    softvoiceDir: { title: 'SoftVoice 完整运行时目录', description: '完整运行时根目录（含 native-runtime.json、DLL、Python 与完整 Q8 模型，不能是固定音色精简便携包；路径必须是纯英文/ASCII，含中文时会被拒绝并提示切换路径）。留空则使用插件下载安装的托管运行时；填了就只读使用该目录。' },
+    softvoiceDir: { title: 'SoftVoice 完整运行时目录', description: '完整运行时根目录（含 native-runtime.json、推理动态库（Windows 的 DLL / macOS 的 libqwen.dylib）、Python 与完整 Q8 模型，不能是固定音色精简便携包；Windows 路径必须是纯英文/ASCII）。Windows 留空则使用插件下载安装的托管运行时；macOS Apple Silicon 在托管包发布后可一键下载，也可自备目录；填了就只读使用该目录。' },
     softvoiceRefPadFrames: { title: 'SoftVoice 参考尾垫帧数', description: '对参考 codes 尾部重复最后一帧的帧数（0–16，默认 8；内置 55 帧→63 帧，0 即 baseline）。修改后自动重载 worker。' },
     softvoiceFlashAttention: { title: 'SoftVoice Flash Attention', description: '开启后原生推理使用 Flash Attention（默认开启，false 回到 baseline）。若驱动/模型不支持会明确启动失败并提示关闭此项，不静默降级。' },
     softvoiceCache: { title: 'SoftVoice 整句缓存', description: '同一音色下重复句子的内存缓存（上限 8 MiB，默认开启）；缓存命中不记入 RTF，切换音色/停止 worker 会清空。' },
@@ -454,18 +454,18 @@ const TEXT = {
     groupLink: { title: 'Other plugins (QQ voice)', description: 'Hand the voice to QQ: the old plugin (cortico-world-qq-final / NapCat) calls the local voice API, the QQ Bot plugin (cortico-world-qqbot) takes an audio handle, and the oldest one (cortico-world-qq) takes a handle too. Each can be switched on separately.' },
     groupService: { title: 'Inference service', description: 'Tier, start with the app, stop-when-idle, and switching to your own runtime directory or an existing server.' },
     preset: { title: 'Voice', description: 'A preset or a saved voice (a ✓ after the name means fully configured). Add, rename and edit voices on the "Voices" page.' },
-    engine: { title: 'Speech engine', description: 'Local = GPT-SoVITS on this machine (base model, weights and voices only apply there); local also offers a gsv.cpp accelerator (experimental, V5 only) or SoftVoice (experimental, Windows + Vulkan); Cloud = an OpenAI-compatible /audio/speech endpoint, no GPU needed; Disabled = turns this plugin\'s voice off (no local runtime is started and no cloud request is sent). Manual switch; cloud mode needs no runtime at all. The main switch is the dropdown at the top of the "Voice" page; when unset, synthesis uses local.' },
+    engine: { title: 'Speech engine', description: 'Local = GPT-SoVITS on this machine (base model, weights and voices only apply there); local also offers a gsv.cpp accelerator (experimental, V5 only) or SoftVoice (experimental, Windows + Vulkan / macOS Apple Silicon + Metal); Cloud = an OpenAI-compatible /audio/speech endpoint, no GPU needed; Disabled = turns this plugin\'s voice off (no local runtime is started and no cloud request is sent). Manual switch; cloud mode needs no runtime at all. The main switch is the dropdown at the top of the "Voice" page; when unset, synthesis uses local.' },
     localBackend: {
       title: 'Local inference backend',
       torch: 'PyTorch (full features)',
       gsvcpp: 'gsv.cpp (V5, ~3× faster, experimental)',
-      softvoice: 'SoftVoice (fastest start, low VRAM, experimental, Win+Vulkan)',
-      description: 'PyTorch covers v1–v5, training, ASR and denoising; gsv.cpp is a ggml/Vulkan engine for V5 inference only, roughly 3× faster, suited to low-end machines or computers without an NVIDIA GPU; SoftVoice uses Qwen3-TTS Q8 on Vulkan and supports zero-shot voice packs without training (Windows 10/11 x64 only). Picking gsv.cpp or SoftVoice shows that backend\'s folder, status and start controls on the Voice page.',
+      softvoice: 'SoftVoice (fastest start, low VRAM, experimental, Win+Vulkan / Mac Metal)',
+      description: 'PyTorch covers v1–v5, training, ASR and denoising; gsv.cpp is a ggml/Vulkan engine for V5 inference only, roughly 3× faster, suited to low-end machines or computers without an NVIDIA GPU; SoftVoice uses Qwen3-TTS Q8 on Vulkan/Metal and supports zero-shot voice packs without training: Windows 10/11 x64 + Vulkan, or macOS Apple Silicon (M1+) with a self-provided Metal runtime. Picking gsv.cpp or SoftVoice shows that backend\'s folder, status and start controls on the Voice page.',
     },
     gsvCppDir: { title: 'gsv.cpp folder', description: 'An extracted gsv.cpp one-click package (with gsv_server, models and the text frontend). Use an ASCII/English path; paths with Chinese characters show a global warning in the panel. The plugin starts it for you; alternatively use the existing-service URL below.' },
     gsvCppUrl: { title: 'Existing gsv.cpp service URL', description: 'If you already run gsv_server yourself, put its URL here (e.g. http://127.0.0.1:9880); the plugin only connects and starts no process.' },
     gsvCppDevice: { title: 'gsv.cpp device', vulkan: 'Vulkan (recommended)', cpu: 'CPU (very slow)', description: 'Use Vulkan when a Vulkan 1.2 driver is available; if an old GPU or iGPU cannot run it, CPU is a fallback (about a tenth of real time, not for daily use).' },
-    softvoiceDir: { title: 'SoftVoice full runtime folder', description: 'Root of a complete runtime (with native-runtime.json, DLL, Python and full Q8 models; a fixed-voice speech-only bundle is rejected; the path must be ASCII/English only — paths with Chinese characters are rejected with a prompt to move it). Empty uses the managed runtime downloaded by this plugin; when set, the folder is read-only and never written to.' },
+    softvoiceDir: { title: 'SoftVoice full runtime folder', description: 'Root of a complete runtime (with native-runtime.json, the native library (DLL on Windows / libqwen.dylib on macOS), Python and full Q8 models; a fixed-voice speech-only bundle is rejected; on Windows the path must be ASCII/English only). Empty uses the managed runtime downloaded by this plugin; on macOS Apple Silicon a one-click download is available once the archive is published, and a self-provided folder also works; when set, the folder is read-only and never written to.' },
     softvoiceRefPadFrames: { title: 'SoftVoice reference tail pad frames', description: 'Final reference frames repeated at the tail of reference codes (0–16, default 8; builtin 55→63 frames, 0 = baseline). Reloads the worker.' },
     softvoiceFlashAttention: { title: 'SoftVoice Flash Attention', description: 'Use Flash Attention in native inference (default on; false = baseline). If unsupported it fails startup with a clear message instead of silently downgrading.' },
     softvoiceCache: { title: 'SoftVoice utterance cache', description: 'In-memory cache for repeated lines with the same voice (8 MiB cap, default on); cache hits are excluded from RTF and cleared on voice switch/worker stop.' },
@@ -544,11 +544,15 @@ export function modelVersionOptions(language: Language): Array<{ value: string; 
   return [{ value: 'auto', label: t.auto }, { value: 'v5turbo', label: t.v5turbo }, { value: 'v2ProPlus', label: t.v2ProPlus }];
 }
 
-export function localBackendOptions(language: Language, platform: Platform = process.platform): Array<{ value: string; label: string }> {
+export function localBackendOptions(
+  language: Language,
+  platform: Platform = process.platform,
+  arch: string = process.arch,
+): Array<{ value: string; label: string }> {
   const t = pick(language, TEXT).localBackend;
   const options = [{ value: 'torch', label: t.torch }, { value: 'gsv-cpp', label: t.gsvcpp }];
-  // SoftVoice 目前只支持 Windows 10/11 x64 + Vulkan；其他平台隐藏选项，但不改写已有配置值。
-  if (platform === 'win32') options.push({ value: 'softvoice', label: t.softvoice });
+  // SoftVoice 支持 Windows x64 + Vulkan 与 macOS Apple Silicon + Metal；其他平台隐藏选项，但不改写已有配置值。
+  if (platform === 'win32' || (platform === 'darwin' && arch === 'arm64')) options.push({ value: 'softvoice', label: t.softvoice });
   return options;
 }
 

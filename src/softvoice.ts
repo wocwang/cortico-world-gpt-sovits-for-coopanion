@@ -137,15 +137,26 @@ export function softvoiceLangFor(piece: string, setting: SpeechLang | string): S
   throw new SoftvoiceUnsupportedLanguage(String(setting || 'unknown'));
 }
 
-const PYTHON_CANDIDATES = (root: string): string[] => [
-  join(root, '.runtime-native', 'venv', 'Scripts', 'python.exe'),
-  join(root, 'runtime', 'python', 'python.exe'),
-  join(root, 'python', 'python.exe'),
-  join(root, 'runtime', 'python.exe'),
-  join(root, 'venv', 'Scripts', 'python.exe'),
-  join(root, '.venv', 'Scripts', 'python.exe'),
-  join(root, 'runtime', 'venv', 'Scripts', 'python.exe'),
-];
+const PYTHON_CANDIDATES = (root: string, platform: NodeJS.Platform = process.platform): string[] => (
+  platform === 'darwin'
+    ? [
+      join(root, '.runtime-native', 'venv', 'bin', 'python3'),
+      join(root, 'runtime', 'bin', 'python3'),
+      join(root, 'python', 'bin', 'python3'),
+      join(root, 'venv', 'bin', 'python3'),
+      join(root, '.venv', 'bin', 'python3'),
+      join(root, 'runtime', 'venv', 'bin', 'python3'),
+    ]
+    : [
+      join(root, '.runtime-native', 'venv', 'Scripts', 'python.exe'),
+      join(root, 'runtime', 'python', 'python.exe'),
+      join(root, 'python', 'python.exe'),
+      join(root, 'runtime', 'python.exe'),
+      join(root, 'venv', 'Scripts', 'python.exe'),
+      join(root, '.venv', 'Scripts', 'python.exe'),
+      join(root, 'runtime', 'venv', 'Scripts', 'python.exe'),
+    ]
+);
 
 function packageVersionFiles(root: string): string[] {
   return [
@@ -171,23 +182,48 @@ function detectVersion(root: string, portable: unknown): string | null {
   return null;
 }
 
+/** SoftVoice 支持的平台：Windows x64（Vulkan）与 macOS Apple Silicon（Metal）。 */
+export function softvoicePlatformSupported(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): boolean {
+  return platform === 'win32' || (platform === 'darwin' && arch === 'arm64');
+}
+
+/** 平台不支持时的用户可读原因；支持时返回 null。 */
+export function softvoicePlatformProblem(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): string | null {
+  if (platform === 'win32') return null;
+  if (platform === 'darwin') {
+    return arch === 'arm64' ? null : 'SoftVoice 的 macOS 版仅支持 Apple Silicon（M1 及以上）；Intel Mac 不可用';
+  }
+  return 'SoftVoice 仅支持 Windows（Vulkan）与 macOS Apple Silicon（Metal）；当前平台不可用';
+}
+
 /**
- * SoftVoice 上游的 Windows 原生文件接口要求英文路径；含中文/非 ASCII 时给出明确提示，
+ * 原生文件接口要求英文路径；含中文/非 ASCII 时给出明确提示，
  * 让用户把完整运行时移到纯英文路径后再用。
  */
 export function softvoicePathProblem(input: string): string | null {
   const root = input.trim();
   if (root && /[^\x00-\x7F]/.test(root)) {
-    return 'SoftVoice 完整运行时路径包含中文或非 ASCII 字符；请将运行时移到纯英文路径（例如 D:\\CoopanionVoice\\runtime）后重试';
+    return 'SoftVoice 完整运行时路径包含中文或非 ASCII 字符；请将运行时移到纯英文路径（例如 D:\\CoopanionVoice\\runtime 或 /Users/Shared/CoopanionVoice/runtime）后重试';
   }
   return null;
 }
 
 /**
- * 只读检查 SoftVoice 运行时目录：完整运行时（含音色编码器）或托管安装的便携运行时
- * （`speechOnly`，仅内置音色）。上游原始便携包没有 native-runtime.json，不会被当作可用目录。
+ * 只读检查 SoftVoice 运行时目录：Windows 走完整运行时（含音色编码器）或托管安装的便携运行时
+ * （`speechOnly`，仅内置音色）；macOS Apple Silicon 只支持自备完整运行时（`libqwen.dylib` +
+ * Metal，`bin/python3`）。上游原始便携包没有 native-runtime.json，不会被当作可用目录。
  */
-export function inspectSoftvoiceRuntime(input: string, platform: NodeJS.Platform = process.platform): SoftvoiceRuntimeReport {
+export function inspectSoftvoiceRuntime(
+  input: string,
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): SoftvoiceRuntimeReport {
   const root = input.trim();
   const empty: SoftvoiceRuntimeReport = {
     root, ok: false, problem: null, version: null, full: false, python: null, models: null,
@@ -195,10 +231,15 @@ export function inspectSoftvoiceRuntime(input: string, platform: NodeJS.Platform
   };
   if (!root) return { ...empty, problem: '还没选择 SoftVoice 完整运行时目录' };
   if (!isDir(root)) return { ...empty, problem: `目录不存在：${root}` };
-  if (platform !== 'win32') return { ...empty, problem: 'SoftVoice 仅支持 Windows 10/11 x64 + Vulkan；当前平台不可用' };
-  const pathProblem = softvoicePathProblem(root);
-  if (pathProblem) return { ...empty, problem: pathProblem };
+  const platformProblem = softvoicePlatformProblem(platform, arch);
+  if (platformProblem) return { ...empty, problem: platformProblem };
+  // 纯英文/ASCII 路径限制来自 Windows 原生文件接口；macOS 的 dylib/Python 能处理 Unicode 路径。
+  if (platform === 'win32') {
+    const pathProblem = softvoicePathProblem(root);
+    if (pathProblem) return { ...empty, problem: pathProblem };
+  }
 
+  const macOS = platform === 'darwin';
   let portable: unknown = null;
   const portablePath = join(root, 'portable-manifest.json');
   if (isFile(portablePath)) {
@@ -218,7 +259,7 @@ export function inspectSoftvoiceRuntime(input: string, platform: NodeJS.Platform
     } catch {
       configProblem = 'native-runtime.json 读取失败或不是有效 JSON';
     }
-  } else if (portable && typeof portable === 'object') {
+  } else if (!macOS && portable && typeof portable === 'object') {
     const runtime = (portable as { runtime?: unknown }).runtime;
     if (runtime && typeof runtime === 'object' && !Array.isArray(runtime)) {
       configPath = portablePath;
@@ -227,7 +268,7 @@ export function inspectSoftvoiceRuntime(input: string, platform: NodeJS.Platform
   }
 
   const version = detectVersion(root, portable);
-  const python = PYTHON_CANDIDATES(root).find(isFile) ?? null;
+  const python = PYTHON_CANDIDATES(root, platform).find(isFile) ?? null;
   if (!cfg) {
     return { ...empty, version, python, problem: configProblem ?? '缺少 native-runtime.json（这不是 SoftVoice 完整运行时目录）' };
   }
@@ -237,7 +278,8 @@ export function inspectSoftvoiceRuntime(input: string, platform: NodeJS.Platform
     if (typeof value !== 'string' || !value.trim()) return null;
     return isAbsolute(value) ? value : resolve(root, value);
   };
-  const dll = resolvePath(cfg.dll);
+  // macOS 配置用 dylib 字段；同时兼容沿用 dll 字段的配置。
+  const dll = resolvePath(macOS ? (cfg.dylib ?? cfg.dll) : cfg.dll);
   const model = resolvePath(cfg.model);
   const codec = resolvePath(cfg.codec);
   const models = model ? dirname(model) : null;
@@ -250,10 +292,14 @@ export function inspectSoftvoiceRuntime(input: string, platform: NodeJS.Platform
   }
 
   const missing: string[] = [];
-  if (!dll || !isFile(dll)) missing.push('推理引擎 DLL');
+  if (!dll || !isFile(dll)) missing.push(macOS ? '推理引擎动态库（libqwen.dylib）' : '推理引擎 DLL');
   if (!model || !isFile(model)) missing.push('Talker 模型');
   if (!codec || !isFile(codec)) missing.push('Tokenizer/Codec 模型');
-  if (!python) missing.push('Python（.runtime-native/venv/Scripts/python.exe 或 runtime/python/python.exe）');
+  if (!python) {
+    missing.push(macOS
+      ? 'Python（.runtime-native/venv/bin/python3 或 runtime/bin/python3）'
+      : 'Python（.runtime-native/venv/Scripts/python.exe 或 runtime/python/python.exe）');
+  }
   const problem = missing.length ? `运行时缺文件：${missing.join('、')}` : null;
 
   if (speechOnly) {
@@ -995,7 +1041,7 @@ export interface SoftvoiceStartSpec {
   voiceKey?: string;
   /** 自建音色包目录；空 = 运行时内置 soft-child-design-2。 */
   voicePackDir?: string | null;
-  /** 运行时配置为空时可用于显式指定 Vulkan 设备名。 */
+  /** 运行时配置为空时可用于显式指定推理设备名（Windows 为 Vulkan 设备，macOS 为 Metal 设备）。 */
   device?: string;
   refPadFrames?: number;
   flashAttention?: boolean;
