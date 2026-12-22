@@ -316,6 +316,8 @@ export class GptSovitsWorld implements World {
   private current: AbortController | null = null;
   /** 当前这一句的唤醒回调：hush 打断时立刻结束 `sovits_speak` 的等待，不依赖合成端是否响应 abort。 */
   private currentStart: (() => void) | null = null;
+  /** 音频已写进播放器、正等前面排队的句子播完再出声的唤醒回调；hush/停止时一起放行。 */
+  private readonly pendingStarts = new Set<() => void>();
   private warming = false;
   private warmed = false;
   /** 最近一次真正写进声卡的时刻；气泡比它新，说明这句的气泡已经先显示了。 */
@@ -1555,9 +1557,10 @@ export class GptSovitsWorld implements World {
       });
     });
     if (ready) void this.pump();
-    // 本机纯外放：入队后立即回执，声音由 pump 异步写入。云端没有流式，仍等整句音频回来再回执；
-    // silent / shareAudio 要交付整句 PCM，下面等 finished。都不再等首块音频或气泡。
-    if (cloud && !silent && this.cfg.playLocally) await started;
+    // 提示词先 `sovits_speak`、紧跟 `pet_say`，宿主按顺序执行工具：等这句真正开始出声再回执，
+    // 气泡才会在声音响起时出现（多句排队时等轮到这一句）。silent / 不外放没有声音要对齐；
+    // silent / shareAudio 要交付整句 PCM，下面等 finished。
+    if (!silent && this.cfg.playLocally) await started;
     const said = spokenReceipt(spoken, { ahead, lang: lineLang, translated: spoken !== text });
     if (!finished) return { text: said };
     const wav = await Promise.race([finished, delayed(SHARE_WAIT_MAX_MS)]);
@@ -1579,7 +1582,40 @@ export class GptSovitsWorld implements World {
     this.current?.abort();
     // 被打断的当前句也要立刻结束 `sovits_speak` 的等待（合成端可能还没来得及响应 abort）。
     this.currentStart?.();
+    // 已排进播放器、还在等上一句播完的句子也一起放行，免得工具调用一直等。
+    for (const cancel of [...this.pendingStarts]) cancel();
     this.player.cut();
+  }
+
+  /** 播放器里还排着多少毫秒音频（正在播的剩余部分 + 还没轮到的队列）。 */
+  private playerQueuedMs(): number {
+    const queued = typeof this.player.queuedMs === 'function' ? this.player.queuedMs() : 0;
+    return Number.isFinite(queued) && queued > 0 ? queued : 0;
+  }
+
+  /**
+   * 音频已经写进播放器后，等真正轮到这一句出声再调用 `onFirst`：
+   * 播放器里还压着上一句时，延迟就是上一句剩下的时长，避免气泡先亮、声音后到。
+   * 返回预计出声的时间戳；hush/停止时 `pendingStarts` 会立刻放行等待。
+   */
+  private startWhenAudible(startsInMs: number, onFirst: () => void): number {
+    const delay = Math.max(0, Math.round(startsInMs));
+    const at = Date.now() + delay;
+    if (delay <= 0) { onFirst(); return at; }
+    let timer: NodeJS.Timeout | undefined;
+    const cancel = (): void => {
+      if (timer) { clearTimeout(timer); timer = undefined; }
+      this.pendingStarts.delete(cancel);
+      onFirst();
+    };
+    timer = setTimeout(() => {
+      timer = undefined;
+      this.pendingStarts.delete(cancel);
+      onFirst();
+    }, delay);
+    timer.unref();
+    this.pendingStarts.add(cancel);
+    return at;
   }
 
   /** 桌面宠有没有在用：它的 `pet_say` 会把气泡记成一条 `desktop-pet.self` 事件。 */
@@ -1627,7 +1663,7 @@ export class GptSovitsWorld implements World {
   private async playLine(
     url: string, voice: { audio: string; text: string }, spoken: string,
     signal: AbortSignal, onFirst: () => void, silent: boolean, deliver: boolean, text = spoken,
-    bubbleFrom = 0, retried = false, textLang: SpeechLang = this.cfg.textLang,
+    bubbleFrom = 0, retried = false, textLang: SpeechLang = this.cfg.textLang, onQueued: () => void = () => {},
   ): Promise<{ first: number; wav: Buffer | null }> {
     const gain = this.backend().kind === 'remote' || this.gsvActive() || this.softvoiceActive() ? 1 : OUTPUT_GAIN[this.version()];
     // 落盘或这一句要交出去时收整句；都没有时不占内存。
@@ -1636,6 +1672,7 @@ export class GptSovitsWorld implements World {
     let audioMs = 0;
     let firstChunkAt = 0;
     const began = Date.now();
+    const system = this.player.usesSystemPlayer === true;
     // 预缓冲：gsv 固定攒一点；PyTorch 只在「实测生成慢于播放」时按比例攒。
     const leadMs = this.leadTargetMs(spoken, silent);
     let held: Array<{ rate: number; pcm: Buffer }> = [];
@@ -1643,14 +1680,29 @@ export class GptSovitsWorld implements World {
     // 气泡已经在台上就直接放行；没有也不再等（pet_say 只能在本工具返回后执行，等不到同一轮的气泡）。
     if (!silent && bubbleFrom) this.bubbleAlreadyShown(bubbleFrom);
     let released = leadMs <= 0;
+    let queued = false;
+    let announced = false;
+    const noteQueued = (): void => { if (queued) return; queued = true; onQueued(); };
+    const announce = (startsIn: number): void => {
+      if (announced) return;
+      announced = true;
+      first = this.startWhenAudible(startsIn, onFirst);
+    };
     const release = async (): Promise<void> => {
       if (released) return;
       if (signal.aborted) { held = []; released = true; return; }
-      const hadAudio = held.length > 0;
-      for (const part of held) await this.player.write(part.rate, part.pcm, gain);
+      const parts = held;
       held = [];
       released = true;
-      if (hadAudio && !first) { first = Date.now(); this.lastSoundAt = first; onFirst(); }
+      if (!parts.length) return;
+      let startsIn = 0;
+      for (let i = 0; i < parts.length; i++) {
+        const part = parts[i]!;
+        const written = await this.player.write(part.rate, part.pcm, gain);
+        if (i === 0 && typeof written === 'number' && written > 0) startsIn = written;
+      }
+      noteQueued();
+      if (!system) announce(startsIn);
     };
     let softRetried = false;
     let softCacheHit = false;
@@ -1661,20 +1713,27 @@ export class GptSovitsWorld implements World {
       const ms = (c.pcm.length / 2 / c.sampleRate) * 1000;
       audioMs += ms;
       if (archive) { archive.rate = c.sampleRate; archive.chunks.push(applyGain(c.pcm, gain)); }
-      if (!silent) {
-        if (released) {
-          await this.player.write(c.sampleRate, c.pcm, gain);
-        } else {
-          held.push({ rate: c.sampleRate, pcm: c.pcm });
-          heldMs += ms;
-          if (heldMs >= leadMs) await release();
-        }
+      if (silent) {
+        if (!announced) { announced = true; first = Date.now(); noteQueued(); onFirst(); }
+        continue;
       }
-      if (!first && (released || silent)) { first = Date.now(); if (!silent) this.lastSoundAt = first; onFirst(); }
+      if (released) {
+        const written = await this.player.write(c.sampleRate, c.pcm, gain);
+        noteQueued();
+        if (!system && !announced) announce(typeof written === 'number' && written > 0 ? written : 0);
+      } else {
+        held.push({ rate: c.sampleRate, pcm: c.pcm });
+        heldMs += ms;
+        if (heldMs >= leadMs) await release();
+      }
     }
     // 句子比门槛短时，别把最后几块压在手里白等：直接全部写出去。
     if (!silent && !released) await release();
-    if (!silent) this.player.flush();
+    if (!silent) {
+      const startsIn = this.player.flush() ?? 0;
+      // 系统播放器要整句落盘、交给播放进程后才出声；等 flush 入队后再放行首声。
+      if (system && queued && !announced) announce(startsIn);
+    }
     // 计时只包住合成流本身（播放/交付都在之后），silent 与交付句也照收；
     // 冷启动首句、走过重试和被打断的句子由 recordRtfSample 统一排除。
     this.recordRtfSample({
@@ -1818,15 +1877,27 @@ export class GptSovitsWorld implements World {
    */
   private async playCloudLine(
     spoken: string, signal: AbortSignal, onFirst: () => void, silent: boolean, deliver: boolean, text = spoken,
-    lang: SpeechLang = this.cfg.textLang,
+    lang: SpeechLang = this.cfg.textLang, onQueued: () => void = () => {},
   ): Promise<{ first: number; wav: Buffer | null }> {
     const audio = await this.synthCloudLine(spoken, signal, lang);
-    // 云端没有流式，整段 WAV 就绪就是要开播的时刻：先回执，再写声卡。
-    // 写声卡可能被输出反压拖到播放尾，不能让 onFirst 跟着 write 走。
-    const first = Date.now();
-    if (!silent) this.lastSoundAt = first;
-    onFirst();
-    if (!silent) {
+    const system = this.player.usesSystemPlayer === true;
+    let first = 0;
+    if (silent) {
+      first = Date.now();
+      onQueued();
+      onFirst();
+    } else if (system) {
+      // 系统播放器要整句落盘后才会出声：flush 入队后再按前面剩余时长放行首声。
+      await this.player.write(audio.sampleRate, audio.pcm, 1);
+      const startsIn = this.player.flush() ?? 0;
+      onQueued();
+      first = this.startWhenAudible(startsIn, onFirst);
+    } else {
+      // 整段 WAV 就绪即可回执，不让整段 write 拖住气泡；但若播放器里还压着上一句，
+      // 等轮到这一句出声时再放行。
+      const queued = this.playerQueuedMs();
+      onQueued();
+      first = this.startWhenAudible(queued, onFirst);
       await this.player.write(audio.sampleRate, audio.pcm, 1);
       this.player.flush();
     }
@@ -1915,15 +1986,20 @@ export class GptSovitsWorld implements World {
         this.current = abort;
         this.currentStart = started;
         let heard = false;
+        let firstAt = 0;
         let wav: Buffer | null = null;
-        const onFirst = (): void => { heard = true; started(); };
+        // heard 表示音频已经交给播放器（或已出声），用于防止半句失败后重发导致重复；
+        // onFirst 在真正轮到这一句出声时才触发，用来放行 sovits_speak / 后面的 pet_say 气泡。
+        const onQueued = (): void => { heard = true; };
+        const onFirst = (): void => { if (!silent) this.lastSoundAt = Date.now(); started(); };
         try {
           const played = cloud
-            ? await this.playCloudLine(spoken, abort.signal, onFirst, silent, !!item.finish, item.text, item.lang)
+            ? await this.playCloudLine(spoken, abort.signal, onFirst, silent, !!item.finish, item.text, item.lang, onQueued)
             : await (async () => {
               if (!this.softvoiceActive()) await this.applyWeights(url!);
-              return this.playLine(url!, voice!, spoken, abort.signal, onFirst, silent, !!item.finish, item.text, item.bubbleFrom, false, item.lang);
+              return this.playLine(url!, voice!, spoken, abort.signal, onFirst, silent, !!item.finish, item.text, item.bubbleFrom, false, item.lang, onQueued);
             })();
+          firstAt = played.first;
           wav = played.wav;
           this.log.info(cloud ? '云端一句合成完' : this.softvoiceActive() ? 'SoftVoice 一句合成完' : 'GPT-SoVITS 一句合成完', {
             ...speechFingerprint(spoken), silent, waitMs: played.first - at, totalMs: Date.now() - at,
@@ -1947,7 +2023,9 @@ export class GptSovitsWorld implements World {
               attempts += 1;
               try {
                 // 走过重试的句子不进实测窗口：重试的墙钟包含失败那次的等待，会把 RTF 带偏。
-                wav = (await this.playLine(url!, voice!, text, abort.signal, onFirst, silent, !!item.finish, item.text, item.bubbleFrom, true, item.lang)).wav;
+                const again = await this.playLine(url!, voice!, text, abort.signal, onFirst, silent, !!item.finish, item.text, item.bubbleFrom, true, item.lang, onQueued);
+                firstAt ||= again.first;
+                wav = again.wav;
                 ok = true;
                 recovered = label;
               } catch {
@@ -1986,7 +2064,9 @@ export class GptSovitsWorld implements World {
             }
           }
         } finally {
-          started();
+          // 有音频排进播放器时，started 由首声回调在轮到这一句时放行（多句排队不会提前）；
+          // 失败、被打断或没有产出音频时在这里立刻结束等待。
+          if (!firstAt) started();
           // 交付这一句的音频：成功给 WAV，失败、被打断、没合成出来都给 null（重复调用只生效一次）。
           settleLine(item, wav);
           this.current = null;

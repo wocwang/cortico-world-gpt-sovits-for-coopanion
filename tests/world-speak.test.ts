@@ -152,18 +152,26 @@ describe('sovits_speak 何时返回', () => {
     await expect(within(p, 1000)).resolves.toBeTruthy();
   });
 
-  it('本地纯外放：入队后立即回执，不等首块音频', async () => {
+  it('本地纯外放：等这一句真正开始出声才回执（气泡跟声音对齐）', async () => {
     const { world: w } = world('local');
-    (w as unknown as { pump: () => void }).pump = () => {}; // 本地合成不启动：证明回执不依赖首块
+    const queued: Array<{ started: () => void }> = [];
+    (w as unknown as { pump: () => void }).pump = () => {
+      const item = (w as unknown as { queue: Array<{ started: () => void }> }).queue.shift();
+      if (item) queued.push(item);
+    };
     (w as unknown as { url: () => string }).url = () => 'http://127.0.0.1:9';
     (w as unknown as { voice: () => { audio: string; text: string } }).voice = () => ({ audio: 'ref.wav', text: '参考' });
-    const t0 = Date.now();
-    const out = await within(w.invoke('voice', 'test', ['你好']), 500) as { text: string };
+    let settled = false;
+    const p = w.invoke('voice', 'test', ['你好']).then((r) => { settled = true; return r; });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(settled).toBe(false);
+    expect(queued).toHaveLength(1);
+    queued[0]!.started();
+    const out = await within(p, 500) as { text: string };
     expect(out.text).toContain('Said');
-    expect(Date.now() - t0).toBeLessThan(500);
   });
 
-  it('shareAudio：仍等整句 PCM 才回执，并带上音频句柄', async () => {
+  it('shareAudio：等首声后仍等整句 PCM 才回执，并带上音频句柄', async () => {
     const { world: w, cfg } = world('local');
     cfg.shareAudio = true;
     (w as unknown as { pump: () => void }).pump = () => {};
@@ -176,7 +184,8 @@ describe('sovits_speak 何时返回', () => {
     ) as Promise<{ text: string; blobs?: Array<{ bytes: Buffer; mime: string }> }>).then((r) => { settled = true; return r; });
     await new Promise((r) => setTimeout(r, 50));
     expect(settled).toBe(false);
-    const item = (w as unknown as { queue: Array<{ finish?: (wav: Buffer) => void }> }).queue[0];
+    const item = (w as unknown as { queue: Array<{ started: () => void; finish?: (wav: Buffer) => void }> }).queue[0];
+    item?.started();
     item?.finish?.(AUDIO.wav);
     const out = await within(p, 1000) as { text: string; blobs?: Array<{ bytes: Buffer; mime: string }> };
     expect(out.text).toContain('Said');
@@ -201,6 +210,128 @@ describe('sovits_speak 何时返回', () => {
     const out = await within(p, 1000) as { text: string; blobs?: Array<{ bytes: Buffer; mime: string }> };
     expect(out.blobs?.[0]?.mime).toBe('audio/wav');
     expect(out.blobs?.[0]?.bytes.length).toBe(AUDIO.wav.length);
+  });
+});
+
+describe('首声与气泡对齐', () => {
+  it('本地：播放器里还排着上一句时，按剩余时长推迟首声回调', async () => {
+    const { world: w } = world('local');
+    const startedAt: number[] = [];
+    const ww = w as unknown as {
+      player: unknown;
+      synthStream: () => AsyncGenerator<{ sampleRate: number; pcm: Buffer }>;
+      playLine: (
+        url: string, voice: { audio: string; text: string }, spoken: string, signal: AbortSignal,
+        onFirst: () => void, silent: boolean, deliver: boolean, text?: string, bubbleFrom?: number,
+        retried?: boolean, textLang?: string, onQueued?: () => void,
+      ) => Promise<{ first: number; wav: Buffer | null }>;
+    };
+    ww.player = {
+      usesSystemPlayer: false,
+      write: async () => 160,
+      flush: () => 0,
+      cut: () => {},
+    };
+    ww.synthStream = async function* () {
+      yield { sampleRate: 24_000, pcm: Buffer.alloc(4800) };
+    };
+    let queued = 0;
+    const t0 = Date.now();
+    const played = await ww.playLine(
+      'http://127.0.0.1:9', { audio: 'ref.wav', text: '参考' }, '你好', new AbortController().signal,
+      () => { startedAt.push(Date.now() - t0); }, false, false, '你好', 0, false, 'zh', () => { queued += 1; },
+    );
+    await within(new Promise<void>((resolve) => { setTimeout(resolve, 300); }), 500);
+    expect(queued).toBe(1);
+    expect(startedAt).toHaveLength(1);
+    expect(startedAt[0]!).toBeGreaterThanOrEqual(120);
+    expect(played.first).toBeGreaterThanOrEqual(t0 + 120);
+  });
+
+  it('本地：hush 会立刻放行还在等上一句播完的首声等待', async () => {
+    const { world: w } = world('local');
+    const ww = w as unknown as {
+      player: unknown;
+      synthStream: () => AsyncGenerator<{ sampleRate: number; pcm: Buffer }>;
+      playLine: (
+        url: string, voice: { audio: string; text: string }, spoken: string, signal: AbortSignal,
+        onFirst: () => void, silent: boolean, deliver: boolean, text?: string, bubbleFrom?: number,
+        retried?: boolean, textLang?: string, onQueued?: () => void,
+      ) => Promise<{ first: number; wav: Buffer | null }>;
+      hush: () => void;
+    };
+    ww.player = {
+      usesSystemPlayer: false,
+      write: async () => 5000,
+      flush: () => 0,
+      cut: () => {},
+    };
+    ww.synthStream = async function* () {
+      yield { sampleRate: 24_000, pcm: Buffer.alloc(4800) };
+    };
+    let firstAt = 0;
+    const t0 = Date.now();
+    await ww.playLine(
+      'http://127.0.0.1:9', { audio: 'ref.wav', text: '参考' }, '你好', new AbortController().signal,
+      () => { firstAt = Date.now() - t0; }, false, false, '你好', 0, false, 'zh', () => {},
+    );
+    ww.hush();
+    expect(firstAt).toBeGreaterThanOrEqual(0);
+    expect(firstAt).toBeLessThan(200);
+  });
+
+  it('云端：播放器里还排着上一句时，按剩余时长推迟首声回调', async () => {
+    const { world: w } = await cloudWorld();
+    mock.synth = async () => AUDIO;
+    let queued = 0;
+    (w as unknown as { player: unknown }).player = {
+      usesSystemPlayer: false,
+      queuedMs: () => 150,
+      write: async () => { queued += 1; return 0; },
+      flush: () => 0,
+      cut: () => {},
+    };
+    const t0 = Date.now();
+    let settled = false;
+    const p = w.invoke('voice', 'test', ['你好']).then((r) => { settled = true; return r; });
+    await new Promise((r) => setTimeout(r, 40));
+    expect(settled).toBe(false);
+    await within(p, 1000);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(120);
+    expect(queued).toBe(1);
+  });
+
+  it('系统播放器模式：整句落盘 flush 入队后才触发首声', async () => {
+    const { world: w } = world('local');
+    const order: string[] = [];
+    const ww = w as unknown as {
+      player: unknown;
+      synthStream: () => AsyncGenerator<{ sampleRate: number; pcm: Buffer }>;
+      playLine: (
+        url: string, voice: { audio: string; text: string }, spoken: string, signal: AbortSignal,
+        onFirst: () => void, silent: boolean, deliver: boolean, text?: string, bubbleFrom?: number,
+        retried?: boolean, textLang?: string, onQueued?: () => void,
+      ) => Promise<{ first: number; wav: Buffer | null }>;
+    };
+    ww.player = {
+      usesSystemPlayer: true,
+      write: async () => { order.push('write'); return 0; },
+      flush: () => { order.push('flush'); return 0; },
+      cut: () => {},
+    };
+    ww.synthStream = async function* () {
+      yield { sampleRate: 24_000, pcm: Buffer.alloc(4800) };
+      await new Promise((r) => setTimeout(r, 20));
+      yield { sampleRate: 24_000, pcm: Buffer.alloc(4800) };
+    };
+    const played = await ww.playLine(
+      'http://127.0.0.1:9', { audio: 'ref.wav', text: '参考' }, '你好', new AbortController().signal,
+      () => { order.push('first'); }, false, false, '你好', 0, false, 'zh', () => { order.push('queued'); },
+    );
+    expect(order.filter((item) => item === 'flush')).toHaveLength(1);
+    expect(order.indexOf('flush')).toBeLessThan(order.indexOf('first'));
+    expect(order.indexOf('queued')).toBeLessThan(order.indexOf('first'));
+    expect(played.first).toBeGreaterThan(0);
   });
 });
 

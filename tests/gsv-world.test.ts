@@ -112,7 +112,7 @@ describe('gsv.cpp 作为本地后端', () => {
     await w.invoke('voice', 'stop', []);
   });
 
-  it('本机外放不再等 pet_say：入队即回执，首块音频直接写声卡', async () => {
+  it('本机外放：回执等到音频写进声卡（气泡与首声对齐）', async () => {
     await listen();
     const { world: w, cfg } = world();
     cfg.gsvCppUrl = `http://127.0.0.1:${port}`;
@@ -149,21 +149,23 @@ describe('gsv.cpp 作为本地后端', () => {
       pushEvent: async () => ({}),
     };
     const writes: number[] = [];
+    const order: string[] = [];
     (w as unknown as { player: unknown }).player = {
-      write: async () => { writes.push(Date.now()); },
+      write: async () => { writes.push(Date.now()); order.push('write'); },
       flush: () => {},
       cut: () => {},
     };
     const say = w.tools().find((tool) => tool.name === 'sovits_speak')!;
     const t0 = Date.now();
     const out = await say.handler({ text: '你好' }, {} as never) as { text: string };
+    order.push('returned');
     const returned = Date.now() - t0;
     expect(out.text).toContain('Said');
     expect(returned).toBeLessThan(1000);
-    // 旧实现会等满 2.2 秒才写声卡；现在没有 pet_say 也直接开播。
-    for (let i = 0; i < 50 && writes.length === 0; i++) await sleep(20);
+    // 回执在首块音频写进声卡之后才返回，后面的 pet_say 气泡才会和声音同时出现。
     expect(writes.length).toBeGreaterThan(0);
     expect(writes[0]! - t0).toBeLessThan(1500);
+    expect(order.indexOf('write')).toBeLessThan(order.indexOf('returned'));
 
     await w.invoke('voice', 'stop', []);
   });

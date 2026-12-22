@@ -389,14 +389,28 @@ export class Player {
     return this.rt !== null && Date.now() < this.endsAt;
   }
 
-  /** 排在已写入的音频后面播放。采样率或设备变了时等前面播完再重开流。 */
-  async write(sampleRate: number, raw: Buffer, gain = 1): Promise<void> {
+  /** 播放器里还排着多少毫秒音频（正在播的剩余部分 + 还没轮到的队列）。 */
+  queuedMs(): number {
+    const now = Date.now();
+    if (this.systemMode()) {
+      const current = this.sysChild ? Math.max(0, this.endsAt - now) : 0;
+      const queued = this.sysQueue.reduce((sum, item) => sum + item.ms, 0);
+      return current + queued;
+    }
+    return Math.max(0, this.endsAt - now);
+  }
+
+  /**
+   * 排在已写入的音频后面播放。采样率或设备变了时等前面播完再重开流。
+   * 返回这段 PCM 写进去之后还要多久才轮到它出声（毫秒），给气泡对齐首声用。
+   */
+  async write(sampleRate: number, raw: Buffer, gain = 1): Promise<number> {
     const pcm = applyGain(raw, gain);
     // 系统播放器：先攒着，`flush()` 时整段落盘交出去，避免几十毫秒一个进程。
     if (this.systemMode()) {
       this.rate = sampleRate;
       this.carry = Buffer.from(this.carry.length ? Buffer.concat([this.carry, pcm]) : pcm);
-      return;
+      return 0;
     }
     const device = this.opts.device();
     // 耳机拔掉 / 蓝牙断联后旧流会自己停掉：立刻关流重开，别等「队列播完」。
@@ -409,12 +423,15 @@ export class Player {
     const rt = this.rt!;
     try {
       rt.outputVolume = Math.max(0, Math.min(1, this.opts.volume()));
+      const now = Date.now();
+      // 写入前播放器里剩下的部分播完，才轮到这一段开头。
+      const startsIn = Math.max(0, this.endsAt - now);
       const buf = this.carry.length ? Buffer.concat([this.carry, pcm]) : pcm;
       const whole = buf.length - (buf.length % this.frameBytes);
       for (let at = 0; at < whole; at += this.frameBytes) rt.write(upmix(buf.subarray(at, at + this.frameBytes), this.channels));
       this.carry = Buffer.from(buf.subarray(whole));
-      const now = Date.now();
       this.endsAt = Math.max(this.endsAt, now) + (whole / 2 / sampleRate) * 1000;
+      return startsIn;
     } catch (err) {
       // 原生写失败 JS 层接不住流的状态；关掉让下一句重新开，别让一个坏流拖死后面所有句子。
       this.close();
@@ -422,15 +439,17 @@ export class Player {
     }
   }
 
-  /** 一句写完：把不足一帧的尾巴补静音写出去。 */
-  flush(): void {
+  /** 一句写完：把不足一帧的尾巴补静音写出去；返回这段音频还要多久才开始出声（系统播放器模式才非 0）。 */
+  flush(): number {
     if (this.systemMode()) {
       const pcm = this.carry;
       this.carry = Buffer.alloc(0);
-      if (pcm.length) this.enqueueSystem(pcm, this.rate);
-      return;
+      if (!pcm.length) return 0;
+      const startsIn = this.queuedMs();
+      this.enqueueSystem(pcm, this.rate);
+      return startsIn;
     }
-    if (!this.rt || !this.carry.length) return;
+    if (!this.rt || !this.carry.length) return 0;
     const frame = Buffer.alloc(this.frameBytes);
     this.carry.copy(frame);
     try {
@@ -441,6 +460,7 @@ export class Player {
     }
     this.endsAt = Math.max(this.endsAt, Date.now()) + FRAME_MS;
     this.carry = Buffer.alloc(0);
+    return 0;
   }
 
   /** 立刻停下，丢掉没播的部分。 */

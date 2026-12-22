@@ -1,7 +1,7 @@
 # TODO — 更好的GPTSovits 语音（Coopanion 插件）
 
 > 最后更新：2026-12-22（Asia/Shanghai）
-> 工作区版本：**0.16.13（未发布）**；本机 `data\extensions` 已安装 **0.16.13**（SoftVoice P1–P3 + 预设精简为 dfy/魔搭镜像/便携可选 + 多情绪参考 + 表单拖拽复用 + 参考语言 zh/en/ja + gsv.cpp 情绪卡 + 参考 WAV 自动重采样 + 基础音色热切换 + 短/长句退化与分句边界修复 + 热切换异常/统计/分句/标点边界/云端读响应体/gsv 热配置调试修复 + 移除 SoftVoice 星落落与切换确认框）供验收
+> 工作区版本：**0.16.14（未发布）**；本机 `data\extensions` 已安装 **0.16.14**（SoftVoice P1–P3 + 预设精简为 dfy/魔搭镜像/便携可选 + 多情绪参考 + 表单拖拽复用 + 参考语言 zh/en/ja + gsv.cpp 情绪卡 + 参考 WAV 自动重采样 + 基础音色热切换 + 短/长句退化与分句边界修复 + 热切换异常/统计/分句/标点边界/云端读响应体/gsv 热配置调试修复 + 移除 SoftVoice 星落落与切换确认框 + 各引擎首声/气泡对齐修复）供验收
 > 详细交接见 [HANDOFF.md](HANDOFF.md)；机器可读的状态见 [docs/STATE.md](docs/STATE.md)（`node scripts/handoff.mjs --write` 重新生成）；
 > 开新会话的提示词见 [docs/handoff-prompt.md](docs/handoff-prompt.md)；ROCm 代验清单见 [docs/rocm-acceptance.md](docs/rocm-acceptance.md)。
 > 本机训练产物（「祀」音色）在 `D:/Program Files/Coopanion/data/home/companion/data/trainers/shi`，训练记录 `D:/Program Files/Coopanion/data/shi-training.md`。
@@ -98,6 +98,8 @@
 - [ ] 真机验收 0.16.12（重启宿主）：云端厂家返回 200 头后卡住/断流时能按超时或 hush 立即结束、不卡队列；gsv 运行中切换 Vulkan/CPU 或改地址/目录会重启服务并最终就绪；连接已有 gsv 服务期间点停止不会跳回 ready/error。
 - [x] 0.16.13 SoftVoice 移除星落落 `xll-8b209ac77575` 预设（只保留 `dfy`），删除包内资源并自动清理旧副本/情绪/选中状态回退内置音色；音色页切换 SoftVoice 音色不再弹确认框直接切换；单测与二级校验通过。
 - [ ] 真机验收 0.16.13（重启宿主）：SoftVoice 音色页只显示内置 `soft-child-design-2` 与预设 `dfy`（不再有星落落），旧 `xll` 副本/情绪消失、若原本选中 xll 则回退内置；点「使用」直接切换不再弹确认框；GPT-SoVITS 的星落落预设仍正常。
+- [x] 0.16.14 修复各引擎「气泡快消失了声音才出来」：`sovits_speak` 统一等这一句真正轮到出声再回执；播放器 `write()` 返回队列剩余时长、`flush()` 返回系统播放器入队前排队时长并新增 `queuedMs()`；多句排队时按上一句剩余时长推迟下一句气泡；系统播放器延后到整句 flush 后；hush/停止立刻放行等待；新增本地/云端排队、hush、系统播放器与 gsv 时序单测，文档同步。
+- [ ] 真机验收 0.16.14（重启宿主）：本地 PyTorch / gsv.cpp / SoftVoice 与云端下，单句或多句回复的气泡都在对应这句声音响起时出现、不再早于声音数秒；中途 `sovits_hush` 或停止后等待中的工具调用立即结束、不卡住。
 
 
 
