@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.16.9
+
+- **基准测试中发现并修复的两处 SoftVoice 稳定性问题**：
+  - **长句流式 seed 退化**：0.16.8 的 `>16` 字流式路径仍固定 seed 21，实测在个别英文/中文长片段（如 `xll` + `Line 3 measures first-audio`、`dfy` + `Line 10/11 measures first-audio`）会不输出 EOS 并跑到动态长度上限，流式响应半路断开（`terminated`）。从 0.16.9 起 `>16` 字流式改用 **seed 23**（`xll`/`dfy` 各 26 个长片段样本 0 失败，seed 21 多次失败）；`<=16` 字短句仍走整段缓冲 + `seed 21 → 22 → 23 → 29 → 56 → 77` 重试，低首包延迟不变。
+  - **32 字硬切把句末标点单独切一片**：33 字整句（32 字 + 标点，如日语 10 号基准句）硬切后尾部只剩「。」，worker 会报 `input 没有可念的文字`。`splitSoftvoiceText` 现在遇到纯标点尾部会回退切点，保证每片都含可念字符且仍 ≤32 字（`32+句号` 切成 `31+2`）。
+  - 优化单句生成长度上限的日志与行为：截断信息带 seed 与时长；短句重试成功只输出最终音频。
+  - 验证：`pnpm typecheck`、602 单测、`pnpm build`、`check:audio`、`describe:extension`、`check:extension` 通过；同机基准（RTX 5070 Ti Laptop）首包中位约 61 ms（zh/ja/en），首包到明显语音 onset 中位约 380/374/154 ms，整句 RTF≈0.1（约 6.8× 实时，英文约 20×）。
+
 ## 0.16.8
 
 - **修复 SoftVoice 短句偶发退化（「生成达到上限，输出可能不完整」）**：

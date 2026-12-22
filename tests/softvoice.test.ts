@@ -487,6 +487,12 @@ describe('SoftVoice 分句与裸 PCM', () => {
     expect(pieces.map((p) => [...p].length)).toEqual([25, 20]);
     expect(pieces[0]!.endsWith('，')).toBe(true);
     expect(splitSoftvoiceText('你好，世界。')).toEqual(['你好，世界。']);
+    // 33 字整句（32 字 + 句号）不能把句号单独切成一片。
+    const withStop = `${'甲'.repeat(32)}。`;
+    const split = splitSoftvoiceText(withStop);
+    expect(split.map((p) => [...p].length)).toEqual([31, 2]);
+    expect(split.join('')).toBe(withStop);
+    expect(split.every((p) => [...p].some((ch) => /[\p{L}\p{N}]/u.test(ch)))).toBe(true);
   });
 
   it('emoji 等代理对按码点计数', () => {

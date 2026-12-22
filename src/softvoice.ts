@@ -895,6 +895,8 @@ export function splitSoftvoiceText(text: string): string[] {
         if (score < bestScore) { bestScore = score; cut = i; }
       }
       if (!cut) cut = MAX;
+      // 避免把末尾只剩标点的残片单独丢给 worker（会被判「没有可念的文字」）；从上一片让出一字。
+      while (cut > 1 && /^[\s\p{P}]+$/u.test(rest.slice(cut).join(''))) cut -= 1;
       const left = rest.slice(0, cut).join('');
       if (left.trim()) out.push(left);
       rest = rest.slice(cut);

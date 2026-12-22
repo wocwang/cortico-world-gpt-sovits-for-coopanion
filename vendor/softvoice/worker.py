@@ -46,6 +46,7 @@ LANG_MAP = {"zh": "Chinese", "en": "English", "ja": "Japanese"}  # P3 支持中/
 VOICE_KEY_BUILTIN = "builtin"
 VOICE_NAME_BUILTIN = "soft-child-design-2"
 RETRY_SEEDS = (21, 22, 23, 29, 56, 77)
+STREAM_SEED = 23
 BUFFER_RETRY_CHARS = 16
 
 
@@ -1137,14 +1138,14 @@ class SoftvoiceWorker:
                 peak_for_stream = 0.0
                 try:
                     trace = self.engine.synthesize(
-                        line, language, receive, emotion=resolved_emotion, seed=RETRY_SEEDS[0],
+                        line, language, receive, emotion=resolved_emotion, seed=STREAM_SEED,
                     )["trace"]
                     if peak_for_stream <= 0.002:
                         raise RuntimeError("模型输出静音")
                     gate.flush()
                 finally:
                     gate.abort()
-                final_seed = RETRY_SEEDS[0]
+                final_seed = STREAM_SEED
             if len(trace) > 2:
                 self.recent = min(0.215, max(0.90 * self.recent, trace[2][0] - trace[1][0]))
             if self.cache_enabled and emitted:
