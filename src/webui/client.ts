@@ -1788,12 +1788,6 @@ const voicesPanel: WebUiPanel = {
       sfId.disabled = busy;
       sfSaveBtn.disabled = busy;
       sfVoiceList.replaceChildren();
-      const confirmUse = (key: string, name: string): void => {
-        void (async () => {
-          if (!(await ui.confirm({ title: t.sfSwitchConfirmTitle, body: `${t.sfSwitchConfirm}\n\n${name}` }))) return;
-          await call('softvoiceUseVoice', [key]);
-        })();
-      };
       const addRow = (key: string, name: string, detail: string, valid: boolean, problem?: string | null, removable = key !== 'builtin'): void => {
         const line = ui.h('div', 'gsv-row');
         const pill = ui.h('span', 'gsv-pill');
@@ -1804,7 +1798,7 @@ const voicesPanel: WebUiPanel = {
         if (!valid) setPill(pill, t.sfVoiceInvalid, 'bad');
         else setPill(pill, current ? t.using : '', current ? 'on' : 'off');
         if (!current) {
-          const useBtn = ui.button(t.use, { size: 'sm', onClick: () => { useBtn.disabled = true; confirmUse(key, name); } });
+          const useBtn = ui.button(t.use, { size: 'sm', onClick: () => { useBtn.disabled = true; void call('softvoiceUseVoice', [key]); } });
           useBtn.disabled = busy || !valid || (activePortable && key !== 'builtin');
           acts.append(useBtn);
         }

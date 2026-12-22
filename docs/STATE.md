@@ -1,16 +1,17 @@
 # 当前状态快照
 
-生成时间：2026-12-22T02:10:24.908Z
+生成时间：2026-12-22T02:20:09.159Z
 仓库：D:\Users\HW W\Documents\pr-gpt-sovits\repo
 
 ## 版本
 
-- 工作区：**0.16.12**（package.json）
+- 工作区：**0.16.13**（package.json）
 - npm latest：**0.15.1**（与工作区不同）
 
 ## 提交
 
 ```
+c8b136f fix(cloud,gsv): keep timeouts across response bodies and apply gsv config changes live
 3fb3252 fix(softvoice): keep punctuation runs with sentences and allow retrying failed hot-switch
 bfc936a fix(softvoice): prevent failed hot-switch retries and keep punctuation tail intact
 0c535b2 fix(softvoice): stabilize long streaming and 32-char split edge
@@ -18,31 +19,31 @@ bfc936a fix(softvoice): prevent failed hot-switch retries and keep punctuation t
 afd5d42 feat(softvoice): hot-switch base voice and emotion references
 5e9b055 feat(softvoice): remove retired female/male presets
 031adee docs(todo): note Vulkan/MoltenVK and Metal dylib build for macOS SoftVoice
-bf659cd docs(todo): plan SoftVoice macOS Metal support
 ```
 
 ## 工作树
 
 - `M CHANGELOG.md`
 - ` M README.md`
+- ` M THIRD_PARTY_NOTICES.md`
 - ` M TODO.md`
+- ` D assets/softvoice-presets/xll-8b209ac77575/reference.wav`
+- ` D assets/softvoice-presets/xll-8b209ac77575/voice.json`
 - ` M package.json`
-- ` M src/cloud-voices.ts`
-- ` M src/cloud.ts`
-- ` M src/gsv-cpp.ts`
+- ` M src/i18n.ts`
+- ` M src/softvoice.ts`
+- ` M src/webui/client.ts`
 - ` M src/world.ts`
-- ` M tests/cloud-voices.test.ts`
-- ` M tests/cloud.test.ts`
-- ` M tests/gsv-cpp.test.ts`
-- ` M tests/gsv-world.test.ts`
+- ` M tests/softvoice-world.test.ts`
+- ` M tests/softvoice.test.ts`
 - `?? AGENTS.md`（别的工具生成的，未跟踪）
 - `?? CLAUDE.md`（别的工具生成的，未跟踪）
 - `?? scripts/tmp-breeze-check.ts`
 
 ## 本机安装
 
-- 已装版本：**0.16.12**（与工作区一致）
-- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-22T02:00:37.901Z）
+- 已装版本：**0.16.13**（与工作区一致）
+- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-22T02:17:36.754Z）
 
 ## 宿主配置（gpt-sovits）
 

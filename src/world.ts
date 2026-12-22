@@ -298,7 +298,7 @@ export class GptSovitsWorld implements World {
   private softvoiceSwitching = false;
   private softvoicePendingVoiceKey: string | null = null;
   private softvoiceLastSwitchError: string | null = null;
-  /** 随包预设音色（xll/dfy）元数据缓存；首次访问时复制到 dataDir。 */
+  /** 随包预设音色（dfy）元数据缓存；首次访问时复制到 dataDir。 */
   private softvoicePresetCache: SoftvoicePackMeta[] | null = null;
   /** 当前 worker 实际运行的 spec；用于配置变更时比较指纹并按需重载。 */
   private softvoiceRunningSpec: SoftvoiceStartSpec | null = null;
@@ -530,7 +530,7 @@ export class GptSovitsWorld implements World {
     return readSoftvoicePack(this.opts.dataDir, key);
   }
 
-  /** 随包内置预设（xll/dfy）；首次调用把包复制到 dataDir、清理已退役 female/male 残留并修正配置。 */
+  /** 随包内置预设（dfy）；首次调用把包复制到 dataDir、清理已退役 female/male/xll 残留并修正配置。 */
   private softvoicePresets(): SoftvoicePackMeta[] {
     if (this.softvoicePresetCache === null) {
       this.softvoicePresetCache = listSoftvoicePresets(this.opts.dataDir);
@@ -3766,7 +3766,7 @@ export class GptSovitsWorld implements World {
         case 'use': {
           const id = String(args[0] ?? '');
           const cv = selectedCustomVoice(this.cfg.voices ?? [], id);
-          // 预设音色（xll / dfy）也能从这里直接选中，不必只走配置页。
+          // 预设音色（dfy）也能从这里直接选中，不必只走配置页。
           if (id && !cv && !isPreset(id)) throw new Error('找不到这个自定义音色。');
           this.opts.persist({ voice: { preset: id || DEFAULT_PRESET, name: cv?.name ?? '', audio: cv?.audio ?? '', text: cv?.text ?? '', emotion: '' } });
           // 换成自带权重的音色时，推理模型跟着对齐，并在回执里明确告诉用户。
@@ -4460,7 +4460,7 @@ export interface PanelState {
     /** 当前手动选中的 SoftVoice 情绪 id（自动模式或未选为空）。 */
     emotion: string;
     voices: SoftvoicePackMeta[];
-    /** 随包内置的预设音色（xll / dfy，中文参考；首次使用时落到 dataDir）。 */
+    /** 随包内置的预设音色（dfy，中文参考；首次使用时落到 dataDir）。 */
     presets: SoftvoicePackMeta[];
     builtin: { key: 'builtin'; name: string };
     lastSwitchError: string | null;

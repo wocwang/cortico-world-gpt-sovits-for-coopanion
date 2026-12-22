@@ -299,29 +299,34 @@ describe('SoftVoice world 状态与生命周期', () => {
     expect(w.panelState().pathWarnings.map((x) => x.target)).toEqual(['runtimeDir', 'gsvCppDir', 'softvoiceDir']);
   });
 
-  it('随包内置预设音色仅 xll/dfy；退役 female/male 旧副本、选中配置与情绪自动清理', async () => {
+  it('随包内置预设音色仅 dfy；退役 female/male/xll 旧副本、选中配置与情绪自动清理', async () => {
     const { w, cfg, fake, dataDir } = readyWorld((c) => { c.softvoiceVoiceId = 'female-8a3a3d8cf04d'; });
     const root = join(dataDir, 'softvoice', 'voices');
-    for (const key of ['female-8a3a3d8cf04d', 'male-2a09a33f5afa']) {
+    for (const key of ['female-8a3a3d8cf04d', 'male-2a09a33f5afa', 'xll-8b209ac77575']) {
       mkdirSync(join(root, key), { recursive: true });
       writeFileSync(join(root, key, 'voice.json'), '{}');
     }
     const retiredEmotionAudio = join(dataDir, 'retired-emotion.wav');
+    const retiredXllAudio = join(dataDir, 'retired-xll.wav');
     writeFileSync(retiredEmotionAudio, 'wav');
+    writeFileSync(retiredXllAudio, 'wav');
     cfg.emotions = [
       { id: 'retired', voice: 'female-8a3a3d8cf04d', name: '开心', audio: retiredEmotionAudio, text: '你好' },
-      { id: 'kept', voice: 'xll-8b209ac77575', name: '平静', audio: join(dataDir, 'kept-emotion.wav'), text: '你好' },
+      { id: 'retired-xll', voice: 'xll-8b209ac77575', name: '平静', audio: retiredXllAudio, text: '你好' },
+      { id: 'kept', voice: 'dfy-fc52b647f817', name: '温柔', audio: join(dataDir, 'kept-emotion.wav'), text: '你好' },
     ];
     const st = w.panelState();
-    expect(st.softvoice.presets.map((p) => p.id)).toEqual(['xll', 'dfy']);
+    expect(st.softvoice.presets.map((p) => p.id)).toEqual(['dfy']);
     expect(st.softvoice.presets.every((p) => p.valid && p.language === 'Chinese')).toBe(true);
     expect(st.softvoice.voices).toEqual([]);
     expect(cfg.softvoiceVoiceId).toBe('');
     expect(st.softvoice.voiceKey).toBe('builtin');
     expect(cfg.emotions.map((e) => e.id)).toEqual(['kept']);
     expect(existsSync(retiredEmotionAudio)).toBe(false);
+    expect(existsSync(retiredXllAudio)).toBe(false);
     expect(existsSync(join(root, 'female-8a3a3d8cf04d'))).toBe(false);
     expect(existsSync(join(root, 'male-2a09a33f5afa'))).toBe(false);
+    expect(existsSync(join(root, 'xll-8b209ac77575'))).toBe(false);
     const dfy = st.softvoice.presets.find((p) => p.id === 'dfy')!;
     expect(dfy.duration).toBeGreaterThan(5);
     await expect(w.invoke('voice', 'softvoiceRemoveVoice', [dfy.key])).rejects.toThrow(/预设/);

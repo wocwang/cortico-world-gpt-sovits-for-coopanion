@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.16.13
+
+- **SoftVoice 移除星落落（`xll`）预设，并去掉切换音色确认弹窗**：
+  - SoftVoice（轻核语音）不再提供 `xll-8b209ac77575` 预设，随包只保留 `dfy`；删除包内 `assets/softvoice-presets/xll-8b209ac77575/`。旧数据目录里的副本、该预设的情绪配置/音频与选中状态会自动清理，选中 `xll` 的配置回退到内置 `soft-child-design-2`。GPT-SoVITS 的 `xll` 预设与参考音频不受影响。
+  - 音色页点 SoftVoice「使用」不再弹「切换 SoftVoice 音色」确认框，直接执行切换（运行中仍走热切换参考）。
+  - 同步 i18n（预设数量 1）、README 与 THIRD_PARTY_NOTICES；`pnpm typecheck`、单测、`pnpm build`、`check:audio`、`describe:extension`、`check:extension` 通过。
+
 ## 0.16.12
 
 - **云端与 gsv.cpp 调试修复**：

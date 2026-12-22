@@ -376,20 +376,23 @@ describe('SoftVoice 音色包', () => {
     expect(freq).toBeLessThan(450);
   });
 
-  it('随包预设只剩 xll/dfy，旧数据目录里的 female/male 预设副本自动清理', () => {
+  it('随包预设只剩 dfy，旧数据目录里的 female/male/xll 预设副本自动清理', () => {
     const data = tempDir('softvoice-presets-');
     const root = join(data, 'softvoice', 'voices');
-    for (const key of ['female-8a3a3d8cf04d', 'male-2a09a33f5afa', 'user-abc123abc123']) {
+    for (const key of ['female-8a3a3d8cf04d', 'male-2a09a33f5afa', 'xll-8b209ac77575', 'user-abc123abc123']) {
       mkdirSync(join(root, key), { recursive: true });
       writeFileSync(join(root, key, 'note.txt'), 'x');
     }
     mkdirSync(join(data, 'softvoice', 'emotions', 'female-8a3a3d8cf04d'), { recursive: true });
+    mkdirSync(join(data, 'softvoice', 'emotions', 'xll-8b209ac77575'), { recursive: true });
     const presets = listSoftvoicePresets(data);
-    expect(presets.map((p) => p.id)).toEqual(['xll', 'dfy']);
+    expect(presets.map((p) => p.id)).toEqual(['dfy']);
     expect(presets.every((p) => p.valid && p.language === 'Chinese')).toBe(true);
     expect(existsSync(join(root, 'female-8a3a3d8cf04d'))).toBe(false);
     expect(existsSync(join(root, 'male-2a09a33f5afa'))).toBe(false);
+    expect(existsSync(join(root, 'xll-8b209ac77575'))).toBe(false);
     expect(existsSync(join(data, 'softvoice', 'emotions', 'female-8a3a3d8cf04d'))).toBe(false);
+    expect(existsSync(join(data, 'softvoice', 'emotions', 'xll-8b209ac77575'))).toBe(false);
     expect(existsSync(join(root, 'user-abc123abc123'))).toBe(true);
   });
 

@@ -597,16 +597,16 @@ export function listSoftvoicePacks(dataDir: string): SoftvoicePackMeta[] {
 }
 
 const PRESET_PACK_ROOT = fileURLToPath(new URL('../assets/softvoice-presets', import.meta.url));
-const PRESET_ORDER = ['xll', 'dfy'];
-/** 0.16.6 起不再随包提供的 SoftVoice 预设；旧版本复制到数据目录的副本会被自动清理。 */
-export const RETIRED_SOFTVOICE_PRESET_KEYS = ['female-8a3a3d8cf04d', 'male-2a09a33f5afa'] as const;
+const PRESET_ORDER = ['dfy'];
+/** 不再随包提供的 SoftVoice 预设（0.16.6 移除 female/male，0.16.13 移除 xll）；旧数据目录副本会被自动清理。 */
+export const RETIRED_SOFTVOICE_PRESET_KEYS = ['female-8a3a3d8cf04d', 'male-2a09a33f5afa', 'xll-8b209ac77575'] as const;
 const RETIRED_PRESET_SET = new Set<string>(RETIRED_SOFTVOICE_PRESET_KEYS);
 export function isRetiredSoftvoicePresetKey(key: string): boolean {
   return RETIRED_PRESET_SET.has(key.trim());
 }
 
 /**
- * 随包内置的 SoftVoice 预设音色（复用 GPT-SoVITS 预设的中文参考音频：xll / dfy）。
+ * 随包内置的 SoftVoice 预设音色（复用 GPT-SoVITS 预设的中文参考音频：dfy）。
  * 首次使用时复制到 `<dataDir>/softvoice/voices/<key>/`（只写插件数据目录，不写包目录），
  * 之后由 worker 正常提取并在数据目录缓存 features.json；已有有效目录（含特征缓存）不覆盖。
  */
