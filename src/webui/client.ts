@@ -1214,9 +1214,13 @@ const voicesPanel: WebUiPanel = {
       eError,
       eActs,
     );
+    const emotionAddRow = ui.h('div', 'gsv-emotion-add');
+    emotionAddRow.append(emotionAddBtn);
     const emotionAuto = ui.checkbox(t.emotionAuto, { onChange: (checked) => void call('setEmotionAuto', [checked]) });
+    const emotionAutoRow = ui.h('div', 'gsv-emotion-auto');
+    emotionAutoRow.append(emotionAuto.el);
     const emotionAutoNote = ui.h('div', 'gsv-detail');
-    emotionCard.body.append(emotionNote, emotionList, emotionAddBtn, emotionForm, emotionAuto.el, emotionAutoNote);
+    emotionCard.body.append(emotionNote, emotionList, emotionAddRow, emotionForm, emotionAutoRow, emotionAutoNote);
 
     // ---- SoftVoice 音色管理：沿用 GPT-SoVITS 本地音色卡那套（列表 + 使用/删除 + 添加表单）
     const sfVoiceCard = card('voices-softvoice', t.sfTitle, t.sfVoiceManageHint);
@@ -1484,7 +1488,8 @@ const voicesPanel: WebUiPanel = {
         : (!currentId ? t.emotionNeedCustom
           : preset ? t.emotionsPreset
             : s.emotions.length ? '' : t.emotionsEmpty);
-      emotionAddBtn.hidden = !custom || s.emotionAuto || !emotionForm.hidden;
+      // 自动判断打开时也可以继续添加情绪；只有不可编辑的音色或表单已打开时才隐藏添加按钮。
+      emotionAddBtn.hidden = !custom || !emotionForm.hidden;
       emotionAddBtn.disabled = s.emotions.length >= s.emotionBudget.limit;
       emotionList.replaceChildren();
       for (const e of s.emotions) {
@@ -1518,7 +1523,8 @@ const voicesPanel: WebUiPanel = {
       }
       if (preset && !s.emotions.length) emotionList.append(ui.h('div', 'gsv-detail', t.emotionsPresetNone));
       emotionAuto.setChecked(s.emotionAuto);
-      emotionAuto.input.disabled = !s.emotions.length;
+      // 换到没有情绪的音色时仍要能取消勾选（也允许先勾着，随后添加情绪）；不能因为当前没有情绪就锁死。
+      emotionAuto.input.disabled = false;
       emotionAutoNote.textContent = !s.emotions.length
         ? t.emotionAutoNeeds
         : (s.emotionBudget.used > s.emotionBudget.limit ? t.emotionBudget(s.emotionBudget.used) : '');
