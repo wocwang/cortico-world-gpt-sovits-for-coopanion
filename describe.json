@@ -18,7 +18,7 @@
           },
           "emotion": {
             "type": "string",
-            "description": "Optional emotion for this line (a name from the configured list). Only present when the user turned on model-chosen emotions and the current voice has emotions; omit it when unsure."
+            "description": "Optional emotion for this line (a name from the available-emotions list this plugin announces). Use it only when the plugin instructions or a [gpt-sovits.emotions] event lists available emotions for the current voice; otherwise omit it."
           },
           "lang": {
             "type": "string",
@@ -76,6 +76,14 @@
       "description": {
         "zh": "语音语言被切换，随后台词该怎么写（直接照读还是先翻译）。",
         "en": "The speech language changed, and how the next lines should be written (read as-is or translated first)."
+      },
+      "trigger": "piggyback"
+    },
+    {
+      "type": "gpt-sovits.emotions",
+      "description": {
+        "zh": "模型自主判断情绪开关或当前音色可用情绪变化，随后 sovits_speak 可按事件里的名称传 emotion。",
+        "en": "Model-chosen speech emotions were toggled or the current voice's available emotions changed; sovits_speak can now take emotion using a listed name."
       },
       "trigger": "piggyback"
     }

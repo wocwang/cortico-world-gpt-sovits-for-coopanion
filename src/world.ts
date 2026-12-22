@@ -209,6 +209,9 @@ interface FolderPick {
 /** 语音语言被切换时推给 bot；配置页写入不会通知 World，只能自己盯着。 */
 export const LANGUAGE_EVENT = 'gpt-sovits.language';
 
+/** 模型自主判断情绪开关或当前可用情绪变化时推给 bot；宿主不会因配置热改自动刷新工具表/前缀。 */
+export const EMOTION_EVENT = 'gpt-sovits.emotions';
+
 export interface GptSovitsWorldOptions {
   cfg: GptSovitsConfigSection;
   timezone: string;
@@ -359,6 +362,8 @@ export class GptSovitsWorld implements World {
   private weightsFailed = '';
   /** 上一次告诉 bot 的语音语言；配置变了就推事件。 */
   private appliedTextLang: SpeechLang | null = null;
+  /** 上一次告诉 bot 的自动情绪状态（开关 + 可用情绪名），用来检测热改。 */
+  private appliedEmotion: { on: boolean; sig: string } | null = null;
   /** 最近一次渲染 WebUI 的界面语言，配置分类页据此取字段标题。 */
   private uiLanguage: Language = 'zh';
   private langTimer: NodeJS.Timeout | undefined;
@@ -1314,8 +1319,8 @@ export class GptSovitsWorld implements World {
     const names = this.emotionAutoNames();
     const emotionRule = names.length
       ? (this.cfg.promptLanguage === 'zh'
-        ? `这个音色配了情绪参考（${names.join('、')}），现在由你按句判断。只有台词本身明显在演某种情绪（大笑、哭腔、发火、撒娇的低语）时，才在 \`sovits_speak\` 里传 \`emotion\`；拿不准、或只是普通叙述，就不要传，默认参考更稳。情绪只影响这一句，别为了「有变化」每句都换。`
-        : `This voice has emotion references (${names.join(', ')}), and you choose per line. Pass \`emotion\` to \`sovits_speak\` only when the line is clearly acting out a feeling (laughing, crying, angry, a soft coaxing whisper); when unsure or just narrating, omit it — the default reference is steadier. An emotion affects that line only, so do not switch every line just for variety.`)
+        ? `这个音色配了情绪参考（${names.join('、')}），现在由你按句判断。只有台词本身明显在演某种情绪（大笑、哭腔、发火、撒娇的低语）时，才在 \`sovits_speak\` 里传 \`emotion\`；拿不准、或只是普通叙述，就不要传，默认参考更稳。情绪只影响这一句，别为了「有变化」每句都换。之后开关或可用情绪变化会收到 \`[gpt-sovits.emotions]\` 事件，以最新事件为准。`
+        : `This voice has emotion references (${names.join(', ')}), and you choose per line. Pass \`emotion\` to \`sovits_speak\` only when the line is clearly acting out a feeling (laughing, crying, angry, a soft coaxing whisper); when unsure or just narrating, omit it — the default reference is steadier. An emotion affects that line only, so do not switch every line just for variety. Later changes to this switch or the available emotions arrive as \`[gpt-sovits.emotions]\` events; follow the latest one.`)
       : '';
     return {
       'sovits.state': this.stateFor(w),
@@ -1394,14 +1399,14 @@ export class GptSovitsWorld implements World {
       : '';
     const emotionNames = this.emotionAutoNames();
     const properties = { ...(speak!.parameters as { properties?: Record<string, unknown> }).properties };
+    // 始终保留 emotion 参数位：宿主只在启动/重载前缀时装配工具表，配置热改不会刷新 schema；
+    // 可用情绪名称由 `gpt-sovits.emotions` 事件告知模型。
     if (emotionNames.length) {
       properties.emotion = {
         type: 'string',
         enum: emotionNames,
         description: 'Optional emotion for this line, chosen from the list; omit it when unsure or for plain narration. It only affects this line.',
       };
-    } else {
-      delete properties.emotion;
     }
     const emotionPart = emotionNames.length
       ? ` Available emotions (optional, pass as emotion only when the line clearly acts out a feeling; omit when unsure): ${emotionNames.join(' / ')}.`
@@ -2231,8 +2236,10 @@ export class GptSovitsWorld implements World {
     const bad = this.modelMismatch();
     if (bad) this.log.warn('推理模型与音色权重的版本不一致，换音色时会自动对齐', { want: bad.want, current: bad.current });
     this.appliedTextLang = null;
+    this.appliedEmotion = null;
     this.syncLanguage(true);
-    this.langTimer = setInterval(() => this.syncLanguage(), 1000);
+    this.syncEmotionContext();
+    this.langTimer = setInterval(() => { this.syncLanguage(); this.syncEmotionContext(); }, 1000);
     if (this.launching && this.canStart()) void this.startServer().finally(() => { this.launching = false; });
     else this.launching = false;
     void this.startHttpApi();
@@ -2282,6 +2289,52 @@ export class GptSovitsWorld implements World {
       : `${initial ? 'Current speech language' : 'The speech language is now'} ${lang.name}: ${lang.rule}`;
     void this.host.pushEvent({
       type: LANGUAGE_EVENT,
+      ts: nowIso(this.opts.timezone),
+      source: this.id,
+      origin: 'internal',
+      senderKey: this.id,
+      text,
+    }, { trigger: 'piggyback' });
+  }
+
+  /**
+   * 模型自主判断情绪的开关或当前音色可用情绪变化时推一条事件。
+   * 宿主只在启动/重载前缀时组装环境段和工具表，配置页/面板热改不会刷新它们，
+   * 所以要把当前可用的情绪名称直接告诉模型，否则模型会说没有可填的情绪参数。
+   */
+  private syncEmotionContext(): void {
+    const on = this.cfg.emotionAuto === true;
+    const voiceId = this.softvoiceActive() ? this.softvoiceCurrentVoiceKey() : this.currentVoiceId();
+    // 每秒轮询只看内存里的配置（不读参考音频文件）；只有开关、音色或情绪配置变了才重新校验并推事件。
+    const rows = emotionsOf(this.cfg.emotions ?? [], voiceId)
+      .map((e) => `${e.id}\u001e${e.name}\u001e${e.audio}\u001e${e.text}`)
+      .join('\u001f');
+    const sig = `${on ? '1' : '0'}|${this.cfg.promptLanguage}|${voiceId}|${rows}`;
+    const prev = this.appliedEmotion;
+    if (prev?.sig === sig) return;
+    this.appliedEmotion = { on, sig };
+    if (!this.host || this.stopped) return;
+    // 启动时只在开启自动情绪时通知；运行中从开变关再补一条关闭通知。
+    if (!on && (!prev || prev.on === false)) return;
+    const names = this.emotionAutoNames();
+    const zh = this.cfg.promptLanguage !== 'en';
+    let text: string;
+    if (on && names.length) {
+      const list = zh ? names.map((name) => `「${name}」`).join('、') : names.join(', ');
+      text = zh
+        ? `语音情绪自动判断已开启，当前音色可用情绪：${list}。台词明显在演某种情绪（如大笑、哭腔、发火、撒娇的低语）时，在 \`sovits_speak\` 里传 \`emotion\` 为其中一个名称；普通叙述或拿不准就不传。情绪只影响这一句，别为了「有变化」每句都换。`
+        : `Model-chosen speech emotions are on. Available emotions for the current voice: ${list}. When a line clearly acts out a feeling (laughing, crying, angry, a soft coaxing whisper), pass one of these names as \`emotion\` to \`sovits_speak\`; omit it for plain narration or when unsure. It only affects that line, so do not switch every line just for variety.`;
+    } else if (on) {
+      text = zh
+        ? '语音情绪自动判断已开启，但当前音色没有可用的情绪参考；`sovits_speak` 暂时不会切换情绪，照常合成基础参考。'
+        : 'Model-chosen speech emotions are on, but the current voice has no usable emotion references; `sovits_speak` will keep using the base reference.';
+    } else {
+      text = zh
+        ? '语音情绪自动判断已关闭；`sovits_speak` 不再按句切换情绪，改用手动选中的情绪或基础参考，不要再传 `emotion`。'
+        : 'Model-chosen speech emotions are off; `sovits_speak` no longer switches emotions per line (it uses the manually selected emotion or base reference), so do not pass `emotion`.';
+    }
+    void this.host.pushEvent({
+      type: EMOTION_EVENT,
       ts: nowIso(this.opts.timezone),
       source: this.id,
       origin: 'internal',
@@ -3561,6 +3614,7 @@ export class GptSovitsWorld implements World {
 
   private setEmotionAuto(on: boolean): PanelState {
     this.opts.persist({ emotionAuto: on });
+    this.syncEmotionContext();
     return this.panelState();
   }
   // ---------------------------------------------------------------- WebUI

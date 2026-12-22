@@ -254,4 +254,48 @@ describe('gsv.cpp 作为本地后端', () => {
     expect(body.prompt_lang).toBe('zh');
     await w.invoke('voice', 'stop', []);
   });
+
+  it('模型自主判断情绪：emotion 参数常驻工具声明，热改开关/可用情绪会推事件告知模型', async () => {
+    const { world: w, cfg, dataDir } = world();
+    mkdirSync(join(dataDir, 'voices'), { recursive: true });
+    const baseAudio = join(dataDir, 'voices', 'base.wav');
+    const baseWav = wavBytes(Buffer.alloc(24_000 * 4 * 2), 24_000);
+    writeFileSync(baseAudio, baseWav);
+    cfg.voices = [{ id: 'cv-test', name: '测试', audio: baseAudio, text: '基础台本。', weights: { gpt: '', sovits: '' } }];
+    cfg.voice = { preset: 'cv-test', name: '测试', audio: baseAudio, text: '基础台本。', emotion: '' };
+    const added = await w.invoke('voices', 'emotionAdd', ['cv-test', '开心', baseWav.toString('base64'), '开心台本。']) as {
+      emotions: Array<{ id: string; name: string }>;
+    };
+    expect(added.emotions).toHaveLength(1);
+
+    // 即使还没开启自动情绪、没有可用名称，工具里也保留 emotion 参数位：
+    // 宿主只在启动/重载前缀时装配工具表，热改配置不会刷新 schema。
+    const speak = w.tools().find((item) => item.name === 'sovits_speak')!;
+    const property = (speak.parameters as { properties: Record<string, { description?: string; enum?: string[] }> }).properties.emotion!;
+    expect(property).toBeTruthy();
+    expect(property.enum).toBeUndefined();
+
+    const events: Array<{ type: string; text: string }> = [];
+    (w as unknown as { host: unknown }).host = {
+      log: { warn: () => {}, info: () => {} },
+      pushEvent: async (event: { type: string; text: string }) => { events.push(event); return event; },
+    };
+    await w.invoke('voices', 'setEmotionAuto', [true]);
+    expect(events).toHaveLength(1);
+    expect(events[0]!.type).toBe('gpt-sovits.emotions');
+    expect(events[0]!.text).toContain('开心');
+    expect(events[0]!.text).toContain('sovits_speak');
+    const enabled = w.tools().find((item) => item.name === 'sovits_speak')!;
+    const enabledProp = (enabled.parameters as { properties: Record<string, { enum?: string[] }> }).properties.emotion!;
+    expect(enabledProp.enum).toEqual(['开心']);
+    expect(w.envPromptVars()['sovits.emotions']).toContain('gpt-sovits.emotions');
+
+    // 每秒轮询不会重复推同一条事件。
+    (w as unknown as { syncEmotionContext: () => void }).syncEmotionContext();
+    expect(events).toHaveLength(1);
+
+    await w.invoke('voices', 'setEmotionAuto', [false]);
+    expect(events).toHaveLength(2);
+    expect(events[1]!.text).toContain('关闭');
+  });
 });

@@ -1,16 +1,17 @@
 # 当前状态快照
 
-生成时间：2026-12-22T02:57:30.223Z
+生成时间：2026-12-22T03:34:00.871Z
 仓库：D:\Users\HW W\Documents\pr-gpt-sovits\repo
 
 ## 版本
 
-- 工作区：**0.16.14**（package.json）
+- 工作区：**0.16.15**（package.json）
 - npm latest：**0.15.1**（与工作区不同）
 
 ## 提交
 
 ```
+2913980 fix(voice): align speech bubble timing with queued audio start
 1bc483b feat(softvoice): remove xll preset and skip voice switch confirmation
 c8b136f fix(cloud,gsv): keep timeouts across response bodies and apply gsv config changes live
 3fb3252 fix(softvoice): keep punctuation runs with sentences and allow retrying failed hot-switch
@@ -18,7 +19,6 @@ bfc936a fix(softvoice): prevent failed hot-switch retries and keep punctuation t
 0c535b2 fix(softvoice): stabilize long streaming and 32-char split edge
 7733729 fix(softvoice): retry short lines that hit generation cap
 afd5d42 feat(softvoice): hot-switch base voice and emotion references
-5e9b055 feat(softvoice): remove retired female/male presets
 ```
 
 ## 工作树
@@ -26,19 +26,20 @@ afd5d42 feat(softvoice): hot-switch base voice and emotion references
 - `M CHANGELOG.md`
 - ` M README.md`
 - ` M TODO.md`
+- ` M describe.json`
 - ` M package.json`
-- ` M src/player.ts`
+- ` M src/definition.ts`
+- ` M src/tools.ts`
 - ` M src/world.ts`
 - ` M tests/gsv-world.test.ts`
-- ` M tests/world-speak.test.ts`
 - `?? AGENTS.md`（别的工具生成的，未跟踪）
 - `?? CLAUDE.md`（别的工具生成的，未跟踪）
 - `?? scripts/tmp-breeze-check.ts`
 
 ## 本机安装
 
-- 已装版本：**0.16.14**（与工作区一致）
-- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-22T02:50:51.655Z）
+- 已装版本：**0.16.15**（与工作区一致）
+- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-22T03:33:56.614Z）
 
 ## 宿主配置（gpt-sovits）
 
