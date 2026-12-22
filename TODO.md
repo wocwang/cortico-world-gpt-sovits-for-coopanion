@@ -12,7 +12,7 @@
 
 ### 0.17.1 已落地（CI 自建 + 一键下载，待构建上传/真机验证）
 
-- [x] `.github/workflows/build-softvoice-mac.yml`：`macos-14`（arm64）拉取 qwentts.cpp Metal PR 分支（优先固定提交 `e3ac783`）`buildmetal.sh` 编译 `libqwen.dylib`，下载校验 Q8 模型，引入固定 SHA-256 的 python-build-standalone 3.12（aarch64-apple-darwin）并装 `numpy`/`soundfile`，写 `native-runtime.json`，打包 `softvoice-0.5.8-mac-arm64.tar.gz`；手动触发产物在 Artifacts，推 `softvoice-mac-v*` 标签时附加到 GitHub Release。
+- [x] `.github/workflows/build-softvoice-mac.yml`：`macos-15`（arm64）拉取 qwentts.cpp Metal PR 分支（优先固定提交 `e3ac783`）`buildmetal.sh` 编译 `libqwen.dylib`，下载校验 Q8 模型，引入固定 SHA-256 的 python-build-standalone 3.12（aarch64-apple-darwin）并装 `numpy`/`soundfile`，写 `native-runtime.json`，打包 `softvoice-0.5.8-mac-arm64.tar.gz`；手动触发产物在 Artifacts，推 `softvoice-mac-v*` 标签时附加到 GitHub Release。
 - [x] `src/catalog.ts` 新增 `SOFTVOICE_MAC_RUNTIME` + `softvoiceMacRuntimePublished()`；`SoftvoiceJob` 增加 darwin 托管安装（校验 SHA-256、解压、检查完整性、替换托管目录），macOS 拒绝便携版；面板按 `downloadPublished` 显示下载区或未发布提示（隐藏便携版按钮）。
 - [x] macOS 取消纯英文路径限制（仅 Windows 保留）；新增单测覆盖 darwin 托管安装、Unicode 路径、清单与工作流一致。
 - [ ] **构建并上传 macOS 运行时整包**：在 GitHub 手动触发 `Build SoftVoice macOS runtime` workflow（或推 tag `softvoice-mac-v0.5.8`），下载 Artifacts / Release 整包，确认 `libqwen.dylib` 符号与 sha256，把实测 `bytes` 与 `sha256` 回填 `src/catalog.ts` 的 `SOFTVOICE_MAC_RUNTIME`。

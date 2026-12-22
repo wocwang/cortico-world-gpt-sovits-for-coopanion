@@ -212,7 +212,7 @@ runtime/bin/python3 -m pip install -r requirements.txt
 
 从 **0.17.0** 起 macOS 上也能选「本地 · SoftVoice（轻核语音，实验）」，仅支持 Apple Silicon（M1 及以上、macOS 14+），Intel Mac 不可用；播放仍走系统 `afplay`，其余（分句、音色包、情绪参考、热切换、缓存/gate、统计）与 Windows 共用同一套插件侧逻辑。该路径**尚未在真机验证**，欢迎反馈。
 
-- **一键下载（托管运行时）**：GitHub Actions 工作流 [`.github/workflows/build-softvoice-mac.yml`](.github/workflows/build-softvoice-mac.yml) 在 `macos-14`（arm64）上从 qwentts.cpp 的 Metal 分支编译 `libqwen.dylib`、下载校验 Q8 模型、打包独立 Python（`numpy`/`soundfile`）与 `native-runtime.json`，产出 `softvoice-0.5.8-mac-arm64.tar.gz`。手动触发时从 Actions Artifacts 取包；推送 `softvoice-mac-v0.5.8` 标签会自动发到同名 GitHub Release。把字节数与 SHA-256 回填到 `src/catalog.ts` 的 `SOFTVOICE_MAC_RUNTIME` 后，面板即出现「下载完整运行时」按钮并校验解压到托管目录。**当前尚未实际构建上传，字节数仍为 0，面板会显示“托管包尚未发布”的提示**；发布后无需再自备。
+- **一键下载（托管运行时）**：GitHub Actions 工作流 [`.github/workflows/build-softvoice-mac.yml`](.github/workflows/build-softvoice-mac.yml) 在 `macos-15`（arm64）上从 qwentts.cpp 的 Metal 分支编译 `libqwen.dylib`、下载校验 Q8 模型、打包独立 Python（`numpy`/`soundfile`）与 `native-runtime.json`，产出 `softvoice-0.5.8-mac-arm64.tar.gz`。手动触发时从 Actions Artifacts 取包；推送 `softvoice-mac-v0.5.8` 标签会自动发到同名 GitHub Release。把字节数与 SHA-256 回填到 `src/catalog.ts` 的 `SOFTVOICE_MAC_RUNTIME` 后，面板即出现「下载完整运行时」按钮并校验解压到托管目录。**当前尚未实际构建上传，字节数仍为 0，面板会显示“托管包尚未发布”的提示**；发布后无需再自备。
 - **自行构建 / 自备**：在 Apple Silicon Mac 上运行 `bash scripts/build-softvoice-mac.sh`（可加 `--out <目录>`、`--models <已有模型目录>`）：从 qwentts.cpp 的 Metal 构建分支编译 `libqwen.dylib`，下载并校验 Q8 模型、创建含 `numpy`/`soundfile` 的 venv，并写好 `native-runtime.json`；完成后在面板选择输出目录即可。也可手动准备同样布局的运行时目录。
 
 - **运行时自备**（插件不提供 macOS 托管下载）：运行时目录需包含：

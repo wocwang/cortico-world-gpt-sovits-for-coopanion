@@ -3,7 +3,7 @@
 ## 0.17.1
 
 - **SoftVoice macOS 一键下载补齐（GitHub Actions 自建 + 插件端 darwin 托管安装）**：
-  - 新增 `.github/workflows/build-softvoice-mac.yml`：在 `macos-14`（arm64）runner 上拉取 qwentts.cpp Metal PR 分支（优先固定提交 `e3ac783`）编译 `libqwen.dylib`，下载并校验 Q8 模型，引入固定 SHA-256 的 python-build-standalone 3.12（aarch64-apple-darwin）并安装 `numpy`/`soundfile`，生成 `native-runtime.json`，打包 `softvoice-0.5.8-mac-arm64.tar.gz`。手动触发时产物在 Actions Artifacts；推送 `softvoice-mac-v*` 标签时自动创建/更新同名 GitHub Release 并附加整包与 sha256 文件。
+  - 新增 `.github/workflows/build-softvoice-mac.yml`：在 `macos-15`（arm64）runner 上拉取 qwentts.cpp Metal PR 分支（优先固定提交 `e3ac783`）编译 `libqwen.dylib`，下载并校验 Q8 模型，引入固定 SHA-256 的 python-build-standalone 3.12（aarch64-apple-darwin）并安装 `numpy`/`soundfile`，生成 `native-runtime.json`，打包 `softvoice-0.5.8-mac-arm64.tar.gz`。手动触发时产物在 Actions Artifacts；推送 `softvoice-mac-v*` 标签时自动创建/更新同名 GitHub Release 并附加整包与 sha256 文件。
   - `src/catalog.ts` 新增 `SOFTVOICE_MAC_RUNTIME` 与 `softvoiceMacRuntimePublished()`：字节数为 0 时视为未发布；发布后把实测字节数与 SHA-256 回填即可生效。
   - `SoftvoiceJob` 增加 darwin 分支：校验整包 SHA-256、解压、检查 `native-runtime.json` / `libqwen.dylib` / Python 与模型完整性后替换到托管目录；macOS 拒绝便携版；新增可选 `platform` 参数便于单测。
   - 面板：macOS 在托管包已发布时显示「下载完整运行时」与安装/重装按钮（隐藏便携版按钮）；未发布时显示需要自行构建或自备的提示；自备目录入口保持不变。`PanelState.softvoice` 新增 `downloadPublished`，中英文案同步。

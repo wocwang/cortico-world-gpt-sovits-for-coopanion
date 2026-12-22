@@ -1090,7 +1090,7 @@ describe('SoftVoice 托管下载配置', () => {
 
   it('macOS 运行时清单与 GitHub Actions 工作流一致', () => {
     const yml = readFileSync(new URL('../.github/workflows/build-softvoice-mac.yml', import.meta.url), 'utf8');
-    expect(yml).toContain('macos-14');
+    expect(yml).toContain('macos-15');
     expect(yml).toContain('buildmetal.sh');
     expect(yml).toContain('libqwen.dylib');
     expect(yml).toContain('softvoice-mac-v');

@@ -1,6 +1,6 @@
 name: Build SoftVoice macOS runtime
 
-# 在 GitHub Actions 的 macOS arm64 runner 上从源码构建 SoftVoice（轻核语音）运行时：
+# 在 GitHub Actions 的 macOS arm64 runner（macos-15，M1）上从源码构建 SoftVoice（轻核语音）运行时：
 # qwentts.cpp Metal 分支 -> libqwen.dylib（ABI 5）+ 两个 Q8 GGUF 模型 + 独立 Python（numpy/soundfile），
 # 打成一个 tar.gz，供插件在 macOS Apple Silicon 上一键下载。
 #
@@ -20,8 +20,9 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-14
-    timeout-minutes: 150
+    # GitHub 标准 arm64 macOS runner 标签：macos-15（M1）；macos-14 已下线（配置不支持）。
+    runs-on: macos-15
+    timeout-minutes: 180
     env:
       SOFTVOICE_VERSION: '0.5.8'
       QWEN_REPO: https://github.com/ServeurpersoCom/qwentts.cpp.git
