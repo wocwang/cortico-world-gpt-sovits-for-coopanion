@@ -159,15 +159,15 @@ export const SOFTVOICE_FULL_MODELS: readonly PinnedFile[] = [
 
 /**
  * SoftVoice macOS（Apple Silicon + Metal）自建运行时整包：
- * 由 .github/workflows/build-softvoice-mac.yml（macos-14 arm64）从 qwentts.cpp Metal 分支构建，
- * 含 libqwen.dylib、Q8 模型与独立 Python（numpy/soundfile）。`bytes` 为 0 表示尚未发布：
- * 发布后把日志/Artifacts 里的「字节数 + SHA-256」填到下面两处即可在面板一键下载。
+ * 由 .github/workflows/build-softvoice-mac.yml（macos-15 arm64）从 qwentts.cpp Metal 分支构建，
+ * 含 libqwen.dylib、Q8 模型与独立 Python（numpy/soundfile）。字节数与 SHA-256 取自
+ * GitHub Release `softvoice-mac-v0.5.8` 的实测值（2026-12-22，Actions run 50999988325）。
  * 整包来源：GitHub Release tag `softvoice-mac-v<版本>`，与 workflow 的触发标签一致。
  */
 export const SOFTVOICE_MAC_RUNTIME: PinnedFile = {
   path: `softvoice-${SOFTVOICE_VERSION}-mac-arm64.tar.gz`,
-  bytes: 0,
-  sha256: '',
+  bytes: 1_254_148_512,
+  sha256: 'c516e51b242980e30c92070a6a46e09c622e1ef6e9e734a33e15f17a7301adfd',
   sources: ghParts(`https://github.com/wocwang/cortico-world-gpt-sovits-for-coopanion/releases/download/softvoice-mac-v${SOFTVOICE_VERSION}/softvoice-${SOFTVOICE_VERSION}-mac-arm64.tar.gz`),
 };
 

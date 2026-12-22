@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.17.2
+
+- **SoftVoice macOS 运行时整包已构建上传并启用一键下载**：
+  - GitHub Actions `Build SoftVoice macOS runtime` 在 `macos-15`（arm64）构建成功（run 50999988325），产物发布到 GitHub Release [`softvoice-mac-v0.5.8`](https://github.com/wocwang/cortico-world-gpt-sovits-for-coopanion/releases/tag/softvoice-mac-v0.5.8)：`softvoice-0.5.8-mac-arm64.tar.gz`，**1,254,148,512 字节**，SHA-256 `c516e51b242980e30c92070a6a46e09c622e1ef6e9e734a33e15f17a7301adfd`（附 `.sha256` 文件）。
+  - `src/catalog.ts` 的 `SOFTVOICE_MAC_RUNTIME` 回填实测字节数与 SHA-256，`softvoiceMacRuntimePublished()` 变为 `true`；macOS Apple Silicon 面板由「托管包尚未发布」切换为可用「下载完整运行时」按钮，下载后校验、解压并安装到托管目录（单元测试同步改为断言已发布元数据，避免联网下载）。
+  - 工作流 runner 由不支持的 `macos-14` 改为 `macos-15`（GitHub 标准 arm64 macOS 标签）；README/TODO/CHANGELOG 同步发布信息。
+  - 验证：`tsc --noEmit`、全量单测、`build-webui`、`check:audio`、`extension-check`、`py_compile` 通过；**真机 Metal 推理与一键下载安装仍待 Apple Silicon Mac 验证**。
+
 ## 0.17.1
 
 - **SoftVoice macOS 一键下载补齐（GitHub Actions 自建 + 插件端 darwin 托管安装）**：

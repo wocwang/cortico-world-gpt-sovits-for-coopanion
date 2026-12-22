@@ -1068,17 +1068,15 @@ describe('SoftVoice 托管下载配置', () => {
     expect(() => softvoiceFullRuntimeConfig('D:/runtime', { dll: '../evil.dll' })).toThrow(/越界/);
   });
 
-  it('macOS 托管安装：清单路径/字节数，未发布时给出构建提示，便携版不可用', async () => {
+  it('macOS 托管安装：清单已发布（字节数/SHA256/来源），便携版与 Linux 明确拒绝', async () => {
     expect(SOFTVOICE_MAC_RUNTIME.path).toBe('softvoice-0.5.8-mac-arm64.tar.gz');
+    expect(SOFTVOICE_MAC_RUNTIME.bytes).toBe(1_254_148_512);
+    expect(SOFTVOICE_MAC_RUNTIME.sha256).toBe('c516e51b242980e30c92070a6a46e09c622e1ef6e9e734a33e15f17a7301adfd');
     expect(SOFTVOICE_MAC_RUNTIME.sources.some((s) => s.includes('/releases/download/softvoice-mac-v0.5.8/'))).toBe(true);
+    expect(softvoiceMacRuntimePublished()).toBe(true);
     const full = new SoftvoiceJob(() => tempDir('softvoice-mac-job-'), async () => {}, 'full', 'darwin');
     expect(full.dir()).toMatch(/softvoice[\\/]0\.5\.8$/);
     expect(full.bytes()).toBe(SOFTVOICE_MAC_RUNTIME.bytes);
-    if (!softvoiceMacRuntimePublished()) {
-      await full.install();
-      expect(full.status().phase).toBe('error');
-      expect(full.status().detail).toContain('build-softvoice-mac.sh');
-    }
     const portable = new SoftvoiceJob(() => tempDir('softvoice-mac-job-'), async () => {}, 'portable', 'darwin');
     await portable.install();
     expect(portable.status().phase).toBe('error');

@@ -1,55 +1,42 @@
 # 当前状态快照
 
-生成时间：2026-12-22T05:28:29.534Z
+生成时间：2026-12-22T07:32:06.026Z
 仓库：D:\Users\HW W\Documents\pr-gpt-sovits\repo
 
 ## 版本
 
-- 工作区：**0.17.1**（package.json）
+- 工作区：**0.17.2**（package.json）
 - npm latest：**0.16.17**（与工作区不同）
 
 ## 提交
 
 ```
+de45987 fix(ci): use macos-15 arm64 runner for SoftVoice runtime build
+dd56522 feat(softvoice): add macOS Apple Silicon Metal runtime support
 d35dc0b fix(webui): unlock emotion controls across voices and separate auto toggle
 3d28d98 fix(softvoice): infer reference language and accept localized voice packs
 75fb021 fix(voice): make model-chosen emotions work after live config changes
 2913980 fix(voice): align speech bubble timing with queued audio start
 1bc483b feat(softvoice): remove xll preset and skip voice switch confirmation
 c8b136f fix(cloud,gsv): keep timeouts across response bodies and apply gsv config changes live
-3fb3252 fix(softvoice): keep punctuation runs with sentences and allow retrying failed hot-switch
-bfc936a fix(softvoice): prevent failed hot-switch retries and keep punctuation tail intact
 ```
 
 ## 工作树
 
 - `M CHANGELOG.md`
 - ` M README.md`
-- ` M THIRD_PARTY_NOTICES.md`
 - ` M TODO.md`
 - ` M package.json`
 - ` M src/catalog.ts`
-- ` M src/config.ts`
-- ` M src/i18n.ts`
-- ` M src/softvoice-install.ts`
-- ` M src/softvoice.ts`
-- ` M src/webui/client.ts`
-- ` M src/world.ts`
-- ` M tests/config-options.test.ts`
-- ` M tests/softvoice-world.test.ts`
 - ` M tests/softvoice.test.ts`
-- ` M vendor/softvoice/worker.py`
-- `?? .github/`
 - `?? AGENTS.md`（别的工具生成的，未跟踪）
 - `?? CLAUDE.md`（别的工具生成的，未跟踪）
-- `?? scripts/build-softvoice-mac.sh`
 - `?? scripts/tmp-breeze-check.ts`
-- `?? vendor/softvoice/mac_compat/`
 
 ## 本机安装
 
-- 已装版本：**0.17.0**（与工作区不同，发布后需要重装）
-- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-22T05:27:45.215Z）
+- 已装版本：**0.17.1**（与工作区不同，发布后需要重装）
+- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-22T07:23:10.871Z）
 
 ## 宿主配置（gpt-sovits）
 
