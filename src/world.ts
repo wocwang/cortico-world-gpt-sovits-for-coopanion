@@ -2887,6 +2887,10 @@ export class GptSovitsWorld implements World {
       this.softvoiceLastSwitchError = null;
       this.softvoicePendingVoiceKey = null;
       if (opts.persistVoiceId !== undefined) this.opts.persist({ softvoiceVoiceId: opts.persistVoiceId });
+      if ((oldSpec.voiceKey || 'builtin') !== (nextSpec.voiceKey || 'builtin')) {
+        // 不同音色的 RTF/首包口径分开统计；worker 仍热，不算冷启动。
+        this.rtfWindows.softvoice.reset();
+      }
       this.warmed = true;
       this.serviceHeld = false;
       this.lastError = null;
@@ -2896,6 +2900,8 @@ export class GptSovitsWorld implements World {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.softvoiceLastSwitchError = `切换失败，已保留旧音色：${message}`;
+      // 防止面板轮询触发的配置变化每 500ms 反复重试同一个失败 spec。
+      this.softvoiceFailedSpec = softvoiceSpecFingerprint(nextSpec);
       this.softvoicePendingVoiceKey = null;
       this.log.warn('SoftVoice 参考热切换失败，保留旧音色', { reason: opts.reason, err: message });
       this.announce(true);

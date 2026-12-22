@@ -589,6 +589,9 @@ describe('SoftVoice 音色包、切换事务与配置重载', () => {
     const { w, cfg, fake } = readyWorld();
     await w.invoke('voice', 'start', []);
     await waitFor(() => fake.startCalls === 1 && w.panelState().softvoice.server.phase === 'ready');
+    const priv = w as unknown as { rtfWindows: { softvoice: { add: (s: { chars: number; audioMs: number; synthMs: number; firstMs: number }) => void } } };
+    for (let i = 0; i < 3; i++) priv.rtfWindows.softvoice.add({ chars: 10, audioMs: 1000, synthMs: 300, firstMs: 80 });
+    expect(w.panelState().stats.samples).toBe(3);
     const pid = fake.st.pid;
     const stopsBefore = fake.stopCalls;
     const created = await w.invoke('voice', 'softvoiceCreate', [voiceWav().toString('base64'), '小雨', '今天也辛苦啦。', 'xiaoyu']) as {
@@ -605,6 +608,8 @@ describe('SoftVoice 音色包、切换事务与配置重载', () => {
     expect(fake.st.pid).toBe(pid);
     expect(cfg.softvoiceVoiceId).toBe(pack.key);
     expect(switched.softvoice).toMatchObject({ activeVoiceKey: pack.key, switching: false, lastSwitchError: null });
+    // 换了音色后 RTF/首包统计重新累计，不混入旧音色的样本。
+    expect(w.panelState().stats.samples).toBe(0);
     expect(w.envPromptVars()['sovits.state']).toBe(stateWords('zh').available);
 
     const second = await w.invoke('voice', 'softvoiceCreate', [voiceWav().toString('base64'), '小月', '晚上好呀。', 'yue']) as {
@@ -761,6 +766,30 @@ describe('SoftVoice 音色包、切换事务与配置重载', () => {
     await waitFor(() => fake.switchCalls.length >= 2, 2000);
     expect(fake.startCalls).toBe(1);
     expect(fake.switchCalls.at(-1)).toMatchObject({ voiceKey: 'builtin', emotionsManifest: '' });
+  });
+
+  it('配置热切换失败后不反复重试同一指纹，配置再次变化才重试', async () => {
+    const { w, fake } = readyWorld();
+    await w.invoke('voice', 'start', []);
+    await waitFor(() => fake.startCalls === 1 && w.panelState().softvoice.server.phase === 'ready');
+    fake.failVoiceKeys.add('builtin');
+    const b64 = voiceWav(4).toString('base64');
+    await w.invoke('voices', 'emotionAdd', ['builtin', '开心', b64, '今天真开心！']);
+    w.panelState();
+    await waitFor(() => fake.switchCalls.length === 1, 2000);
+    expect(w.panelState().softvoice.lastSwitchError).toContain('保留旧音色');
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    w.panelState();
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(fake.switchCalls).toHaveLength(1);
+    expect(fake.startCalls).toBe(1);
+
+    fake.failVoiceKeys.delete('builtin');
+    await w.invoke('voices', 'emotionAdd', ['builtin', '生气', b64, '今天真生气！']);
+    w.panelState();
+    await waitFor(() => fake.switchCalls.length === 2, 2000);
+    expect(w.panelState().softvoice.lastSwitchError).toBeNull();
+    expect(fake.startCalls).toBe(1);
   });
 
   it('便携运行时会拒绝 SoftVoice 情绪参考', async () => {

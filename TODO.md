@@ -1,7 +1,7 @@
 # TODO — 更好的GPTSovits 语音（Coopanion 插件）
 
-> 最后更新：2026-12-21（Asia/Shanghai）
-> 工作区版本：**0.16.9（未发布）**；本机 `data\extensions` 已安装 **0.16.9**（SoftVoice P1–P3 + 预设精简为 xll/dfy/魔搭镜像/便携可选 + 多情绪参考 + 表单拖拽复用 + 参考语言 zh/en/ja + gsv.cpp 情绪卡 + 参考 WAV 自动重采样 + 基础音色热切换 + 短/长句退化与分句边界修复）供验收
+> 最后更新：2026-12-22（Asia/Shanghai）
+> 工作区版本：**0.16.10（未发布）**；本机 `data\extensions` 已安装 **0.16.10**（SoftVoice P1–P3 + 预设精简为 xll/dfy/魔搭镜像/便携可选 + 多情绪参考 + 表单拖拽复用 + 参考语言 zh/en/ja + gsv.cpp 情绪卡 + 参考 WAV 自动重采样 + 基础音色热切换 + 短/长句退化与分句边界修复 + 热切换异常/统计/分句调试修复）供验收
 > 详细交接见 [HANDOFF.md](HANDOFF.md)；机器可读的状态见 [docs/STATE.md](docs/STATE.md)（`node scripts/handoff.mjs --write` 重新生成）；
 > 开新会话的提示词见 [docs/handoff-prompt.md](docs/handoff-prompt.md)；ROCm 代验清单见 [docs/rocm-acceptance.md](docs/rocm-acceptance.md)。
 > 本机训练产物（「祀」音色）在 `D:/Program Files/Coopanion/data/home/companion/data/trainers/shi`，训练记录 `D:/Program Files/Coopanion/data/shi-training.md`。
@@ -90,6 +90,8 @@
 - [ ] 真机验收 0.16.8（重启宿主）：SoftVoice 下 dfy「你好。」与 xll「你好！」能正常出声、不再报「生成达到上限」或连接断开；普通短句/长句听感与延迟无明显回归。
 - [x] 0.16.9 基准期间发现并修复：`>16` 字流式改用 seed 23（修复英文 `Line 3`/`dfy Line 10-11` 等 seed 21 长片段退化）；`splitSoftvoiceText` 修复 33 字句末标点被单独切成一片的问题；602 单测通过；基准数据见 CHANGELOG 0.16.9。
 - [ ] 真机验收 0.16.9（重启宿主）：英文长句（如「Line 3 measures first-audio latency and steady generation speed for the local voice.」）与 33 字整句正常输出、不再连接断开/报「没有可念的文字」；短句重试、热切换、首包延迟保持正常。
+- [x] 0.16.10 调试修复：参考热切换失败记录失败指纹避免面板轮询每 500ms 重复尝试；热切换换音色成功后重置 SoftVoice RTF/首包窗口；32 字硬切遇纯标点尾部改为并入最后一片（33 字整句一片、64+句号 `32+33`），不拆词；新增单测，603 例通过。
+- [ ] 真机验收 0.16.10（重启宿主）：热切换失败后不反复触发切换（旧音色保留）；切换不同音色后统计窗口从 0 重新累计；33 字标点结尾整句一次正常合成。
 
 
 

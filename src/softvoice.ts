@@ -852,10 +852,12 @@ export function removeSoftvoicePack(dataDir: string, key: string, activeKey = ''
 // ---------------------------------------------------------------- 分句与裸 PCM 流
 
 /**
- * 按 Unicode 码点切成 ≤32 字片段（P3 起采用上游稳定分段：长句目标约 24 字、
- * 上限 32 字，减少长回复后半段音色漂移；短句 ≤32 字不拆）。
+ * 按 Unicode 码点切成约 ≤32 字片段（P3 起采用上游稳定分段：长句目标约 24 字、
+ * 上限 32 字，减少长回复后半段音色漂移；短句不拆）。
  * 优先后在自然标点/空白切开，长句优先选离 24 字最近的边界，最后硬切；
- * 不改写原文，返回非空片段。worker 本身仍允许 ≤60 字。
+ * 若硬切后剩余尾片只有标点，会并入最后一片（不单独发一个纯标点片段、也不拆开单词），
+ * 因此尾片可能多出标点长度，但不超 worker 的 ≤60 字上限。
+ * 不改写原文，返回非空片段。
  */
 export function splitSoftvoiceText(text: string): string[] {
   const chars = [...String(text ?? '')];
@@ -895,8 +897,9 @@ export function splitSoftvoiceText(text: string): string[] {
         if (score < bestScore) { bestScore = score; cut = i; }
       }
       if (!cut) cut = MAX;
-      // 避免把末尾只剩标点的残片单独丢给 worker（会被判「没有可念的文字」）；从上一片让出一字。
-      while (cut > 1 && /^[\s\p{P}]+$/u.test(rest.slice(cut).join(''))) cut -= 1;
+      // 切完只剩标点/空白：不单独成片（否则 worker 报「没有可念的文字」，
+      // 强行多让一字还可能把单词截断），把整段 rest 作为最后一片交给 worker。
+      if (/^[\s\p{P}]+$/u.test(rest.slice(cut).join(''))) break;
       const left = rest.slice(0, cut).join('');
       if (left.trim()) out.push(left);
       rest = rest.slice(cut);
