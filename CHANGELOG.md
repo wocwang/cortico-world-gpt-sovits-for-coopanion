@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.16.7
+
+- **SoftVoice 基础音色热切换（不重启 worker、不改模型）**：
+  - Worker 新增带鉴权的 `POST /v1/voice/switch`：在 `synth_lock` 下热加载基础音色包（或回内置音色）与该音色的情绪清单，直接替换 `qt_synthesize` 每次请求传入的参考特征；失败时恢复原参考状态，保留旧音色可用。首次提取未缓存特征会重建原生上下文并补一次短预热，之后走 `features.json` 缓存毫秒级切换。
+  - `SoftvoiceServer.switchVoice()` 复用本地串行队列调用热切换端点，更新状态里的 `voiceKey/voiceName/frames`；`/health` 与后续合成响应头立即反映新参考。
+  - 世界层：`useSoftvoiceVoice` 在 worker 已就绪且仅音色/参考包/情绪清单变化时走 `hotSwitchSoftvoiceSpec`，不 stop/start、不重新加载模型、不重置预热与 RTF 窗口；失败保留旧音色与旧配置。配置指纹变化（如增删改情绪）同样可热切换；目录/设备/尾垫/FA/缓存/gate/裁剪等引擎参数变化仍走原有事务性重启与回滚。
+  - 真实运行时冒烟验证：xll→dfy 热切换约 1.4 秒（首次提取特征+预热）、同一音色再次热切换约 9 毫秒，切换后正常合成，非法切换返回 400 且 `health.voice.key` 保持旧音色。
+  - 同步单测（`softvoiceCanHotSwitch`、伪 worker `/v1/voice/switch`、世界层热切换/失败回滚/情绪清单热更新）、i18n 与 README；修复文案里残留的「4 个预设」为「2 个预设」。
+  - 验证：`pnpm typecheck`、602 单测、`pnpm build`、`check:audio`、`describe:extension`、`check:extension` 通过。
+
 ## 0.16.6
 
 - **SoftVoice 预设音色精简**：

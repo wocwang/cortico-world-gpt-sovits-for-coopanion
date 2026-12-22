@@ -1077,6 +1077,25 @@ export function softvoiceSpecFingerprint(spec: SoftvoiceStartSpec): string {
   return createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
 }
 
+/** 去掉音色/情绪参考字段后的指纹：两者相同即可热切换参考，不需要重启 worker。 */
+function softvoiceEngineFingerprint(spec: SoftvoiceStartSpec): string {
+  return softvoiceSpecFingerprint({
+    ...spec,
+    voiceKey: '',
+    voicePackDir: '',
+    emotionsManifest: '',
+    emotionsDigest: '',
+  });
+}
+
+/**
+ * 从 old 切到 next 能否走 worker 热切换（不重启进程）：
+ * 只允许基础音色/参考包、情绪清单及其指纹变化；目录、设备、低延迟等引擎参数变化仍需重载。
+ */
+export function softvoiceCanHotSwitch(oldSpec: SoftvoiceStartSpec, nextSpec: SoftvoiceStartSpec): boolean {
+  return softvoiceEngineFingerprint(oldSpec) === softvoiceEngineFingerprint(nextSpec);
+}
+
 const wait = (ms: number) => new Promise<void>((resolve) => {
   const timer = setTimeout(resolve, ms);
   timer.unref?.();
@@ -1339,6 +1358,81 @@ export class SoftvoiceServer {
   async reload(spec: SoftvoiceStartSpec): Promise<void> {
     await this.stop();
     await this.start(spec);
+  }
+
+  /**
+   * 运行中热切换基础参考与情绪清单（不重启 worker）：走带鉴权的 /v1/voice/switch；
+   * 失败抛错且 worker 保留旧参考。切换期间复用本地串行队列，不会与正在合成的请求并发。
+   */
+  async switchVoice(patch: { voiceKey?: string; voicePackDir?: string | null; emotionsManifest?: string | null }): Promise<void> {
+    const url = this.st.url;
+    const token = this.token;
+    if (!url || this.st.phase !== 'ready') throw new SoftvoiceError('SoftVoice 服务尚未就绪', { code: 'unavailable' });
+    const gen = this.generation;
+    const child = this.child;
+    const release = await this.acquire();
+    try {
+      const { signal, cleanup } = this.combinedSignal();
+      let res: Response;
+      try {
+        res = await this.fetchImpl(`${url}/v1/voice/switch`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', ...bearer(token) },
+          body: JSON.stringify({
+            voiceKey: patch.voiceKey ?? '',
+            voicePackDir: patch.voicePackDir ?? '',
+            emotionsManifest: patch.emotionsManifest ?? '',
+          }),
+          signal,
+        });
+      } catch (err) {
+        cleanup();
+        if (signal.aborted) throw new SoftvoiceError('SoftVoice 切换参考已取消', { code: 'aborted' });
+        const message = err instanceof Error ? err.message : String(err);
+        throw new SoftvoiceError(`SoftVoice 切换参考失败：${message}`, { code: 'connection' });
+      }
+      let text = '';
+      try {
+        text = await res.text();
+      } finally {
+        cleanup();
+      }
+      if (!res.ok) {
+        let message = `SoftVoice HTTP ${res.status}`;
+        try {
+          const parsed = JSON.parse(text) as { error?: unknown; message?: unknown };
+          const detail = typeof parsed.error === 'string' ? parsed.error : typeof parsed.message === 'string' ? parsed.message : '';
+          if (detail) message = detail;
+        } catch {
+          if (text.trim()) message = text.trim().slice(0, 200);
+        }
+        throw new SoftvoiceError(message, {
+          status: res.status,
+          deterministic: res.status === 400 || res.status === 401 || res.status === 403 || res.status === 503,
+          code: res.status === 400 ? 'bad-request' : `http-${res.status}`,
+        });
+      }
+      if (this.generation !== gen || this.child !== child || this.st.phase !== 'ready') {
+        throw new SoftvoiceError('SoftVoice worker 已停止', { code: 'stopped' });
+      }
+      let voice: SoftvoiceHealth['voice'] | undefined;
+      try {
+        const body = JSON.parse(text) as { voice?: SoftvoiceHealth['voice'] };
+        if (body && typeof body === 'object' && body.voice && typeof body.voice === 'object') voice = body.voice;
+      } catch { /* 响应体解析失败时用请求值兜底 */ }
+      const key = typeof voice?.key === 'string' && voice.key ? voice.key : (patch.voiceKey || this.st.voiceKey || 'builtin');
+      this.st = {
+        ...this.st,
+        phase: 'ready',
+        voiceKey: key,
+        voiceName: typeof voice?.name === 'string' ? voice.name : null,
+        frames: typeof voice?.frames === 'number' ? voice.frames : null,
+      };
+      if (this.health) this.health = { ...this.health, ...(voice ? { voice } : {}) };
+      this.log.info('SoftVoice 参考热切换成功', { voice: key });
+    } finally {
+      release();
+    }
   }
 
   /** 串行获取唯一的 HTTP 通道；取消等待中的请求会立刻结束。 */

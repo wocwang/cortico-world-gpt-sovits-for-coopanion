@@ -26,7 +26,7 @@ import { cloudProvider, hiddenCloudProviderId, isVolcengineV3Cluster, providerId
 import { findFolders, inspectFolder, isLocalService, probeService } from './gptsovits-folder.ts';
 import { GsvCppServer, gsvSynthesize, inspectGsvDir, type GsvReport, type GsvServerState } from './gsv-cpp.ts';
 import { GsvJob } from './gsv-install.ts';
-import { SoftvoiceServer, RETIRED_SOFTVOICE_PRESET_KEYS, createSoftvoicePack, importSoftvoiceZip, inspectSoftvoiceRuntime, isRetiredSoftvoicePresetKey, listSoftvoicePacks, listSoftvoicePresets, normalizeSoftvoiceRefWav, readSoftvoicePack, removeSoftvoicePack, softvoiceLangFor, softvoiceSpecFingerprint, splitSoftvoiceText, validateSoftvoiceWav, type SoftvoicePackMeta, type SoftvoiceRuntimeReport, type SoftvoiceSnapshot, type SoftvoiceStartSpec } from './softvoice.ts';
+import { SoftvoiceServer, RETIRED_SOFTVOICE_PRESET_KEYS, createSoftvoicePack, importSoftvoiceZip, inspectSoftvoiceRuntime, isRetiredSoftvoicePresetKey, listSoftvoicePacks, listSoftvoicePresets, normalizeSoftvoiceRefWav, readSoftvoicePack, removeSoftvoicePack, softvoiceCanHotSwitch, softvoiceLangFor, softvoiceSpecFingerprint, splitSoftvoiceText, validateSoftvoiceWav, type SoftvoicePackMeta, type SoftvoiceRuntimeReport, type SoftvoiceSnapshot, type SoftvoiceStartSpec } from './softvoice.ts';
 import { SoftvoiceJob } from './softvoice-install.ts';
 import { defaultCloudVoices, effectiveCloudVoiceId, effectiveCloudVoices, fetchCloudVoices, isOpenAiBase, OPENAI_VOICES, type CloudVoice } from './cloud-voices.ts';
 import { CloudKeyStore } from './secret-store.ts';
@@ -2818,7 +2818,7 @@ export class GptSovitsWorld implements World {
     }
   }
 
-  /** 面板「使用此音色」：选择内置或已有音色包，成功才写入 softvoiceVoiceId。 */
+  /** 面板「使用此音色」：选择内置或已有音色包，成功才写入 softvoiceVoiceId；运行中优先热切换参考。 */
   private async useSoftvoiceVoice(rawKey: string): Promise<PanelState> {
     if (this.softvoiceSwitching) throw new Error('正在切换 SoftVoice 音色，请稍后');
     if (!this.softvoiceActive()) throw new Error('请先选择 SoftVoice 引擎');
@@ -2842,8 +2842,69 @@ export class GptSovitsWorld implements World {
       throw err;
     }
     this.softvoiceFailedSpec = null;
+    const canHot = this.softvoice.state().phase === 'ready'
+      && this.softvoiceRunningSpec !== null
+      && softvoiceCanHotSwitch(this.softvoiceRunningSpec, spec);
+    if (canHot) {
+      await this.hotSwitchSoftvoiceSpec(spec, { persistVoiceId: key, reason: 'voice-switch' });
+      return this.panelState();
+    }
     await this.applySoftvoiceSpec(spec, { persistVoiceId: key, reason: 'voice-switch' });
     return this.panelState();
+  }
+
+  /**
+   * 运行中热切换参考（基础音色/情绪清单）：不停止 worker、不重载模型、不重新预热。
+   * 失败时保持旧参考与旧配置不变；引擎参数变化仍由 applySoftvoiceSpec 走重载。
+   */
+  private async hotSwitchSoftvoiceSpec(
+    nextSpec: SoftvoiceStartSpec,
+    opts: { persistVoiceId?: string; reason: string },
+  ): Promise<boolean> {
+    if (this.softvoiceSwitching || this.softvoiceReloading) throw new Error('正在切换 SoftVoice 音色，请稍后');
+    if (!this.softvoiceActive()) throw new Error('当前未选择 SoftVoice 引擎，无法切换音色');
+    const oldSpec = this.softvoiceRunningSpec;
+    if (!oldSpec || this.softvoice.state().phase !== 'ready') {
+      return this.applySoftvoiceSpec(nextSpec, opts);
+    }
+    this.softvoiceSwitching = true;
+    this.softvoiceReloading = true;
+    this.softvoicePendingVoiceKey = nextSpec.voiceKey || 'builtin';
+    this.softvoiceLastSwitchError = null;
+    this.hush();
+    this.sleeping = false;
+    try {
+      this.writeSoftvoiceEmotionManifest(nextSpec.voiceKey || 'builtin');
+      await this.softvoice.switchVoice({
+        voiceKey: nextSpec.voiceKey || 'builtin',
+        voicePackDir: nextSpec.voicePackDir ?? '',
+        emotionsManifest: nextSpec.emotionsManifest ?? '',
+      });
+      const st = this.softvoice.state();
+      if (st.phase !== 'ready') throw new Error(st.detail ?? '热切换后 worker 未就绪');
+      this.softvoiceRunningSpec = nextSpec;
+      this.softvoiceFailedSpec = null;
+      this.softvoiceLastSwitchError = null;
+      this.softvoicePendingVoiceKey = null;
+      if (opts.persistVoiceId !== undefined) this.opts.persist({ softvoiceVoiceId: opts.persistVoiceId });
+      this.warmed = true;
+      this.serviceHeld = false;
+      this.lastError = null;
+      this.log.info('SoftVoice 参考热切换成功', { reason: opts.reason, voice: st.voiceKey });
+      this.announce(true);
+      return true;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.softvoiceLastSwitchError = `切换失败，已保留旧音色：${message}`;
+      this.softvoicePendingVoiceKey = null;
+      this.log.warn('SoftVoice 参考热切换失败，保留旧音色', { reason: opts.reason, err: message });
+      this.announce(true);
+      return false;
+    } finally {
+      this.softvoiceReloading = false;
+      this.softvoiceSwitching = false;
+      this.softvoicePendingVoiceKey = null;
+    }
   }
 
   /** 面板轮询/配置页热改时比较运行中 spec 指纹，变化则防抖重载。 */
@@ -2872,6 +2933,13 @@ export class GptSovitsWorld implements World {
       }
       const desiredNow = softvoiceSpecFingerprint(next);
       if (desiredNow === softvoiceSpecFingerprint(this.softvoiceRunningSpec) || desiredNow === this.softvoiceFailedSpec) return;
+      if (softvoiceCanHotSwitch(this.softvoiceRunningSpec, next)) {
+        this.log.info('SoftVoice 参考变化，热切换（不重启 worker）', { reason: 'config-change' });
+        void this.hotSwitchSoftvoiceSpec(next, { reason: 'config-change' }).catch((err) => {
+          this.softvoiceLastSwitchError = err instanceof Error ? err.message : String(err);
+        });
+        return;
+      }
       this.log.info('SoftVoice 配置指纹变化，重载 worker', { reason: 'config-change' });
       void this.applySoftvoiceSpec(next, { reason: 'config-change' }).catch((err) => {
         this.softvoiceLastSwitchError = err instanceof Error ? err.message : String(err);

@@ -18,6 +18,7 @@ import {
   rawPcmChunks,
   readSoftvoicePack,
   removeSoftvoicePack,
+  softvoiceCanHotSwitch,
   softvoiceLangFor,
   softvoicePackKey,
   softvoicePathProblem,
@@ -569,6 +570,21 @@ describe('SoftVoice worker 参数与指纹', () => {
     expect(softvoiceSpecFingerprint({ ...base, emotionsDigest: 'a' })).not.toBe(fp);
     expect(softvoiceSpecFingerprint({ ...base, emotionsManifest: 'D:/rt/manifest.json' })).not.toBe(fp);
   });
+
+  it('只有音色/情绪参考变化可热切换；引擎参数变化仍需重载', () => {
+    const base = { dir: 'D:/rt', voiceKey: 'builtin', refPadFrames: 8, flashAttention: true, cache: true, gateMode: 'fast' as const, headTrimMs: 8 };
+    expect(softvoiceCanHotSwitch(base, { ...base })).toBe(true);
+    expect(softvoiceCanHotSwitch(base, { ...base, voiceKey: 'x' })).toBe(true);
+    expect(softvoiceCanHotSwitch(base, { ...base, voiceKey: 'x-abc123abc123', voicePackDir: 'D:/packs/x-abc123abc123' })).toBe(true);
+    expect(softvoiceCanHotSwitch(base, { ...base, emotionsManifest: 'D:/rt/manifest.json', emotionsDigest: 'abc' })).toBe(true);
+    expect(softvoiceCanHotSwitch(base, { ...base, dir: 'D:/rt2' })).toBe(false);
+    expect(softvoiceCanHotSwitch(base, { ...base, refPadFrames: 0 })).toBe(false);
+    expect(softvoiceCanHotSwitch(base, { ...base, flashAttention: false })).toBe(false);
+    expect(softvoiceCanHotSwitch(base, { ...base, cache: false })).toBe(false);
+    expect(softvoiceCanHotSwitch(base, { ...base, gateMode: 'stable' })).toBe(false);
+    expect(softvoiceCanHotSwitch(base, { ...base, headTrimMs: 0 })).toBe(false);
+    expect(softvoiceCanHotSwitch(base, { ...base, device: 'RTX 4060' })).toBe(false);
+  });
 });
 
 const FAKE_WORKER = `
@@ -586,17 +602,36 @@ let speechCalls = 0;
 let busyFirst = Number(cfg.busyFirst || 0);
 let active = 0;
 let maxActive = 0;
+let voiceKey = cfg.voiceKey || 'builtin';
 const inputs = [];
+const switches = [];
 const server = http.createServer((req, res) => {
   if (req.headers.authorization !== 'Bearer ' + token) { res.writeHead(401); res.end(JSON.stringify({ error: 'bad token' })); return; }
   if (req.url === '/health') {
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ ready: true, phase: 'ready', voice: { key: cfg.voiceKey || 'builtin', name: 'builtin', frames: 55 }, sampleRate: 24000, backend: 'vulkan' }));
+    res.end(JSON.stringify({ ready: true, phase: 'ready', voice: { key: voiceKey, name: voiceKey === 'builtin' ? 'builtin' : voiceKey, frames: 55 }, sampleRate: 24000, backend: 'vulkan' }));
     return;
   }
   if (req.url === '/stats') {
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ speechCalls, active, maxActive, inputs }));
+    res.end(JSON.stringify({ speechCalls, active, maxActive, inputs, switches }));
+    return;
+  }
+  if (req.url === '/v1/voice/switch' && req.method === 'POST') {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      switches.push(body);
+      if (cfg.switchError || String(body.voicePackDir || '').includes('bad')) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: cfg.switchError || 'bad voice pack' }));
+        return;
+      }
+      voiceKey = body.voiceKey || (body.voicePackDir ? String(body.voicePackDir).split(/[\\/]/).filter(Boolean).pop() : 'builtin') || 'builtin';
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, voice: { key: voiceKey, name: voiceKey === 'builtin' ? 'soft-child-design-2' : voiceKey, frames: 55 } }));
+    });
     return;
   }
   if (req.url === '/v1/audio/speech' && req.method === 'POST') {
@@ -620,7 +655,7 @@ const server = http.createServer((req, res) => {
       active++;
       maxActive = Math.max(maxActive, active);
       if (cfg.slowMs) await new Promise((r) => setTimeout(r, Number(cfg.slowMs)));
-      res.writeHead(200, { 'content-type': 'audio/pcm', 'x-softvoice-sample-rate': '24000', 'x-softvoice-voice': cfg.voiceKey || 'builtin', 'x-softvoice-cache': cfg.cache === 'hit' ? 'hit' : 'miss', 'cache-control': 'no-store' });
+      res.writeHead(200, { 'content-type': 'audio/pcm', 'x-softvoice-sample-rate': '24000', 'x-softvoice-voice': voiceKey, 'x-softvoice-cache': cfg.cache === 'hit' ? 'hit' : 'miss', 'cache-control': 'no-store' });
       const pcm = Buffer.from(cfg.pcmHex || '0100020003000400', 'hex');
       if (cfg.odd) {
         for (let i = 0; i < pcm.length; i += 3) res.write(pcm.subarray(i, i + 3));
@@ -719,6 +754,44 @@ describe('SoftvoiceServer（伪 worker）', () => {
     const stats = await (await fetch(`${base}/stats`, { headers: { authorization: `Bearer ${token}` } })).json() as { inputs: Array<{ input: string; emotion?: string }> };
     expect(stats.inputs.length).toBeGreaterThan(0);
     expect(stats.inputs.every((i) => i.emotion === 'em-abc')).toBe(true);
+    await server.stop();
+  });
+
+  it('switchVoice 热切换参考不重启进程；失败保留原音色', async () => {
+    const runtime = runtimeDir();
+    const fake = fakeWorkerDir({ pcmHex: '01000200' });
+    let token = '';
+    let base = '';
+    const server = new SoftvoiceServer(log, () => {}, {
+      launch: launchFrom(fake.script, (t, u) => { token = t; base = u; }),
+      pollMs: 10,
+      readyTimeoutMs: 3000,
+    });
+    await server.start({ dir: runtime, workerEntry: fake.script });
+    const pid = server.state().pid;
+    const packDir = 'C:/data/softvoice/voices/xiaoyu-abc123abc123';
+    await server.switchVoice({ voiceKey: 'xiaoyu-abc123abc123', voicePackDir: packDir, emotionsManifest: 'C:/data/softvoice/emotions/xiaoyu-abc123abc123/manifest.json' });
+    expect(server.state().phase).toBe('ready');
+    expect(server.state().pid).toBe(pid);
+    expect(server.state().voiceKey).toBe('xiaoyu-abc123abc123');
+    expect(server.healthState()?.voice?.key).toBe('xiaoyu-abc123abc123');
+    const stats = await (await fetch(`${base}/stats`, { headers: { authorization: `Bearer ${token}` } })).json() as {
+      switches: Array<Record<string, string>>;
+    };
+    expect(stats.switches).toHaveLength(1);
+    expect(stats.switches[0]).toMatchObject({
+      voiceKey: 'xiaoyu-abc123abc123',
+      voicePackDir: packDir,
+      emotionsManifest: 'C:/data/softvoice/emotions/xiaoyu-abc123abc123/manifest.json',
+    });
+
+    await expect(server.switchVoice({ voiceKey: 'bad', voicePackDir: 'D:/bad' })).rejects.toThrow(/bad voice pack/);
+    expect(server.state().voiceKey).toBe('xiaoyu-abc123abc123');
+    expect(server.state().pid).toBe(pid);
+
+    await server.switchVoice({ voiceKey: 'builtin', voicePackDir: '', emotionsManifest: '' });
+    expect(server.state().voiceKey).toBe('builtin');
+    expect(server.state().pid).toBe(pid);
     await server.stop();
   });
 

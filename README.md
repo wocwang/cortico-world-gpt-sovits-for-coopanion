@@ -543,8 +543,9 @@ worlds.qqbot.voice.tts       = true
 [SoftVoice / coopanion-soft-voice v0.5.8](https://github.com/scarlet20252025-cloud/coopanion-soft-voice/tree/v0.5.8)
 的 Qwen3-TTS 0.6B Base Q8 Vulkan 运行时（原生引擎为 qwentts.cpp `51512f1`）：
 
-- **完整运行时 vs 便携版**：完整运行时含 `spk_enc` / `tok_enc` 完整 Q8 模型，支持内置音色、4 个预设、自建音色包与多情绪参考；便携版（`speechOnly`）只保留固定内置音色，体积更小但不能用预设/自建音色或情绪参考。
-- **多情绪参考**：SoftVoice 音色（内置/预设/自建）可在「音色」页情绪卡里添加多条参考（每条 3–10 秒 WAV，自动转为 24 kHz 单声道 PCM16，上限 6 条），复用 GPT-SoVITS 的列表/手动选择/自动判断/试听与工具 `emotion` 语义；worker 一次加载基础 + 各情绪特征，逐句按 `emotion` 切换参考，不重启模型；缓存 key 区分情绪。修改情绪会更新清单并防抖重载 worker；便携运行时不支持情绪参考。
+- **完整运行时 vs 便携版**：完整运行时含 `spk_enc` / `tok_enc` 完整 Q8 模型，支持内置音色、2 个预设、自建音色包与多情绪参考；便携版（`speechOnly`）只保留固定内置音色，体积更小但不能用预设/自建音色或情绪参考。
+- **热切换参考**：Worker 运行中切换 SoftVoice 基础音色、自建音色包或修改情绪清单时，走带鉴权的 `/v1/voice/switch` 热切换基础参考与情绪清单，**不停止 worker、不重新加载模型**；切换期间仍会中断当前播放/队列，期间暂时无法说话。新音色首次使用（无 `features.json` 缓存）会提取特征并重建原生上下文，再做一次短预热（约 1–2 秒）；特征缓存后再次切回只需毫秒级。切换失败保留旧参考与旧配置；目录、设备、尾垫、Flash Attention、缓存、gate、开头裁剪等引擎参数变化仍会重启 Worker。`qt_tts_params` 本来就按请求传参考特征，因此不需要修改模型权重或原生 DLL。
+- **多情绪参考**：SoftVoice 音色（内置/预设/自建）可在「音色」页情绪卡里添加多条参考（每条 3–10 秒 WAV，自动转为 24 kHz 单声道 PCM16，上限 6 条），复用 GPT-SoVITS 的列表/手动选择/自动判断/试听与工具 `emotion` 语义；worker 加载基础 + 各情绪特征，逐句按 `emotion` 切换参考，不重启模型；缓存 key 区分情绪。修改情绪会更新清单并通过热切换重载参考（不重启 worker）；便携运行时不支持情绪参考。
 - **托管下载**：「下载完整运行时（推荐，约 1.3 GB）」首选从魔搭仓库 [`wocwang/softvoice-for-coopanion`](https://www.modelscope.cn/models/wocwang/softvoice-for-coopanion) 下载完整整包并解压到 `runtimes/softvoice/0.5.8/`；失败时自动退回「上游 v0.5.8 便携包（GitHub + 加速前缀）+ hf-mirror 完整 Q8 模型替换」旧流程。
   另提供可选的「下载便携版（固定音色，约 1.1 GB）」，装到独立的 `runtimes/softvoice/0.5.8-portable/`；完整版与便携版可在「已安装模型」里分别删除，互不影响；不修改用户自己选择的运行时目录。
   也可以直接填写已有的完整运行时目录（含 `native-runtime.json`）；路径必须是纯英文/ASCII（上游 Windows 原生文件接口限制），含中文时会被拒绝并提示把运行时移到英文路径。

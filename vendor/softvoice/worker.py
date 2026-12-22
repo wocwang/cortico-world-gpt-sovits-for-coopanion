@@ -334,6 +334,9 @@ class SoftvoiceEngine:
         self._pkg = None
         self._abi = None
         self._refcache = None
+        self._native_engine = None
+        self._reference_cache = None
+        self._voice_pack_module = None
 
     # ------------------------------------------------------------ 启动加载
 
@@ -716,6 +719,86 @@ class SoftvoiceEngine:
         if emotion_features:
             print(f"[softvoice] 已加载 {len(emotion_features)} 条情绪参考：{'、'.join(str(x['name']) for x in self._emotions_info)}", file=sys.stderr, flush=True)
 
+    def switch_voice(self, voice_pack_dir: str = "", emotions_manifest: str = "") -> dict:
+        """热切换基础参考与情绪清单（不重启 worker）；失败时恢复原状态。"""
+        if not self._ready or not self.ctx or not self._voice_states:
+            raise RuntimeError("SoftVoice 引擎尚未就绪")
+        if self.speech_only:
+            raise RuntimeError("这是固定音色的便携运行时（speechOnly），不能切换参考音色")
+        if not self._native_engine or not self._reference_cache or not self._voice_pack_module:
+            raise RuntimeError("原生引擎模块尚未初始化")
+        raw_dir = (voice_pack_dir or "").strip()
+        new_pack = Path(raw_dir).resolve() if raw_dir else None
+        if new_pack is not None and not new_pack.is_dir():
+            raise RuntimeError(f"音色包目录不存在：{new_pack}")
+        raw_manifest = (emotions_manifest or "").strip()
+        new_manifest = Path(raw_manifest).resolve() if raw_manifest else None
+
+        old = {
+            "voice_pack_dir": self.voice_pack_dir,
+            "emotions_manifest": self.emotions_manifest,
+            "voice_info": dict(self.voice_info),
+            "voice_states": dict(self._voice_states),
+            "emotions_info": list(self._emotions_info),
+            "reference_text": self.reference_text,
+            "reference_path": self.reference_path,
+            "voice": self.voice,
+            "python_arrays": self._python_arrays,
+            "voice_from_dll": self._voice_from_dll,
+            "raw_frames": self.raw_frames,
+            "applied_pad": self.applied_pad,
+        }
+        old_ctx = self.ctx
+        try:
+            self.voice_pack_dir = new_pack
+            self.emotions_manifest = new_manifest
+            self.voice_info = {
+                "key": new_pack.name if new_pack is not None else VOICE_KEY_BUILTIN,
+                "name": None,
+                "sha256": None,
+                "frames": None,
+            }
+            self.reference_text = ""
+            self.reference_path = None
+            self._voice_states = {}
+            self._emotions_info = []
+            self.voice = None
+            self._python_arrays = None
+            self._voice_from_dll = False
+            self._prepare_voice_features(
+                self._native_engine, self._abi, self.config, self._reference_cache, self._voice_pack_module,
+            )
+            if self.ctx is not old_ctx:
+                # 首次提取未缓存的特征会重建原生上下文；补一次短预热，失败不阻塞切换。
+                try:
+                    self.warm()
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[softvoice] 切换后预热失败（不影响使用）：{exc}", file=sys.stderr, flush=True)
+            print(
+                f"[softvoice] 已热切换参考音色：{self.voice_info.get('key')}（{len(self._emotions_info)} 条情绪）",
+                file=sys.stderr, flush=True,
+            )
+            return self.health_voice()
+        except Exception:
+            self.voice_pack_dir = old["voice_pack_dir"]
+            self.emotions_manifest = old["emotions_manifest"]
+            self.voice_info = old["voice_info"]
+            self._voice_states = old["voice_states"]
+            self._emotions_info = old["emotions_info"]
+            self.reference_text = old["reference_text"]
+            self.reference_path = old["reference_path"]
+            self.voice = old["voice"]
+            self._python_arrays = old["python_arrays"]
+            self._voice_from_dll = old["voice_from_dll"]
+            self.raw_frames = old["raw_frames"]
+            self.applied_pad = old["applied_pad"]
+            if not self.ctx and self.dll:
+                try:
+                    self.ctx = self.dll.qt_init(C.byref(self.init))
+                except Exception:
+                    self._ready = False
+            raise
+
     def load(self, on_stage=None) -> None:
         stage = on_stage or (lambda phase, detail: None)
         runtime = self.runtime
@@ -736,6 +819,9 @@ class SoftvoiceEngine:
         stage("validating", "正在检查运行时与模型文件")
         pkg, native_engine, abi, runtime_config, reference_cache, voice_pack = _import_runtime_package(runtime)
         self._pkg, self._abi, self._refcache = pkg, abi, reference_cache
+        self._native_engine = native_engine
+        self._reference_cache = reference_cache
+        self._voice_pack_module = voice_pack
 
         if self.voice_pack_dir and not self.voice_pack_dir.is_dir():
             raise RuntimeError(f"音色包目录不存在：{self.voice_pack_dir}")
@@ -1070,6 +1156,19 @@ class SoftvoiceHTTPServer:
                     return
                 self._json(200, outer.health_payload())
 
+            def _read_json_body(self) -> dict:
+                lengths = self.headers.get_all("Content-Length", [])
+                if len(lengths) != 1:
+                    raise ValueError("length")
+                size = int(lengths[0])
+                if not (1 <= size <= MAX_BODY) or self.headers.get_content_type() != "application/json":
+                    raise ValueError("content-type or size")
+                body = self.rfile.read(size)
+                request = json.loads(body.decode("utf-8"))
+                if not isinstance(request, dict):
+                    raise ValueError("expected a JSON object")
+                return request
+
             def do_POST(self):
                 if not self._check_origin():
                     self._json(403, {"error": "forbidden host"})
@@ -1077,20 +1176,33 @@ class SoftvoiceHTTPServer:
                 if not self._authorized():
                     self._json(401, {"error": "unauthorized"})
                     return
+                if self.path == "/v1/voice/switch":
+                    try:
+                        request = self._read_json_body()
+                        voice_pack_dir = request.get("voicePackDir", "")
+                        emotions_manifest = request.get("emotionsManifest", "")
+                        if not isinstance(voice_pack_dir, str) or not isinstance(emotions_manifest, str):
+                            raise ValueError("voicePackDir and emotionsManifest must be strings")
+                    except (ValueError, TypeError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+                        self._json(400, {"error": f"bad request: {exc}"})
+                        return
+                    if not outer.synth_lock.acquire(timeout=60):
+                        self._json(503, {"error": "busy switching voice, retry later", "retryAfterMs": 150}, **{"Retry-After": "1"})
+                        return
+                    try:
+                        voice = outer.engine.switch_voice(voice_pack_dir, emotions_manifest)
+                        self._json(200, {"ok": True, "voice": voice})
+                    except Exception as exc:  # noqa: BLE001
+                        print(f"[softvoice] voice switch error: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+                        self._json(400, {"error": str(exc) or "voice switch failed"})
+                    finally:
+                        outer.synth_lock.release()
+                    return
                 if self.path != "/v1/audio/speech":
                     self._json(404, {"error": "not found"})
                     return
                 try:
-                    lengths = self.headers.get_all("Content-Length", [])
-                    if len(lengths) != 1:
-                        raise ValueError("length")
-                    size = int(lengths[0])
-                    if not (1 <= size <= MAX_BODY) or self.headers.get_content_type() != "application/json":
-                        raise ValueError("content-type or size")
-                    body = self.rfile.read(size)
-                    request = json.loads(body.decode("utf-8"))
-                    if not isinstance(request, dict):
-                        raise ValueError("expected a JSON object")
+                    request = self._read_json_body()
                     text = validate_input(request.get("input"))
                     language = request.get("language", "zh")
                     if not isinstance(language, str) or language not in LANG_MAP:
