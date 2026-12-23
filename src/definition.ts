@@ -13,10 +13,22 @@ import { listOutputDevices } from './player.ts';
 import { SOVITS_TOOL_DECLS } from './tools.ts';
 import { VOICE_PRESETS, presetFileLabel, presetLabel } from './voices.ts';
 import { customVoiceOptions } from './voice-options.ts';
-import { EMOTION_EVENT, GptSovitsWorld, LANGUAGE_EVENT, STATE_EVENT } from './world.ts';
+import { EMOTION_EVENT, GptSovitsWorld, LANGUAGE_EVENT, STATE_EVENT, speakToolDescription } from './world.ts';
+
+const DEFAULT_SPEAK_DESCRIPTION = speakToolDescription({
+  textLang: GPT_SOVITS_DEFAULTS.textLang,
+  autoTranslate: false,
+  softvoice: false,
+  shareAudio: false,
+  channelVoice: false,
+  emotionNames: [],
+});
+const DESCRIBE_TOOL_DECLS = SOVITS_TOOL_DECLS.map((tool) => (
+  tool.name === 'sovits_speak' ? { ...tool, description: DEFAULT_SPEAK_DESCRIPTION } : tool
+));
 
 const DESCRIBE: WorldDescribe = {
-  tools: describeTools(SOVITS_TOOL_DECLS, {
+  tools: describeTools(DESCRIBE_TOOL_DECLS, {
     sovits_speak: { zh: '用当前语音引擎（GPT-SoVITS、gsv.cpp、SoftVoice 或云端）把一句台词念出来，排在没念完的句子后面。', en: 'Says a line aloud with the configured speech engine (GPT-SoVITS, gsv.cpp, SoftVoice or cloud), after any line still playing.' },
     sovits_hush: { zh: '停下正在念的句子并清空队列。', en: 'Stops the line playing and drops the queue.' },
   }),
@@ -82,6 +94,8 @@ export const GPT_SOVITS: WorldDefinition<GptSovitsConfigSection> = {
     persist: (patch) => ctx.persist(patch),
     // 翻译模型的密钥按 qq-final 的同一规矩走框架：配置里只存部署 .env 的变量名。
     secret: (name) => ctx.secret(name),
+    // 云端主密钥由宿主保存（Cortico 0.3.0 Link 本体经 store-secret 交回 Core）。
+    storeSecret: (name, value) => ctx.storeSecret(name, value),
   }),
   describe: DESCRIBE,
 };

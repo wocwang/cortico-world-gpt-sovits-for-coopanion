@@ -43,10 +43,12 @@ export function decodeMaster(raw: string): Buffer | null {
 export interface KeyStoreOptions {
   /** 插件数据目录（`.../data/gpt-sovits`）。 */
   dataDir: string;
-  /** 部署 `.env` 的候选路径，按优先级。 */
-  envFiles: string[];
+  /** 旧版部署 `.env` 候选路径；只用于读取已有主密钥做迁移，不再主动追加。 */
+  envFiles?: string[];
   /** 宿主注入的部署级密钥读取器（读 `.env`）。 */
   secret?: (name: string) => string;
+  /** 宿主注入的密钥写入器（`WorldContext.storeSecret`）；Link 本体靠它把密钥交给 Core 存。 */
+  storeSecret?: (name: string, value: string) => void;
   log?: (message: string, meta?: Record<string, unknown>) => void;
 }
 
@@ -117,26 +119,36 @@ export class CloudKeyStore {
     if (existsSync(file)) unlinkSync(file);
   }
 
-  /** 主密钥：缓存 → `.env`（必要时生成并追加）→ 数据目录 master.key（降级）。 */
+  /** 主密钥：缓存 → 宿主 secret → 旧 `.env` 读取 → 生成后交给 storeSecret（或旧 `.env`）→ 数据目录 master.key。 */
   private masterKey(): Buffer {
     if (this.master) return this.master;
-    const fromEnv = decodeMaster(this.opts.secret?.(MASTER_ENV) ?? '');
-    if (fromEnv) {
-      this.master = fromEnv;
-      return fromEnv;
+    const fromHost = decodeMaster(this.readHostSecret(MASTER_ENV));
+    if (fromHost) {
+      this.master = fromHost;
+      return fromHost;
     }
-    const envFile = this.opts.envFiles.find((p) => existsSync(p));
-    if (envFile) {
-      const found = readEnvValue(envFile, MASTER_ENV);
-      const parsed = decodeMaster(found ?? '');
-      if (parsed) {
-        this.master = parsed;
-        return parsed;
-      }
-      // 生成一条追加进去：写前备份，失败也不阻断（退回 master.key）。
+    const envFile = this.opts.envFiles?.find((p) => existsSync(p));
+    const legacy = decodeMaster(envFile ? readEnvValue(envFile, MASTER_ENV) ?? '' : '');
+    if (legacy) {
+      this.master = legacy;
+      return legacy;
+    }
+    const key = randomBytes(32);
+    const value = key.toString('base64');
+    if (this.opts.storeSecret) {
       try {
-        const key = randomBytes(32);
-        const line = `${MASTER_ENV}=${key.toString('base64')}\n`;
+        this.opts.storeSecret(MASTER_ENV, value);
+        this.master = key;
+        return key;
+      } catch (err) {
+        this.opts.log?.('写不进宿主密钥存储，主密钥改放数据目录', { err: String(err) });
+        return this.fallbackMaster();
+      }
+    }
+    // 没有宿主写入接口（脚本/旧集成）时保留旧做法：追加到已有 .env，写前备份。
+    if (envFile) {
+      try {
+        const line = `${MASTER_ENV}=${value}\n`;
         copyFileSync(envFile, `${envFile}.bak-${Date.now()}`);
         appendFileSync(envFile, (readFileSync(envFile, 'utf8').endsWith('\n') ? '' : '\n') + line, 'utf8');
         this.opts.log?.('已在部署 .env 里生成 CORTICO_SECRET_KEY（写前已备份）', { file: envFile });
@@ -147,6 +159,17 @@ export class CloudKeyStore {
       }
     }
     return this.fallbackMaster();
+  }
+
+  /** 宿主 secret 在 Link 本体里可能因未声明/不可用抛错：读不到按空处理，交给本地回退。 */
+  private readHostSecret(name: string): string {
+    if (!this.opts.secret) return '';
+    try {
+      return this.opts.secret(name) ?? '';
+    } catch (err) {
+      this.opts.log?.('读取宿主密钥失败，改用本地回退', { name, err: String(err) });
+      return '';
+    }
   }
 
   /** 最后的退路：与密文同目录的 master.key（权限 0600）。 */

@@ -405,6 +405,24 @@ describe('sovits_speak 声明', () => {
     expect(en).toContain('call `sovits_speak` first in the same reply');
     expect(en).toContain('then call `pet_say` with that same text right after it');
   });
+
+  // CooLink 手机端用 phone_say/phone_ask，且手机没有音频输出：这套声音只服务电脑这一边。
+  it('中英提示词与工具描述都把语音限定在电脑端，手机 CooLink 不调用 sovits_speak', () => {
+    const speak = SOVITS_TOOL_DECLS.find((t) => t.name === 'sovits_speak')!;
+    expect(speak.description).toContain('only for computer lines shown with pet_say');
+    expect(speak.description).toContain('phone_say');
+    expect(speak.description).toContain('CooLink');
+    const zh = readFileSync(new URL('../src/ENV_PROMPT.md', import.meta.url), 'utf8');
+    expect(zh).toContain('这套声音只属于电脑这一边');
+    expect(zh).toContain('CooLink');
+    expect(zh).toContain('phone_say');
+    expect(zh).toContain('不要调用 `sovits_speak`');
+    const en = readFileSync(new URL('../src/ENV_PROMPT.en.md', import.meta.url), 'utf8');
+    expect(en).toContain('This voice belongs to the computer side only');
+    expect(en).toContain('CooLink');
+    expect(en).toContain('phone_say');
+    expect(en).toContain('do not call `sovits_speak`');
+  });
 });
 
 describe('shareWords', () => {

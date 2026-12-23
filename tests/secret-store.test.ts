@@ -123,4 +123,31 @@ describe('云端密钥落盘', () => {
     expect(s.has()).toBe(false);
     expect(dirname(s.file())).toBe(join(dataDir(), 'secrets'));
   });
+
+  it('宿主 storeSecret 优先：生成的主密钥交给宿主保存，不写 .env、不落 master.key', () => {
+    let storedName = '';
+    let storedValue = '';
+    const s = store({ storeSecret: (name, value) => { storedName = name; storedValue = value; } });
+    s.save(KEY);
+    expect(storedName).toBe(MASTER_ENV);
+    expect(decodeMaster(storedValue)?.length).toBe(32);
+    expect(readdirSync(dir).filter((name) => name.startsWith('.env.bak-')).length).toBe(0);
+    expect(existsSync(join(dataDir(), 'secrets', 'master.key'))).toBe(false);
+    // 新实例从宿主 secret 读到同一主密钥，仍能解开。
+    expect(store({ secret: () => storedValue }).read()).toBe(KEY);
+  });
+
+  it('宿主 secret 抛错（Link 未声明变量）时按未设置处理并回退，不冒泡', () => {
+    const logs: string[] = [];
+    let stored = '';
+    const s = store({
+      secret: () => { throw new Error('密钥未在 cortico.secrets 里列出'); },
+      storeSecret: (_name, value) => { stored = value; },
+      log: (message) => { logs.push(message); },
+    });
+    s.save(KEY);
+    expect(stored).not.toBe('');
+    expect(logs.some((line) => line.includes('读取宿主密钥失败'))).toBe(true);
+    expect(s.read()).toBe(KEY);
+  });
 });

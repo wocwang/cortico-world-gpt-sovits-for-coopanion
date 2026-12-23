@@ -17,7 +17,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, read
 import { basename, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Language } from 'cortico/core/language.ts';
-import type { EventEnvelope, Logger, ToolDef, ToolOutcome, World, WorldHost, WorldLamp, WorldWebUiDecl } from 'cortico/core/types.ts';
+import type { EventEnvelope, Logger, ShutdownExternalCheck, ToolDef, ToolOutcome, World, WorldHost, WorldLamp, WorldWebUiDecl } from 'cortico/core/types.ts';
 import type { DeepPartial } from 'cortico/world.ts';
 import { nowIso } from 'cortico/core/util.ts';
 import { GSV_EXTRACT_BYTES, GSV_VERSION, normalizeVoiceModel, officialVoice, OUTPUT_GAIN, resolveModelVersion, RUNTIME_ASSETS, RUNTIME_EXTRACT_BYTES, RUNTIME_VERSION, SOFTVOICE_EXTRACT_BYTES, SOFTVOICE_VERSION, softvoiceMacRuntimePublished, voiceModelNeedsNormalizing, weightPaths, type ModelVersion } from './catalog.ts';
@@ -35,7 +35,7 @@ import { detectGpus, fallbackToCpu, pickTier, type AmdProbe, type GpuVendor } fr
 import { AUDIO_BACKEND_OPTIONS, configGroups, DEVICE_OPTIONS, GPT_SOVITS_ID, GSV_LEAD_DEFAULT_MS, GSV_LEAD_MAX_MS, LOCAL_BACKEND_OPTIONS, VRAM_CAP_DEFAULT_GB, MODEL_VERSION_OPTIONS, PROMPT_LANGUAGE_OPTIONS, REF_MAX_SECONDS, REF_MIN_SECONDS, RVC_INDEX_MAX, RVC_INDEX_MIN, RVC_PROTECT_MAX, RVC_PROTECT_MIN, RVC_TIMEOUT_MAX, RVC_TIMEOUT_MIN, TEXT_LANGUAGE_OPTIONS, TIER_OPTIONS, VOICE_OPTIONS, audioBackendOptions, localBackendOptions, modelVersionOptions, normalizeLocalBackend, normalizeSoftvoiceGate, normalizeSoftvoiceHeadTrim, normalizeSoftvoicePad, promptLanguageOptions, systemDeviceLabel, textLanguageOptions, tierOptions, type GptSovitsConfigSection, type Tier } from './config.ts';
 import { effectiveWeights, emotionsOf, emptyWeights, MAX_EMOTIONS_PER_VOICE, NEW_VOICE_PRESET, newCustomVoiceId, newEmotionId, selectedCustomVoice, UNNAMED_VOICE, validateCustomVoice, validateEmotion, type CustomVoice, type VoiceEmotion } from './custom-voice.ts';
 import { startHttpTts, SING_MARK, type HttpTtsHandle, type SynthResult, type TtsJob } from './http-tts.ts';
-import { channelWords, languageWords, panelText, qqbotWords, shareWords, stateWords } from './i18n.ts';
+import { channelWords, languageWords, panelText, qqbotWords, shareWords, shutdownWords, stateWords } from './i18n.ts';
 import { isLinkEntry, isRuntimeDir, removeTreeSafely, RuntimeJob, WeightsJob, type JobState } from './install.ts';
 import { Player, applyGain, effectivePlaybackLead, listOutputDevices, playbackLeadMs } from './player.ts';
 import { RecommendationState, priorRecommendation, type RecommendChoice } from './recommend.ts';
@@ -56,6 +56,52 @@ const ENV_PROMPT_FILES = {
   zh: fileURLToPath(new URL('./ENV_PROMPT.md', import.meta.url)),
   en: fileURLToPath(new URL('./ENV_PROMPT.en.md', import.meta.url)),
 };
+/**
+ * 固定模板入口：Link 声明按默认配置生成，不能让它随 `promptLanguage` 指向不同文件；
+ * 真正正文由 `envPromptVars()` 按当前提示词语言渲染成 `sovits.prompt` 再代入这里。
+ */
+const ENV_PROMPT_TEMPLATE = fileURLToPath(new URL('./ENV_PROMPT.tpl.md', import.meta.url));
+
+/** `sovits_speak` 的完整工具描述：静态声明 + 当前配置/情绪规则；默认配置也与 describe.json 一致。 */
+export function speakToolDescription(input: {
+  textLang: SpeechLang;
+  autoTranslate: boolean;
+  softvoice: boolean;
+  shareAudio: boolean;
+  channelVoice: boolean;
+  emotionNames: readonly string[];
+}): string {
+  const speak = SOVITS_TOOL_DECLS[0]!;
+  const lang = languageWords('en', input.textLang, input.autoTranslate);
+  const softvoiceLimit = input.softvoice
+    ? ' SoftVoice only speaks Chinese, English or Japanese (zh/en/ja): Cantonese (yue) and Korean (ko) are rejected — switch back to PyTorch for those. Under auto, each clause chooses kana→Japanese, Han→Chinese, Latin→English.'
+    : '';
+  // 补一句附件用法：模型才知道把回执里的 [blob …] 句柄填给别的发送工具。
+  // 开了「交给其他插件」时整句都回附件；没开时 silent: true 也回，够旧 QQ 插件取语音条。
+  const share = input.shareAudio
+    ? " The result also carries the whole line as an audio attachment: pass that [blob …] handle to another plugin's send tool (the QQ Bot plugin's qqbot_send_message voice parameter, or the old plugin's qq_draft voice) to deliver the same audio. Pass silent: true for a line meant for such a channel, so it is not played on this computer."
+    : input.channelVoice
+      ? ''
+      : " A line spoken with silent: true also comes back as an audio attachment: hand its [blob …] handle to a plugin's voice parameter (qqbot_send_message or qq_draft, for example).";
+  // 旧 QQ 插件（qq-final / NapCat）自己合成语音：走 qq_send 时别调本工具，改传 voice=true。
+  const channel = input.channelVoice
+    ? " When you reply through the old QQ plugin's qq_send, do not call this tool: pass voice=true in that same qq_send call instead, and it speaks with this same voice through the local voice API. This rule does not apply to qqbot_send_message — follow the QQ Bot instruction instead. That still holds when the person asks for voice or asks you to try again — do not skip it because you once said that channel was broken."
+    : '';
+  const emotionPart = input.emotionNames.length
+    ? ` Available emotions (optional, pass as emotion only when the line clearly acts out a feeling; omit when unsure): ${input.emotionNames.join(' / ')}.`
+    : '';
+  return `${speak.description} Speech language: ${lang.name} — ${lang.rule}${softvoiceLimit}${share}${channel}${emotionPart}`;
+}
+
+/** 与框架一致的模板替换：只替换已声明变量；空值取 `{{name | 缺省文案}}` 或空串。 */
+function renderEnvPrompt(template: string, vars: Record<string, string>): string {
+  return template.replace(/\{\{\s*([\w.]+)\s*(?:\|([^}]*))?\}\}/g, (whole, name: string, fallback?: string) => {
+    if (!Object.prototype.hasOwnProperty.call(vars, name)) return whole;
+    const value = vars[name] ?? '';
+    if (value !== '') return value;
+    return fallback === undefined ? '' : fallback.trim();
+  });
+}
 
 
 /** 包内预设参考音频的路径特征：`assets/voices/<名>.wav`，含分语言的 `dfy.zh.wav` / `dfy.en.wav`。 */
@@ -223,6 +269,20 @@ export interface GptSovitsWorldOptions {
   persist(patch: DeepPartial<GptSovitsConfigSection>): void;
   /** 部署级密钥读取器（框架 `WorldContext.secret`，读部署 `.env`）；未注入时翻译模型的密钥读不到。 */
   secret?: (name: string) => string;
+  /** 部署级密钥写入器（框架 `WorldContext.storeSecret`）；云端主密钥生成后经它交回 Core。 */
+  storeSecret?: (name: string, value: string) => void;
+}
+
+/** Cortico 0.3.0 起宿主可选提供；0.2.x 没有，调用前按可选链判断。 */
+type CompatibleHost = WorldHost & {
+  refreshPrefix?: () => Promise<void>;
+  coreApi?: () => { url: string; headers: Record<string, string> } | null;
+};
+
+/** `GET /api/config` 里的一个配置组条目（3.0 公开接口）。 */
+interface CoreConfigGroupEntry {
+  group: { id: string; schema?: { properties?: Record<string, unknown> } };
+  values: Record<string, unknown>;
 }
 
 type Backend =
@@ -234,8 +294,10 @@ type Backend =
  * 用户有没有手动调过播放预缓冲：非 0 一律算；写成 0（明确关闭）也能从部署 config.json
  * 里看出这个键存在。没写过就按档位给默认值，不覆盖用户的选择。
  */
-function playbackLeadWasSet(cfg: GptSovitsConfigSection, botDir: string): boolean {
+function playbackLeadWasSet(cfg: GptSovitsConfigSection, botDir: string, checkFile = true): boolean {
+  if (cfg.playbackLeadSet === true) return true;
   if (typeof cfg.playbackLead === 'number' && cfg.playbackLead > 0) return true;
+  if (!checkFile) return false;
   try {
     const raw = JSON.parse(readFileSync(join(botDir, 'config.json'), 'utf8')) as {
       worlds?: Record<string, { playbackLead?: unknown }>;
@@ -364,6 +426,15 @@ export class GptSovitsWorld implements World {
   private appliedTextLang: SpeechLang | null = null;
   /** 上一次告诉 bot 的自动情绪状态（开关 + 可用情绪名），用来检测热改。 */
   private appliedEmotion: { on: boolean; sig: string } | null = null;
+  /** 上一次工具表/环境提示词依赖的配置指纹；变了才请 0.3.0 宿主重建前缀（老宿主跳过）。 */
+  private appliedPrefixSig: string | null = null;
+  /** 读不到的部署密钥名（Link 本体里未声明的动态变量名会抛错）；同一名字只告警一次。 */
+  private readonly warnedSecrets = new Set<string>();
+  /** 上次 stop 时缓存的外部状态快照；`shutdownVerification()` 只读它，不再访问外部。 */
+  private shutdownSnapshot: {
+    service: 'stopped' | 'absent' | 'external' | 'live';
+    http: 'closed' | 'absent' | 'live';
+  } | null = null;
   /** 最近一次渲染 WebUI 的界面语言，配置分类页据此取字段标题。 */
   private uiLanguage: Language = 'zh';
   private langTimer: NodeJS.Timeout | undefined;
@@ -432,8 +503,10 @@ export class GptSovitsWorld implements World {
 
     this.cloudKeys = new CloudKeyStore({
       dataDir: opts.dataDir,
+      // 旧配置的主密钥可能还在这些位置的 .env 里；只读来迁移，新生成的交给宿主 storeSecret。
       envFiles: [join(opts.dataDir, '..', '..', '.env'), join(opts.dataDir, '..', '.env'), join(opts.dataDir, '.env')],
-      secret: (name) => opts.secret?.(name) ?? '',
+      secret: (name) => this.readHostSecret(name),
+      storeSecret: opts.storeSecret,
       log: (msg, meta) => this.log.info(msg, meta),
     });
     registerCustomVoiceOptions(() => (this.cfg.voices ?? []).map((v) => {
@@ -1319,7 +1392,7 @@ export class GptSovitsWorld implements World {
         ? `这个音色配了情绪参考（${names.join('、')}），现在由你按句判断。只有台词本身明显在演某种情绪（大笑、哭腔、发火、撒娇的低语）时，才在 \`sovits_speak\` 里传 \`emotion\`；拿不准、或只是普通叙述，就不要传，默认参考更稳。情绪只影响这一句，别为了「有变化」每句都换。之后开关或可用情绪变化会收到 \`[gpt-sovits.emotions]\` 事件，以最新事件为准。`
         : `This voice has emotion references (${names.join(', ')}), and you choose per line. Pass \`emotion\` to \`sovits_speak\` only when the line is clearly acting out a feeling (laughing, crying, angry, a soft coaxing whisper); when unsure or just narrating, omit it — the default reference is steadier. An emotion affects that line only, so do not switch every line just for variety. Later changes to this switch or the available emotions arrive as \`[gpt-sovits.emotions]\` events; follow the latest one.`)
       : '';
-    return {
+    const base: Record<string, string> = {
       'sovits.state': this.stateFor(w),
       'sovits.language': `${lang.name}——${lang.rule}`,
       'sovits.share': shareWords(this.cfg.promptLanguage, this.cfg.shareAudio),
@@ -1327,6 +1400,14 @@ export class GptSovitsWorld implements World {
       'sovits.channel': channelWords(this.cfg.promptLanguage, this.cfg.channelVoice),
       'sovits.qqbot': qqbotWords(this.cfg.promptLanguage, this.cfg.qqbotVoice),
     };
+    // 模板文件按提示词语言选：在固定外层模板里代入整段正文，Link 声明因此不依赖运行配置。
+    let prompt = '';
+    try {
+      prompt = renderEnvPrompt(readFileSync(ENV_PROMPT_FILES[this.cfg.promptLanguage === 'en' ? 'en' : 'zh'], 'utf8'), base).trim();
+    } catch (err) {
+      this.log.warn('读取环境提示词模板失败', { err: err instanceof Error ? err.message : String(err) });
+    }
+    return { ...base, 'sovits.prompt': prompt };
   }
 
   /** 自动判断打开时，当前音色（GPT 或 SoftVoice）可用的情绪名（给提示词与工具 enum 用）。 */
@@ -1379,22 +1460,6 @@ export class GptSovitsWorld implements World {
 
   tools(): ToolDef[] {
     const [speak, hush] = SOVITS_TOOL_DECLS;
-    // 工具描述每次请求都会带上：把当前语音语言规则附在这里，前缀过期或被旧记忆带偏时也能纠正。
-    const lang = languageWords('en', this.cfg.textLang, this.autoTranslate());
-    const softvoiceLimit = this.softvoiceActive()
-      ? ' SoftVoice only speaks Chinese, English or Japanese (zh/en/ja): Cantonese (yue) and Korean (ko) are rejected — switch back to PyTorch for those. Under auto, each clause chooses kana→Japanese, Han→Chinese, Latin→English.'
-      : '';
-    // 补一句附件用法：模型才知道把回执里的 [blob …] 句柄填给别的发送工具。
-    // 开了「交给其他插件」时整句都回附件；没开时 silent: true 也回，够旧 QQ 插件取语音条。
-    const share = this.cfg.shareAudio
-      ? " The result also carries the whole line as an audio attachment: pass that [blob …] handle to another plugin's send tool (the QQ Bot plugin's qqbot_send_message voice parameter, or the old plugin's qq_draft voice) to deliver the same audio. Pass silent: true for a line meant for such a channel, so it is not played on this computer."
-      : this.cfg.channelVoice
-        ? ''
-        : " A line spoken with silent: true also comes back as an audio attachment: hand its [blob …] handle to a plugin's voice parameter (qqbot_send_message or qq_draft, for example).";
-    // 旧 QQ 插件（qq-final / NapCat）自己合成语音：走 qq_send 时别调本工具，改传 voice=true。
-    const channel = this.cfg.channelVoice
-      ? " When you reply through the old QQ plugin's qq_send, do not call this tool: pass voice=true in that same qq_send call instead, and it speaks with this same voice through the local voice API. This rule does not apply to qqbot_send_message — follow the QQ Bot instruction instead. That still holds when the person asks for voice or asks you to try again — do not skip it because you once said that channel was broken."
-      : '';
     const emotionNames = this.emotionAutoNames();
     const properties = { ...(speak!.parameters as { properties?: Record<string, unknown> }).properties };
     // 始终保留 emotion 参数位：宿主只在启动/重载前缀时装配工具表，配置热改不会刷新 schema；
@@ -1406,13 +1471,17 @@ export class GptSovitsWorld implements World {
         description: 'Optional emotion for this line, chosen from the list; omit it when unsure or for plain narration. It only affects this line.',
       };
     }
-    const emotionPart = emotionNames.length
-      ? ` Available emotions (optional, pass as emotion only when the line clearly acts out a feeling; omit when unsure): ${emotionNames.join(' / ')}.`
-      : '';
     return [
       {
         ...speak!,
-        description: `${speak!.description} Speech language: ${lang.name} — ${lang.rule}${softvoiceLimit}${share}${channel}${emotionPart}`,
+        description: speakToolDescription({
+          textLang: this.cfg.textLang,
+          autoTranslate: this.autoTranslate(),
+          softvoice: this.softvoiceActive(),
+          shareAudio: this.cfg.shareAudio,
+          channelVoice: this.cfg.channelVoice,
+          emotionNames,
+        }),
         parameters: { ...speak!.parameters, properties },
         handler: async (args) => {
           const rawLang = args.lang;
@@ -1762,8 +1831,8 @@ export class GptSovitsWorld implements World {
     const stats = this.rtfWindows.torch.summary();
     return effectivePlaybackLead({
       setting: this.cfg.playbackLead ?? 0,
-      // 配置页热改不经过 World，每次按现值 / config.json 里有没有这个键重新判断。
-      explicit: playbackLeadWasSet(this.cfg, this.opts.botDir),
+      // 3.0 宿主优先用本插件持久化的标记；0.2.x 仍按 config.json 里有没有这个键判断。
+      explicit: playbackLeadWasSet(this.cfg, this.opts.botDir, !this.hasCoreApi()),
       pyTorch: this.localBackend() === 'torch',
       cpuLike: this.tier() === 'cpu',
       measuredRtf: stats?.ready ? stats.rtf : null,
@@ -2109,6 +2178,7 @@ export class GptSovitsWorld implements World {
       this.warmed = false;
       this.log.info('SoftVoice 服务闲置，停掉以释放显存', { minutes: this.cfg.idleMinutes });
       await this.softvoice.stop();
+      this.refreshPrefix();
       return;
     }
     if (this.gsvActive()) {
@@ -2117,6 +2187,7 @@ export class GptSovitsWorld implements World {
       this.warmed = false;
       this.log.info('gsv.cpp 服务闲置，停掉以释放显存', { minutes: this.cfg.idleMinutes });
       await this.gsv.stop();
+      this.refreshPrefix();
       return;
     }
     if (this.backend().kind === 'remote' || this.server.state().phase !== 'ready') return;
@@ -2124,6 +2195,7 @@ export class GptSovitsWorld implements World {
     this.warmed = false;
     this.log.info('推理服务闲置，停掉以释放显存', { minutes: this.cfg.idleMinutes });
     await this.server.stop();
+    this.refreshPrefix();
   }
 
   /** 合成一句要用的请求参数；预热时可指定语言。SoftVoice 只产出 text 与解析后的 textLang。 */
@@ -2180,7 +2252,7 @@ export class GptSovitsWorld implements World {
     const model = (this.cfg.translateModel ?? '').trim();
     if (!endpoint || !model) return text;
     const keyName = (this.cfg.translateApiKeySecret ?? '').trim();
-    const apiKey = keyName ? this.opts.secret?.(keyName) ?? '' : '';
+    const apiKey = keyName ? this.readHostSecret(keyName) : '';
     const out = await translateTo(src, textLang, { endpoint, apiKey, model }, this.log);
     if (!out) return text;
     this.log.info('GPT-SoVITS 语音先翻译再合成', { to: textLang, inChars: [...src].length, outChars: [...out].length });
@@ -2200,6 +2272,7 @@ export class GptSovitsWorld implements World {
     this.softvoiceFailedSpec = null;
     this.softvoiceReloading = false;
     this.stopped = false;
+    this.shutdownSnapshot = null;
     this.announced = null;
     this.sleeping = false;
     this.serviceHeld = false;
@@ -2237,7 +2310,9 @@ export class GptSovitsWorld implements World {
     this.appliedEmotion = null;
     this.syncLanguage(true);
     this.syncEmotionContext();
-    this.langTimer = setInterval(() => { this.syncLanguage(); this.syncEmotionContext(); }, 1000);
+    // 前缀是在 start 之后才组装的，这里记录当前配置基线；只有之后的变化才请求重建。
+    this.appliedPrefixSig = this.prefixConfigSignature();
+    this.langTimer = setInterval(() => { this.syncLanguage(); this.syncEmotionContext(); this.syncPrefix(); }, 1000);
     if (this.launching && this.canStart()) void this.startServer().finally(() => { this.launching = false; });
     else this.launching = false;
     void this.startHttpApi();
@@ -2271,6 +2346,116 @@ export class GptSovitsWorld implements World {
       senderKey: this.id,
       text: available ? w.nowAvailable : w.nowUnavailable(detail),
     }, { trigger: 'piggyback' });
+    this.refreshPrefix();
+  }
+
+  private readHostSecret(name: string): string {
+    try {
+      return this.opts.secret?.(name) ?? '';
+    } catch (err) {
+      if (!this.warnedSecrets.has(name)) {
+        this.warnedSecrets.add(name);
+        this.log.warn('读取部署密钥失败，按未设置处理', { name, err: err instanceof Error ? err.message : String(err) });
+      }
+      return '';
+    }
+  }
+
+  private compatibleHost(): CompatibleHost | null {
+    return this.host as CompatibleHost | null;
+  }
+
+  /** 宿主有没有 3.0 的可选 `coreApi()`（有没有能力，不取决于此刻 WebUI 是否开着）。 */
+  private hasCoreApi(): boolean {
+    const host = this.compatibleHost();
+    return !!host && typeof host.coreApi === 'function';
+  }
+
+  private coreApiTarget(): { url: string; headers: Record<string, string> } | null {
+    const host = this.compatibleHost();
+    if (!host || typeof host.coreApi !== 'function') return null;
+    try {
+      const api = host.coreApi();
+      return api && typeof api.url === 'string' && api.url ? api : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async coreConfigGroups(timeoutMs = 5000): Promise<CoreConfigGroupEntry[] | null> {
+    const api = this.coreApiTarget();
+    if (!api) return null;
+    const res = await fetch(`${api.url.replace(/\/+$/, '')}/api/config`, {
+      headers: api.headers,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json() as { groups?: unknown };
+    return Array.isArray(data.groups) ? data.groups as CoreConfigGroupEntry[] : [];
+  }
+
+  private async coreConfigSet(group: string, values: Record<string, unknown>, timeoutMs = 10_000): Promise<void> {
+    const api = this.coreApiTarget();
+    if (!api) throw new Error('Core 配置接口不可用');
+    const res = await fetch(`${api.url.replace(/\/+$/, '')}/api/config`, {
+      method: 'POST',
+      headers: { ...api.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ group, values }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const data = await res.json().catch(() => ({})) as { error?: string };
+    if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+  }
+
+  private findQqVoiceGroup(groups: CoreConfigGroupEntry[]): CoreConfigGroupEntry | null {
+    return groups.find((g) => g.group.id === 'world:qqbot-voice')
+      ?? groups.find((g) => Object.prototype.hasOwnProperty.call(g.values ?? {}, 'worlds.qqbot.voice.enabled'))
+      ?? groups.find((g) => !!g.group.schema?.properties && 'worlds.qqbot.voice.enabled' in g.group.schema.properties)
+      ?? null;
+  }
+
+  /** 工具表/环境提示词依赖的配置指纹；只读内存与预算好的情绪行，不读音频文件。 */
+  private prefixConfigSignature(): string {
+    const voiceId = this.softvoiceActive() ? this.softvoiceCurrentVoiceKey() : this.currentVoiceId();
+    const emotions = emotionsOf(this.cfg.emotions ?? [], voiceId)
+      .map((e) => `${e.id}\u001e${e.name}\u001e${e.audio}\u001e${e.text}`)
+      .join('\u001f');
+    return JSON.stringify([
+      this.cfg.promptLanguage, this.cfg.textLang, this.autoTranslate(),
+      this.engine(), this.localBackend(),
+      this.cfg.shareAudio === true, this.cfg.channelVoice === true, this.cfg.qqbotVoice === true,
+      this.cfg.emotionAuto === true, voiceId, emotions,
+      this.cfg.voice.preset, this.cfg.voice.audio, this.cfg.voice.text, this.cfg.voice.emotion,
+      this.cfg.softvoiceVoiceId ?? '',
+      this.cfg.cloudProvider, this.cfg.cloudBaseUrl, this.cfg.cloudRegion, this.cfg.cloudGroupId,
+      this.cfg.cloudAppId, this.cfg.cloudCluster, this.cfg.cloudVoiceId, this.cfg.cloudKeyMask,
+      this.cfg.translateEndpoint, this.cfg.translateModel, this.cfg.translateApiKeySecret,
+    ]);
+  }
+
+  /** 配置热改后比较指纹：变了就请宿主重建前缀（Cortico 0.3.0 的 refreshPrefix；老宿主自动跳过）。 */
+  private syncPrefix(): void {
+    const sig = this.prefixConfigSignature();
+    const prev = this.appliedPrefixSig;
+    this.appliedPrefixSig = sig;
+    if (prev === null || prev === sig) return;
+    this.refreshPrefix();
+  }
+
+  /** 不等待、不抛错：在工具 handler 里也安全（0.3.0 要求不要等它返回）。 */
+  private refreshPrefix(): void {
+    const host = this.compatibleHost();
+    if (!host || this.stopped || typeof host.refreshPrefix !== 'function') return;
+    try {
+      const pending = host.refreshPrefix();
+      if (pending && typeof pending.catch === 'function') {
+        void pending.catch((err: unknown) => {
+          this.log.warn('重建系统前缀失败', { err: err instanceof Error ? err.message : String(err) });
+        });
+      }
+    } catch (err) {
+      this.log.warn('重建系统前缀失败', { err: err instanceof Error ? err.message : String(err) });
+    }
   }
 
   /**
@@ -2343,6 +2528,7 @@ export class GptSovitsWorld implements World {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.shutdownSnapshot = null;
     if (this.langTimer) clearInterval(this.langTimer);
     this.langTimer = undefined;
     if (this.idleTimer) clearTimeout(this.idleTimer);
@@ -2364,8 +2550,52 @@ export class GptSovitsWorld implements World {
     const api = this.httpTts;
     this.httpTts = null;
     this.httpApiIssue = null;
-    if (api) await api.close();
+    let http: 'closed' | 'absent' | 'live' = api ? 'live' : 'absent';
+    if (api) {
+      try {
+        await api.close();
+        http = 'closed';
+      } catch (err) {
+        this.log.warn('本机语音 HTTP 接口关闭失败', { err: err instanceof Error ? err.message : String(err) });
+      }
+    }
     await Promise.all([this.server.stop(), this.gsv.stop(), this.softvoice.stop()]);
+    const engine = this.engine();
+    const localBackend = this.localBackend();
+    const externalGsv = engine === 'local' && localBackend === 'gsv-cpp' && !!this.cfg.gsvCppUrl.trim();
+    const externalServer = engine === 'local' && localBackend === 'torch' && this.backend().kind === 'remote';
+    const stopped = this.server.state().phase === 'stopped'
+      && this.gsv.state().phase === 'stopped'
+      && this.softvoice.state().phase === 'stopped';
+    this.shutdownSnapshot = {
+      service: externalGsv || externalServer
+        ? 'external'
+        : engine !== 'local'
+          ? 'absent'
+          : stopped ? 'stopped' : 'live',
+      http,
+    };
+  }
+
+  /** 关机核验：只读 stop() 缓存的快照，不重新访问进程或网络。 */
+  shutdownVerification(language: Language): readonly ShutdownExternalCheck[] {
+    const snapshot = this.shutdownSnapshot;
+    if (!snapshot) return [];
+    const w = shutdownWords(language);
+    const service: ShutdownExternalCheck = (() => {
+      const base = { key: 'gpt-sovits.local-service', label: w.serviceLabel };
+      if (snapshot.service === 'stopped') return { ...base, status: 'verified-ended', detail: w.serviceStopped, manualAction: '' };
+      if (snapshot.service === 'absent') return { ...base, status: 'verified-ended', detail: w.serviceAbsent, manualAction: '' };
+      if (snapshot.service === 'external') return { ...base, status: 'verified-ended', detail: w.serviceExternal, manualAction: '' };
+      return { ...base, status: 'still-live', detail: w.serviceLive, manualAction: w.serviceManual };
+    })();
+    const httpCheck: ShutdownExternalCheck = (() => {
+      const base = { key: 'gpt-sovits.http-api', label: w.httpLabel };
+      if (snapshot.http === 'closed') return { ...base, status: 'verified-ended', detail: w.httpClosed, manualAction: '' };
+      if (snapshot.http === 'absent') return { ...base, status: 'verified-ended', detail: w.httpAbsent, manualAction: '' };
+      return { ...base, status: 'still-live', detail: w.httpLive, manualAction: w.httpManual };
+    })();
+    return [service, httpCheck];
   }
 
   /** 起「给其他插件取音频」的本地接口；没开或已经在跑就不做。 */
@@ -3613,6 +3843,7 @@ export class GptSovitsWorld implements World {
   private setEmotionAuto(on: boolean): PanelState {
     this.opts.persist({ emotionAuto: on });
     this.syncEmotionContext();
+    this.syncPrefix();
     return this.panelState();
   }
   // ---------------------------------------------------------------- WebUI
@@ -3656,13 +3887,15 @@ export class GptSovitsWorld implements World {
         key: `worlds.${GPT_SOVITS_ID}.envPrompt`,
         title: `${t.label} · ${language === 'zh' || language === 'zh-Hant' ? '环境提示词' : 'environment prompt'}`,
         description: language === 'zh' || language === 'zh-Hant' ? '要求 bot 每次 pet_say 前先调用 sovits_speak 的那一段。' : 'The passage asking the bot to call sovits_speak before each pet_say.',
-        path: ENV_PROMPT_FILES[this.cfg.promptLanguage],
+        path: ENV_PROMPT_TEMPLATE,
         role: 'envPrompt',
         vars: [
+          { name: 'sovits.prompt', description: language === 'zh' || language === 'zh-Hant' ? '已按当前「提示词语言」渲染好的环境提示词正文（内置模板为 ENV_PROMPT.md / ENV_PROMPT.en.md）；通常无需手动设置。' : 'The environment prompt body already rendered for the configured prompt language (built-in templates: ENV_PROMPT.md / ENV_PROMPT.en.md); normally no need to set it manually.' },
           { name: 'sovits.state', description: language === 'zh' || language === 'zh-Hant' ? '语音此刻的状态。' : 'The voice state at this moment.' },
           { name: 'sovits.share', description: language === 'zh' || language === 'zh-Hant' ? '开着「交给其他插件」时告诉 bot 怎么把同一句发出去；没开时为空。' : 'How to hand the same line to another plugin while the attachment mode is on; empty when it is off.' },
           { name: 'sovits.emotions', description: language === 'zh' || language === 'zh-Hant' ? '开着「模型自主判断情绪」且当前音色有情绪时，列出可选情绪与选择规则；否则为空。' : 'Lists the available emotions and the choosing rule while model-chosen emotions are on with a voice that has them; empty otherwise.' },
           { name: 'sovits.channel', description: language === 'zh' || language === 'zh-Hant' ? '开着「其他渠道的语音交给对方插件」时提醒 bot 那些渠道不要自己念；没开时为空。' : 'Reminds the bot not to speak for channels whose plugin handles voice itself; empty when that option is off.' },
+          { name: 'sovits.qqbot', description: language === 'zh' || language === 'zh-Hant' ? '开着「QQ 机器人语音条」时规定 qqbot_send_message 先静音合成再传音频句柄；没开时为空。' : 'How to send a QQ voice bar through qqbot_send_message (silent synthesis, then the audio handle) while QQ Bot voice is on; empty when it is off.' },
         ],
       }],
     };
@@ -3753,7 +3986,7 @@ export class GptSovitsWorld implements World {
   }
 
   /** QQ 语音对接：给面板生成要填的值，并读出 QQ 插件当前配置做对照。 */
-  private qqGuide(): unknown {
+  private async qqGuide(): Promise<unknown> {
     const zh = this.uiLanguage === 'zh' || this.uiLanguage === 'zh-Hant';
     const port = this.cfg.httpPort || 9880;
     const presetId = this.cfg.voice.preset || DEFAULT_PRESET;
@@ -3767,9 +4000,37 @@ export class GptSovitsWorld implements World {
     const manual = (this.cfg.voice.emotion ?? '').trim();
     const voiceId = this.currentVoiceId();
     const emotionName = manual && voiceId ? this.emotionFor(voiceId, manual)?.name ?? '' : '';
-    const path = join(this.opts.botDir, 'config.json');
-    let qq: any = null;
-    try { qq = JSON.parse(readFileSync(path, 'utf8'))?.worlds?.qqbot ?? null; } catch { /* 没装或读不到就按未安装处理 */ }
+    let path = join(this.opts.botDir, 'config.json');
+    let current: { enabled: boolean; provider: string; tts: boolean; voiceBaseUrl: string; voiceVoice: string } | null = null;
+    let installed = false;
+    if (this.hasCoreApi()) {
+      path = 'Core API';
+      try {
+        const groups = await this.coreConfigGroups();
+        const entry = groups ? this.findQqVoiceGroup(groups) : null;
+        if (entry) {
+          const v = entry.values ?? {};
+          installed = true;
+          path = `Core API (${entry.group.id})`;
+          current = {
+            enabled: v['worlds.qqbot.voice.enabled'] === true,
+            provider: String(v['worlds.qqbot.voice.provider'] ?? ''),
+            tts: v['worlds.qqbot.voice.tts'] === true,
+            voiceBaseUrl: String(v['worlds.qqbot.voice.voiceBaseUrl'] ?? ''),
+            voiceVoice: String(v['worlds.qqbot.voice.voiceVoice'] ?? ''),
+          };
+        }
+      } catch (err) {
+        this.log.warn('从 Core 配置接口读取 QQ 语音配置失败', { err: err instanceof Error ? err.message : String(err) });
+      }
+    } else {
+      let qq: any = null;
+      try { qq = JSON.parse(readFileSync(path, 'utf8'))?.worlds?.qqbot ?? null; } catch { /* 没装或读不到就按未安装处理 */ }
+      installed = !!qq;
+      current = qq?.voice
+        ? { enabled: !!qq.voice.enabled, provider: qq.voice.provider ?? '', tts: !!qq.voice.tts, voiceBaseUrl: qq.voice.voiceBaseUrl ?? '', voiceVoice: qq.voice.voiceVoice ?? '' }
+        : null;
+    }
     const values = [
       { label: zh ? '实现方式' : 'Provider', value: 'local' },
       { label: zh ? '发语音' : 'Send voice', value: 'true' },
@@ -3779,7 +4040,7 @@ export class GptSovitsWorld implements World {
       { label: zh ? 'TTS 请求超时(秒)' : 'TTS timeout (s)', value: '120' },
     ];
     return {
-      installed: !!qq,
+      installed,
       httpApi: !!this.cfg.httpApi,
       port,
       voice,
@@ -3788,18 +4049,39 @@ export class GptSovitsWorld implements World {
       tokenSet: !!this.cfg.httpToken,
       path,
       values,
-      current: qq?.voice
-        ? { enabled: !!qq.voice.enabled, provider: qq.voice.provider ?? '', tts: !!qq.voice.tts, voiceBaseUrl: qq.voice.voiceBaseUrl ?? '', voiceVoice: qq.voice.voiceVoice ?? '' }
-        : null,
+      current,
     };
   }
 
   /** 一键把本地语音接口的参数写进 QQ 插件配置（改完需重启 Coopanion 生效）。 */
-  private writeQqVoice(): unknown {
+  private async writeQqVoice(): Promise<unknown> {
     const port = this.cfg.httpPort || 9880;
     // 先把自己的接口开关写进配置（HTTP 服务本身要重启 World 才挂载，这里只改值）。
     if (!this.cfg.httpApi) this.opts.persist({ httpApi: true });
     if (!this.cfg.httpPort) this.opts.persist({ httpPort: port });
+    const voice = this.cfg.voice.preset || DEFAULT_PRESET;
+    if (this.hasCoreApi()) {
+      if (!this.coreApiTarget()) throw new Error('Core 配置接口此刻不可用，请稍后重试。');
+      const groups = await this.coreConfigGroups();
+      const entry = groups ? this.findQqVoiceGroup(groups) : null;
+      if (!entry) throw new Error('没有找到 QQ 插件配置（worlds.qqbot.voice），请先安装并启用 cortico-world-qq-final。');
+      const supported = new Set(Object.keys(entry.group.schema?.properties ?? {}));
+      const desired: Record<string, unknown> = {
+        'worlds.qqbot.voice.enabled': true,
+        'worlds.qqbot.voice.provider': 'local',
+        'worlds.qqbot.voice.tts': true,
+        'worlds.qqbot.voice.voiceBaseUrl': `http://127.0.0.1:${port}`,
+        'worlds.qqbot.voice.voiceVoice': voice,
+        'worlds.qqbot.voice.voiceTtsModel': 'tts-1',
+        'worlds.qqbot.voice.voiceTimeout': 120,
+      };
+      const values = supported.size
+        ? Object.fromEntries(Object.entries(desired).filter(([key]) => supported.has(key)))
+        : desired;
+      if (!Object.keys(values).length) throw new Error('QQ 语音配置组里没有可写入的字段。');
+      await this.coreConfigSet(entry.group.id, values);
+      return { ok: true, path: `Core API (${entry.group.id})`, backup: '', port, voice, tokenSet: !!this.cfg.httpToken };
+    }
     const path = join(this.opts.botDir, 'config.json');
     let raw: any;
     try { raw = JSON.parse(readFileSync(path, 'utf8')); } catch { throw new Error(`读不到部署配置：${path}`); }
@@ -3810,13 +4092,13 @@ export class GptSovitsWorld implements World {
     qq.voice.provider = 'local';
     qq.voice.tts = true;
     qq.voice.voiceBaseUrl = `http://127.0.0.1:${port}`;
-    qq.voice.voiceVoice = this.cfg.voice.preset || DEFAULT_PRESET;
+    qq.voice.voiceVoice = voice;
     qq.voice.voiceTtsModel = 'tts-1';
     qq.voice.voiceTimeout = 120;
     const backup = `${path}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}`;
     copyFileSync(path, backup);
     writeFileSync(path, `${JSON.stringify(raw, null, 2)}\n`);
-    return { ok: true, path, backup, port, voice: qq.voice.voiceVoice, tokenSet: !!this.cfg.httpToken };
+    return { ok: true, path, backup, port, voice, tokenSet: !!this.cfg.httpToken };
   }
 
   /** 面板写配置：只接受已声明配置组里的键，按 schema 类型校验后写回。 */
@@ -3848,11 +4130,14 @@ export class GptSovitsWorld implements World {
       cur = cur[parts[i]];
     }
     cur[parts[parts.length - 1]] = value;
+    // 记录「用户显式设过」：3.0 宿主不再让 World 读 Core 的 config.json，用这个标记判断是否尊重 0。
+    if (key === `${prefix}playbackLead`) patch.playbackLeadSet = true;
     this.opts.persist(patch as DeepPartial<GptSovitsConfigSection>);
     // 接口开关、端口与令牌即时生效：关掉就停、改端口/令牌就重绑（端口被占时由面板说原因）。
     if (key === `${prefix}httpApi` || key === `${prefix}httpPort` || key === `${prefix}httpToken`) void this.reconcileHttpApi();
     if (key === `${prefix}gsvCppDir` || key === `${prefix}gsvCppUrl` || key === `${prefix}gsvCppDevice`) this.restartGsvIfRunning();
     this.maybeAutoStartSoftvoice();
+    this.syncPrefix();
     return { ok: true, key, value };
   }
 
@@ -3904,6 +4189,7 @@ export class GptSovitsWorld implements World {
           // 换成自带权重的音色时，推理模型跟着对齐，并在回执里明确告诉用户。
           const align = this.alignModel(cv?.weights);
           this.syncWeightsAfterVoiceChange();
+          this.syncPrefix();
           return { ...this.panelState(), notice: this.alignNotice(align, null) };
         }
         // 情绪：预设只读、自定义可增删改；自动判断开关打开时手动选择被拒绝。
@@ -3913,10 +4199,10 @@ export class GptSovitsWorld implements World {
         case 'weightUploadChunk': return this.weightUploadChunk(String(args[0] ?? ''), String(args[1] ?? ''));
         case 'weightUploadEnd': return this.weightUploadEnd(String(args[0] ?? ''));
         case 'weightUploadAbort': this.weightUploadAbort(String(args[0] ?? '')); return { ok: true };
-        case 'emotionAdd': return this.addEmotion(args);
-        case 'emotionUpdate': return this.updateEmotion(args);
-        case 'emotionRemove': this.removeEmotion(String(args[0] ?? '')); return this.panelState();
-        case 'useEmotion': return this.useEmotion(String(args[0] ?? ''));
+        case 'emotionAdd': { const s = this.addEmotion(args); this.syncPrefix(); return s; }
+        case 'emotionUpdate': { const s = this.updateEmotion(args); this.syncPrefix(); return s; }
+        case 'emotionRemove': this.removeEmotion(String(args[0] ?? '')); this.syncPrefix(); return this.panelState();
+        case 'useEmotion': { const s = this.useEmotion(String(args[0] ?? '')); this.syncPrefix(); return s; }
         case 'previewEmotion': return this.previewEmotion(args);
         // 云端设置的入口在「音色」页，实现与「语音」页同一套（转发过去，免得两份逻辑）。
         case 'setEngine':
@@ -3929,8 +4215,11 @@ export class GptSovitsWorld implements World {
         case 'softvoiceUseVoice':
         case 'softvoiceImport':
         case 'softvoiceCreate':
-        case 'softvoiceRemoveVoice':
-          return this.invoke('voice', method, args);
+        case 'softvoiceRemoveVoice': {
+          const result = await this.invoke('voice', method, args);
+          this.syncPrefix();
+          return result;
+        }
         default: throw new Error(`未知方法 ${method}`);
       }
     }
@@ -3951,6 +4240,7 @@ export class GptSovitsWorld implements World {
         this.serviceHeld = true;
         this.hush();
         await Promise.all([this.server.stop(), this.gsv.stop(), this.softvoice.stop()]);
+        this.refreshPrefix();
         return this.panelState();
       case 'restart':
         if (this.engine() === 'none') return this.panelState();
@@ -4001,6 +4291,7 @@ export class GptSovitsWorld implements World {
         if (engine === 'local' && this.cfg.autoStart && !this.serviceHeld && !this.url() && this.canStart() && !this.launching && !this.softvoiceSwitching) {
           void this.startServer().finally(() => { this.launching = false; });
         }
+        this.syncPrefix();
         return this.panelState();
       }
       case 'softvoiceInspect':
@@ -4176,11 +4467,13 @@ export class GptSovitsWorld implements World {
         const mask = this.cloudKeys.save(String(args[0] ?? ''));
         this.opts.persist({ cloudKeyMask: mask });
         this.log.info('云端密钥已保存（加密存储，明文不回显）', { mask });
+        this.syncPrefix();
         return this.panelState();
       }
       case 'clearCloudKey':
         this.cloudKeys.clear();
         this.opts.persist({ cloudKeyMask: '' });
+        this.syncPrefix();
         return this.panelState();
       case 'setCloudField': {
         const key = String(args[0] ?? '');
@@ -4198,6 +4491,7 @@ export class GptSovitsWorld implements World {
             // 各家的音色 id 不通用：换厂商时清空面板清单，免得把上一家的 id 发给这一家。
             cloudVoices: [],
           });
+          this.syncPrefix();
           return this.panelState();
         }
         const value = key === 'cloudTimeoutMs'
@@ -4206,6 +4500,7 @@ export class GptSovitsWorld implements World {
         this.opts.persist({ [key]: value } as Partial<GptSovitsConfigSection>);
         // 改了地址/模型/音色/区域之后，上一次的失败信息多半已经过期，别让红字一直挂着吓人。
         if (key !== 'cloudGroupId') this.lastError = null;
+        this.syncPrefix();
         return this.panelState();
       }
       case 'setCloudVoices': {
@@ -4224,6 +4519,7 @@ export class GptSovitsWorld implements World {
           .filter((v) => v.id);
         const keep = voices.some((v) => v.id === this.cfg.cloudVoiceId);
         this.opts.persist({ cloudVoices: voices, ...(keep ? {} : { cloudVoiceId: voices[0]?.id ?? '' }) });
+        this.syncPrefix();
         return this.panelState();
       }
       case 'refreshCloudVoices': return this.refreshCloudVoices(String(args[0] ?? ''));
@@ -4237,6 +4533,7 @@ export class GptSovitsWorld implements World {
         if (!voices.some((v) => v.id === id)) voices.push({ id, name });
         this.lastError = null;
         this.opts.persist({ cloudVoices: voices, cloudVoiceId: id });
+        this.syncPrefix();
         return { ...this.panelState(), notice: { code: 'cloudVoiceSelected', name } };
       }
       case 'setStreamingOff':
@@ -4245,10 +4542,10 @@ export class GptSovitsWorld implements World {
       case 'setRecommendHints':
         this.opts.persist({ recommendHints: args[0] !== false });
         return this.panelState();
-      case 'setVoice': this.saveVoice(String(args[0] ?? ''), String(args[1] ?? ''), String(args[2] ?? '')); this.syncWeightsAfterVoiceChange(); return this.panelState();
-      case 'resetVoice': this.opts.persist({ voice: { preset: DEFAULT_PRESET, audio: '', text: '', emotion: '' } }); this.syncWeightsAfterVoiceChange(); return this.panelState();
-      case 'addVoice': { const s = this.addCustomVoice(args); this.syncWeightsAfterVoiceChange(); return s; }
-      case 'updateVoice': { const s = this.updateCustomVoice(args); this.syncWeightsAfterVoiceChange(); return s; }
+      case 'setVoice': this.saveVoice(String(args[0] ?? ''), String(args[1] ?? ''), String(args[2] ?? '')); this.syncWeightsAfterVoiceChange(); this.syncPrefix(); return this.panelState();
+      case 'resetVoice': this.opts.persist({ voice: { preset: DEFAULT_PRESET, audio: '', text: '', emotion: '' } }); this.syncWeightsAfterVoiceChange(); this.syncPrefix(); return this.panelState();
+      case 'addVoice': { const s = this.addCustomVoice(args); this.syncWeightsAfterVoiceChange(); this.syncPrefix(); return s; }
+      case 'updateVoice': { const s = this.updateCustomVoice(args); this.syncWeightsAfterVoiceChange(); this.syncPrefix(); return s; }
       case 'renameVoice': {
         const [id, name] = [String(args[0] ?? ''), String(args[1] ?? '')];
         if (!name.trim()) throw new Error('音色名称不能为空。');
@@ -4258,7 +4555,7 @@ export class GptSovitsWorld implements World {
         this.opts.persist({ voices: voices.map((v) => (v.id === id ? { ...v, name: name.trim() } : v)) });
         return this.panelState();
       }
-      case 'removeVoice': this.removeCustomVoice(String(args[0] ?? '')); this.syncWeightsAfterVoiceChange(); return this.panelState();
+      case 'removeVoice': this.removeCustomVoice(String(args[0] ?? '')); this.syncWeightsAfterVoiceChange(); this.syncPrefix(); return this.panelState();
       case 'uninstall': return this.uninstall(String(args[0] ?? ''));
       case 'useVoice': {
         const id = String(args[0] ?? '');
@@ -4267,6 +4564,7 @@ export class GptSovitsWorld implements World {
         this.opts.persist({ voice: { preset: id || DEFAULT_PRESET, audio: cv?.audio ?? '', text: cv?.text ?? '', emotion: '' } });
         const align = this.alignModel(cv?.weights);
         this.syncWeightsAfterVoiceChange();
+        this.syncPrefix();
         return { ...this.panelState(), notice: this.alignNotice(align, null) };
       }
       default: throw new Error(`未知方法 ${method}`);

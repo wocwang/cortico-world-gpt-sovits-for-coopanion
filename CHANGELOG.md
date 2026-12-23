@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.18.0
+
+- **Cortico 0.3.0 / CooLink 预防性对齐（不影响现有 0.2.x 功能）**：
+  - **CooLink 共存提示词隔离**：中英文环境提示词与 `sovits_speak` 工具描述把「先 `sovits_speak`、紧跟 `pet_say`」限定为电脑端；手机上的 CooLink（`phone_say` / `phone_ask`）或在其他身体/渠道上说的话不要调用 `sovits_speak`，也不要为了配套额外调用 `pet_say`，避免在电脑外放或在两边重复说一遍。README 补「和手机 CooLink 一起用」说明与未来跨端音频方案。
+  - **可选接入 Cortico 0.3.0 `host.refreshPrefix?()`**：当 `textLang` / `promptLanguage` / 自动翻译、引擎与本地后端、`shareAudio` / `channelVoice` / `qqbotVoice`、`emotionAuto` 与情绪清单、音色、云端配置等工具/环境提示词依赖变化时，低频请求宿主重建系统前缀；引擎可用性变化、闲置休眠与手动停止、`setEngine` / 云端密钥与字段 / 音色与情绪增删改等入口也即时同步；保留原有 `gpt-sovits.*` piggyback 事件作为旧宿主兜底。0.2.x 宿主没有 `refreshPrefix` 时自动跳过；调用不等待、不抛错（满足 0.3.0「工具 handler 内不要等它返回」）。
+  - **密钥前置化**：`package.json` 的 `cortico.secrets` 声明 `CORTICO_SECRET_KEY`；`definition.ts` 传入 `ctx.storeSecret`；云端主密钥优先通过 `ctx.secret` / `ctx.storeSecret` 存取，不再主动改写部署 `.env`（仅保留旧 `.env` 读取迁移与脚本/旧集成的追加兜底）；`ctx.secret` 抛错（Link 未声明动态变量名）时按未设置处理并只告警一次，不再冒泡到合成调用。
+  - **用 `host.coreApi()` 取代直接读写 Core 文件**：`qqGuide` / `writeQqVoice` 在 3.0 宿主走公开 `GET/POST /api/config`（QQ 语音组 `world:qqbot-voice`），没有 `coreApi` 的旧宿主仍走原 `botDir/config.json` 路径；`playbackLead` 增内部标记 `playbackLeadSet`，3.0 宿主不再读 Core 的 `config.json` 判断是否显式设过，旧宿主行为不变。
+  - **静态声明与配置解耦**：环境提示词固定入口 `src/ENV_PROMPT.tpl.md`（`{{sovits.prompt}}`），`envPromptVars()` 按当前 `promptLanguage` 读取并渲染 `ENV_PROMPT.md` / `ENV_PROMPT.en.md` 代入；`promptDocs[].path` 不再随运行配置变化，Link 声明按默认配置生成也能正确切换提示词语言（原两份正文文件与部署覆盖机制不变）。
+  - **关机核验**：实现 `shutdownVerification()`（3.0 Link 的 `checks` hook）：`stop()` 缓存本机推理服务与 HTTP 语音接口的停止快照，按语言返回 `verified-ended` / `still-live` 检查；外部已有推理服务保持原样并说明。
+  - **工具自描述对齐**：抽出 `speakToolDescription()` 供 `tools()` 与 `describe` 共用，默认配置下 `sovits_speak` 描述与 `describe.json` 一致，消除 `check:extension` 的默认描述差异 warning；`promptDocs.vars` 补齐 `sovits.qqbot` / `sovits.prompt`。
+  - 暂不添加 `cortico.link`，暂不把自绘配置页重复暴露到 `webUi().config`（3.0 Link 下仍经已有面板 `invoke` 取配置与动态选项）；本机端口（HTTP 9880 / RVC 9881 / 唱歌 9882 等）语义保持不变。
+  - 新增 `tests/cortico-030.test.ts`、`tests/prefix-refresh.test.ts` 与 `tests/secret-store.test.ts` 用例；`pnpm typecheck`、`pnpm test`、`pnpm build`、`pnpm check:audio`、`describe:extension` / `check:extension` 通过。
+
 ## 0.17.7
 
 - **云端音色拉取不再按语种过滤，按「音色名」直接搜索命中**：

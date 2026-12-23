@@ -1124,6 +1124,41 @@ const STATE = {
 export type StateWords = (typeof STATE)['zh'];
 export const stateWords = (language: 'zh' | 'en'): StateWords => STATE[language];
 
+/** 关机核验（World.shutdownVerification）文案。 */
+const SHUTDOWN = {
+  zh: {
+    serviceLabel: '本机语音推理服务',
+    serviceStopped: '本插件启动的本机推理服务（PyTorch / gsv.cpp / SoftVoice）均已停止。',
+    serviceAbsent: '当前没有使用本插件的本机推理服务（云端或未启用）。',
+    serviceExternal: '当前连接的是外部已有推理服务，本插件没有启动或停止它，保持原样运行。',
+    serviceLive: '停止后仍有本机推理服务未确认退出。',
+    serviceManual: '如果本机推理端口仍在监听，请手动结束对应的 python / gsv_server / SoftVoice 进程。',
+    httpLabel: '本机语音 HTTP 接口',
+    httpClosed: '本机语音 HTTP 接口已关闭。',
+    httpAbsent: '本机语音 HTTP 接口未开启。',
+    httpLive: '本机语音 HTTP 接口关闭失败，可能仍在监听。',
+    httpManual: '请确认配置的端口已不再被本插件监听；必要时手动结束占用进程。',
+  },
+  en: {
+    serviceLabel: 'Local speech inference service',
+    serviceStopped: 'The local inference services started by this plugin (PyTorch / gsv.cpp / SoftVoice) are stopped.',
+    serviceAbsent: 'This plugin is not running a local inference service (cloud engine or disabled).',
+    serviceExternal: 'An external existing inference service is configured; this plugin neither started nor stopped it, so it is left as is.',
+    serviceLive: 'A local inference service could not be confirmed stopped.',
+    serviceManual: 'If a local inference port is still listening, end the python / gsv_server / SoftVoice process manually.',
+    httpLabel: 'Local speech HTTP API',
+    httpClosed: 'The local speech HTTP API is closed.',
+    httpAbsent: 'The local speech HTTP API is not enabled.',
+    httpLive: 'The local speech HTTP API failed to close and may still be listening.',
+    httpManual: 'Check that the configured port is no longer served by this plugin; end the process manually if needed.',
+  },
+};
+
+export type ShutdownWords = (typeof SHUTDOWN)['zh'];
+export const shutdownWords = (language: Language): ShutdownWords => (
+  language === 'zh' || language === 'zh-Hant' ? SHUTDOWN.zh : SHUTDOWN.en
+);
+
 /**
  * `{{sovits.share}}` 的取值：开着「交给其他插件」时告诉 bot 怎么把同一句发给别的插件（QQ 等），
  * 没开就留空——那一行提示词会变成空行，不影响其余内容。

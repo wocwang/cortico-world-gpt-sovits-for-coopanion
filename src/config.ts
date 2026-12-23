@@ -138,6 +138,8 @@ export interface GptSovitsConfigSection {
    * 再开播，用来抹平 CPU / 核显档「一顿一顿」；0 为关闭，保持「第一块就播」的旧行为。
    */
   playbackLead: number;
+  /** 内部标记：用户在面板/配置里显式设过 playbackLead（含设成 0）；不暴露在配置 schema 里。 */
+  playbackLeadSet?: boolean;
   /**
    * 关闭 PyTorch 的流式输出：开启后 `streaming_mode` 用 0，整句合成完才开播，
    * 首音会推迟。只在本地 PyTorch 后端生效（面板也只在该档暴露）；默认关闭，保持首块就播。
