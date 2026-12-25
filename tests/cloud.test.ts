@@ -119,6 +119,23 @@ describe('Breeze Blue', () => {
     expect(JSON.parse(String(init.body))).toEqual({ text: 'hi', model_id: 'breeze-tts-2' });
   });
 
+  it('表演指令去首尾空白后作为 instructions 发送，留空不发', async () => {
+    const spy = stubFetch(async () => new Response(new Uint8Array(okWav())));
+    await synthCloud('hi', opts({ baseUrl: 'https://api.breeze.blue/v1', voice: 'voc_1', instructions: '  say it softly  ' }));
+    const [, withPart] = spy.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(withPart.body))).toEqual({ text: 'hi', instructions: 'say it softly' });
+    await synthCloud('hi', opts({ baseUrl: 'https://api.breeze.blue/v1', voice: 'voc_1', instructions: '   ' }));
+    const [, blank] = spy.mock.calls[1] as [string, RequestInit];
+    expect(JSON.parse(String(blank.body))).toEqual({ text: 'hi' });
+  });
+
+  it('instructions 只发给 Breeze，其它云端厂商忽略', async () => {
+    const spy = stubFetch(async () => new Response(new Uint8Array(okWav())));
+    await synthCloud('hi', opts({ instructions: 'say it softly' }));
+    const [, init] = spy.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).not.toHaveProperty('instructions');
+  });
+
   it('fetch failed 带出底层 cause，并自动重试一次', async () => {
     let calls = 0;
     stubFetch(async () => {

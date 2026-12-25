@@ -213,6 +213,8 @@ export interface GptSovitsConfigSection {
   cloudModel: string;
   /** 当前选中的云端音色 id。 */
   cloudVoiceId: string;
+  /** 云端表演指令（Breeze Blue 的 instructions 字段）；留空就不发送，bot 可用 sovits_speak 的 instruction 临时覆盖。 */
+  cloudInstructions: string;
   /** 面板里维护的云端音色清单（id + 显示名），只给下拉用；留空时 OpenAI 官方地址自动用内置默认。 */
   cloudVoices: Array<{ id: string; name: string; official?: boolean; language?: string; personal?: boolean }>;
   /** 云端密钥的掩码（展示用；明文只以 AES-GCM 密文存在数据目录）。 */
@@ -321,6 +323,7 @@ export const GPT_SOVITS_DEFAULTS: GptSovitsConfigSection = {
   cloudCluster: 'volcano_tts',
   cloudModel: 'tts-1',
   cloudVoiceId: '',
+  cloudInstructions: '',
   cloudVoices: [],
   cloudKeyMask: '',
   cloudTimeoutMs: 60_000,
@@ -399,6 +402,7 @@ const TEXT = {
     cloudCluster: { title: '火山引擎集群', description: '只给火山引擎用，默认 volcano_tts；控制台给了别的集群名就照填。' },
     cloudModel: { title: '云端模型', description: '请求里的 model，例如 tts-1、FunAudioLLM/CosyVoice2-0.5B（按厂商文档填）。' },
     cloudVoice: { title: '云端音色', description: '当前选中的云端音色 id（厂商的 voice 名，如 alloy、female-shaonv）。在「音色」页的云端分组里维护列表；地址是 OpenAI 官方且清单留空时，会自动用内置的 6 个默认音色。' },
+    cloudInstructions: { title: '云端表演指令（Breeze Blue）', description: '作为 instructions 字段发给 Breeze Blue，控制语气、情绪和表演方式；建议与台词同语言写，最多 1000 字。留空就不发送。bot 调 sovits_speak 时传 instruction 可临时覆盖这一句；其他云端厂商暂不生效。' },
     cloudTimeout: { title: '云端超时（毫秒）', description: '单句合成最多等多久；超过就报超时，不会自动重试。' },
     audio: { title: '参考音频', description: '3–10 秒的 WAV。这里是当前音色的参考音频，与「音色」页同步。' },
     text: { title: '参考音频的台本', description: '参考音频里说的话，要逐字一致。' },
@@ -481,6 +485,7 @@ const TEXT = {
     cloudCluster: { title: 'Volcengine cluster', description: 'Volcengine only; defaults to volcano_tts. Use the cluster name from the console if different.' },
     cloudModel: { title: 'Cloud model', description: 'The model field of the request, for example tts-1 or FunAudioLLM/CosyVoice2-0.5B; check the provider docs.' },
     cloudVoice: { title: 'Cloud voice', description: 'The selected cloud voice id (the provider voice, e.g. alloy or female-shaonv). Maintain the list in the cloud section of the Voices page; with an official OpenAI endpoint and an empty list, the 6 built-in voices are used automatically.' },
+    cloudInstructions: { title: 'Cloud delivery instructions (Breeze Blue)', description: 'Sent as the instructions field to Breeze Blue to direct tone, emotion and delivery; write it in the same language as the line, up to 1000 characters. Leave empty to omit. The bot can override it for one line by passing instruction to sovits_speak; other cloud providers ignore it for now.' },
     cloudTimeout: { title: 'Cloud timeout (ms)', description: 'How long one line may take; a timeout is reported, never retried automatically.' },
     audio: { title: 'Reference audio', description: 'A 3–10 second WAV. The reference audio of the current voice, kept in sync with the "Voices" page.' },
     text: { title: 'Reference transcript', description: 'The exact words spoken in the reference audio.' },
@@ -608,6 +613,7 @@ export function configGroups(language: Language): ConfigGroup[] {
           [`${K}.cloudCluster`]: { type: 'string', title: t.cloudCluster.title, description: t.cloudCluster.description, 'x-hot': true },
           [`${K}.cloudModel`]: { type: 'string', title: t.cloudModel.title, description: t.cloudModel.description, 'x-hot': true },
           [`${K}.cloudVoiceId`]: { type: 'string', title: t.cloudVoice.title, description: t.cloudVoice.description, 'x-hot': true },
+          [`${K}.cloudInstructions`]: { type: 'string', title: t.cloudInstructions.title, description: t.cloudInstructions.description, 'x-hot': true },
           [`${K}.cloudTimeoutMs`]: { type: 'number', title: t.cloudTimeout.title, description: t.cloudTimeout.description, minimum: 5000, maximum: 300000, multipleOf: 1000, 'x-hot': true },
           [`${K}.voice.preset`]: { type: 'string', title: t.preset.title, description: t.preset.description, 'x-options': VOICE_OPTIONS, 'x-hot': true },
           [`${K}.voice.audio`]: { type: 'string', title: t.audio.title, description: t.audio.description, 'x-path': { kind: 'file', extensions: ['.wav'] }, 'x-hot': true },

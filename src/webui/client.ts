@@ -1571,6 +1571,8 @@ const voicesPanel: WebUiPanel = {
     for (const c of VOLCENGINE_CLUSTERS) clusterList.append(new Option(t[c.labelKey], c.id));
     fCluster.setAttribute('list', clusterList.id);
     const fVoice = ui.select({ onChange: (v) => void call('setCloudField', ['cloudVoiceId', v]) });
+    const fInstructions = ui.textarea({ placeholder: t.cloudInstructionsPh, rows: 3, onChange: (v: string) => void call('setCloudField', ['cloudInstructions', v]) });
+    fInstructions.maxLength = 1000;
     const fTimeout = ui.input({ type: 'number', onChange: (v) => void call('setCloudField', ['cloudTimeoutMs', Number(v)]) });
     fTimeout.min = '5000';
     fTimeout.max = '300000';
@@ -1581,11 +1583,14 @@ const voicesPanel: WebUiPanel = {
     const groupRow = withHint(t.cloudGroupId, fGroup, t.cloudGroupIdHint);
     const appIdRow = withHint(t.cloudAppId, fAppId, t.cloudAppIdHint);
     const clusterRow = withHint(t.cloudCluster, fCluster, t.cloudClusterHint);
+    const instructionsRow = withHint(t.cloudInstructions, fInstructions, t.cloudInstructionsHint);
+    instructionsRow.style.gridColumn = '1 / -1';
     clusterRow.append(clusterList);
     regionRow.hidden = true;
     groupRow.hidden = true;
     appIdRow.hidden = true;
     clusterRow.hidden = true;
+    instructionsRow.hidden = true;
     cloudFields.append(
       providerRow,
       baseRow,
@@ -1595,6 +1600,7 @@ const voicesPanel: WebUiPanel = {
       appIdRow,
       clusterRow,
       withHint(t.cloudVoice, fVoice, t.cloudVoiceHint),
+      instructionsRow,
       withHint(t.cloudTimeout, fTimeout, t.cloudTimeoutHint),
     );
 
@@ -1874,6 +1880,7 @@ const voicesPanel: WebUiPanel = {
       groupRow.hidden = !spec.extras.includes('groupId');
       appIdRow.hidden = !spec.extras.includes('appId');
       clusterRow.hidden = !spec.extras.includes('cluster');
+      instructionsRow.hidden = spec.id !== 'breeze';
       // 未支持的厂商：常驻一条说明，别让用户配完才发现发不出去。
       cloudProviderNote.hidden = spec.status === 'ok';
       if (spec.status !== 'ok') cloudProviderNote.textContent = t.cloudProviderNotes[spec.note ?? 'unverified'] ?? '';
@@ -1891,6 +1898,7 @@ const voicesPanel: WebUiPanel = {
         fGroup.value = c.groupId;
         fAppId.value = c.appId;
         fCluster.value = c.cluster;
+        fInstructions.value = c.instructions ?? '';
         fTimeout.value = String(c.timeoutMs);
         cloudSearch.value = '';
       }

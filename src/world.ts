@@ -70,6 +70,8 @@ export function speakToolDescription(input: {
   shareAudio: boolean;
   channelVoice: boolean;
   emotionNames: readonly string[];
+  /** true = 当前云端引擎生效的是 Breeze Blue，可用 instruction 逐句覆盖表演指令。 */
+  breezeCloud?: boolean;
 }): string {
   const speak = SOVITS_TOOL_DECLS[0]!;
   const lang = languageWords('en', input.textLang, input.autoTranslate);
@@ -90,7 +92,10 @@ export function speakToolDescription(input: {
   const emotionPart = input.emotionNames.length
     ? ` Available emotions (optional, pass as emotion only when the line clearly acts out a feeling; omit when unsure): ${input.emotionNames.join(' / ')}.`
     : '';
-  return `${speak.description} Speech language: ${lang.name} — ${lang.rule}${softvoiceLimit}${share}${channel}${emotionPart}`;
+  const instructionPart = input.breezeCloud
+    ? ' Breeze Blue (cloud) is speaking: you may pass instruction with a short performance direction (tone, emotion, delivery) written in the same language as the line, up to 1000 characters. It overrides the panel default for this line only; omit it to use the panel default.'
+    : '';
+  return `${speak.description} Speech language: ${lang.name} — ${lang.rule}${softvoiceLimit}${share}${channel}${emotionPart}${instructionPart}`;
 }
 
 /** 与框架一致的模板替换：只替换已声明变量；空值取 `{{name | 缺省文案}}` 或空串。 */
@@ -209,6 +214,8 @@ interface QueuedLine {
   ref?: { audio: string; text: string };
   /** 单句语言覆盖（`sovits_speak` / HTTP 接口的 `lang`）；不填沿用全局语音语言。 */
   lang?: SpeechLang;
+  /** 云端单句表演指令覆盖（`sovits_speak` 的 `instruction`，仅 Breeze 生效）；不填用面板默认。 */
+  instruction?: string;
 }
 
 /**
@@ -971,7 +978,7 @@ export class GptSovitsWorld implements World {
   }
 
   /** 云端合成一句；密钥只在这次调用里解密，失败消息已脱敏。 */
-  private async synthCloudLine(text: string, signal?: AbortSignal, lang: SpeechLang = this.cfg.textLang): Promise<{ sampleRate: number; pcm: Buffer; wav: Buffer }> {
+  private async synthCloudLine(text: string, signal?: AbortSignal, lang: SpeechLang = this.cfg.textLang, instruction?: string): Promise<{ sampleRate: number; pcm: Buffer; wav: Buffer }> {
     const key = this.cloudKeys.read();
     if (!key) throw new Error('云端密钥还没设置：到「音色」页的云端分组里填一次');
     const audio = await synthCloud(text, {
@@ -982,6 +989,7 @@ export class GptSovitsWorld implements World {
       timeoutMs: this.cfg.cloudTimeoutMs || 60_000,
       key,
       language: lang === 'auto' ? '' : lang,
+      instructions: (instruction ?? this.cfg.cloudInstructions ?? '').trim(),
       provider: this.cloudSpec().id,
       region: this.cfg.cloudRegion,
       groupId: this.cfg.cloudGroupId,
@@ -1481,6 +1489,7 @@ export class GptSovitsWorld implements World {
           shareAudio: this.cfg.shareAudio,
           channelVoice: this.cfg.channelVoice,
           emotionNames,
+          breezeCloud: this.engine() === 'cloud' && this.cloudSpec().id === 'breeze',
         }),
         parameters: { ...speak!.parameters, properties },
         handler: async (args) => {
@@ -1494,6 +1503,7 @@ export class GptSovitsWorld implements World {
             false,
             undefined,
             lineLang,
+            typeof args.instruction === 'string' ? args.instruction : undefined,
           );
           if (rawLang === undefined || rawLang === null || String(rawLang).trim() === '' || lineLang) return outcome;
           return {
@@ -1515,8 +1525,10 @@ export class GptSovitsWorld implements World {
     forceEmotion = false,
     refOverride?: { audio: string; text: string },
     langOverride?: SpeechLang,
+    instructionOverride?: string,
   ): Promise<ToolOutcome> {
     const lineLang = langOverride ?? this.cfg.textLang;
+    const lineInstruction = (instructionOverride ?? '').trim();
     this.syncLanguage();
     // 引擎设为「不启用」：不拉起本地服务、不发云端请求，直接按不可用处理。
     if (this.engine() === 'none') {
@@ -1625,6 +1637,7 @@ export class GptSovitsWorld implements World {
         ...(forceEmotion ? { forceEmotion: true } : {}),
         ...(ref ? { ref } : {}),
         ...(langOverride ? { lang: langOverride } : {}),
+        ...(lineInstruction ? { instruction: lineInstruction } : {}),
         ...(finish ? { finish } : {}),
       });
     });
@@ -1949,9 +1962,9 @@ export class GptSovitsWorld implements World {
    */
   private async playCloudLine(
     spoken: string, signal: AbortSignal, onFirst: () => void, silent: boolean, deliver: boolean, text = spoken,
-    lang: SpeechLang = this.cfg.textLang, onQueued: () => void = () => {},
+    lang: SpeechLang = this.cfg.textLang, onQueued: () => void = () => {}, instruction?: string,
   ): Promise<{ first: number; wav: Buffer | null }> {
-    const audio = await this.synthCloudLine(spoken, signal, lang);
+    const audio = await this.synthCloudLine(spoken, signal, lang, instruction);
     const system = this.player.usesSystemPlayer === true;
     let first = 0;
     if (silent) {
@@ -2066,7 +2079,7 @@ export class GptSovitsWorld implements World {
         const onFirst = (): void => { if (!silent) this.lastSoundAt = Date.now(); started(); };
         try {
           const played = cloud
-            ? await this.playCloudLine(spoken, abort.signal, onFirst, silent, !!item.finish, item.text, item.lang, onQueued)
+            ? await this.playCloudLine(spoken, abort.signal, onFirst, silent, !!item.finish, item.text, item.lang, onQueued, item.instruction)
             : await (async () => {
               if (!this.softvoiceActive()) await this.applyWeights(url!);
               return this.playLine(url!, voice!, spoken, abort.signal, onFirst, silent, !!item.finish, item.text, item.bubbleFrom, false, item.lang, onQueued);
@@ -4477,7 +4490,7 @@ export class GptSovitsWorld implements World {
         return this.panelState();
       case 'setCloudField': {
         const key = String(args[0] ?? '');
-        const allowed = ['cloudProvider', 'cloudBaseUrl', 'cloudModel', 'cloudVoiceId', 'cloudTimeoutMs', 'cloudRegion', 'cloudGroupId', 'cloudAppId', 'cloudCluster'] as const;
+        const allowed = ['cloudProvider', 'cloudBaseUrl', 'cloudModel', 'cloudVoiceId', 'cloudInstructions', 'cloudTimeoutMs', 'cloudRegion', 'cloudGroupId', 'cloudAppId', 'cloudCluster'] as const;
         if (!(allowed as readonly string[]).includes(key)) throw new Error(`不允许写这个字段：${key}`);
         // 换厂商：填好该家的默认地址/模型/音色，附加项（区域）保留用户已填的值。
         if (key === 'cloudProvider') {
@@ -4661,6 +4674,7 @@ export class GptSovitsWorld implements World {
         baseUrl: this.cfg.cloudBaseUrl,
         model: this.cfg.cloudModel,
         voiceId: this.cloudVoiceId(),
+        instructions: this.cfg.cloudInstructions ?? '',
         voices: this.cloudVoiceOptions(),
         autoVoices: this.usingDefaultCloudVoices(),
         presetMismatch: !isOpenAiBase(this.cfg.cloudBaseUrl) && OPENAI_VOICES.some((v) => v.id === this.cloudVoiceId()),
@@ -4917,6 +4931,8 @@ export interface PanelState {
     baseUrl: string;
     model: string;
     voiceId: string;
+    /** 面板固定保存的云端表演指令（仅 Breeze Blue 发送）。 */
+    instructions: string;
     voices: Array<{ id: string; name: string; official?: boolean; language?: string; personal?: boolean }>;
     /** true = 用户没维护清单，正在用内置默认（OpenAI 官方地址）。 */
     autoVoices: boolean;

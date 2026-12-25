@@ -71,6 +71,42 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('Breeze 云端表演指令', () => {
+  it('面板默认指令随请求发送，sovits_speak 的 instruction 可逐句覆盖，留空回退面板默认', async () => {
+    const { world: w, cfg } = await cloudWorld();
+    cfg.cloudProvider = 'breeze';
+    cfg.cloudBaseUrl = 'https://api.breeze.blue/v1';
+    cfg.cloudVoiceId = 'voc_1';
+    cfg.cloudInstructions = 'panel default';
+    const seen: Array<string | undefined> = [];
+    mock.synth = async (_text, opts) => {
+      seen.push(opts.instructions);
+      return AUDIO;
+    };
+    const speak = w.tools().find((tool) => tool.name === 'sovits_speak')!;
+    await within(speak.handler({ text: '第一句' }, {} as ToolCallContext) as Promise<unknown>, 1000);
+    await within(speak.handler({ text: '第二句', instruction: '  override  ' }, {} as ToolCallContext) as Promise<unknown>, 1000);
+    await within(speak.handler({ text: '第三句', instruction: '   ' }, {} as ToolCallContext) as Promise<unknown>, 1000);
+    expect(seen).toEqual(['panel default', 'override', 'panel default']);
+  });
+
+  it('工具描述只在云端 Breeze 生效时提示 instruction 参数', async () => {
+    const { world: w, cfg } = await cloudWorld();
+    const speak = () => w.tools().find((tool) => tool.name === 'sovits_speak')!.description ?? '';
+    expect(speak()).not.toContain('you may pass instruction');
+    cfg.cloudProvider = 'breeze';
+    cfg.cloudBaseUrl = 'https://api.breeze.blue/v1';
+    expect(speak()).toContain('you may pass instruction');
+  });
+
+  it('setCloudField 保存 cloudInstructions 并回显到面板状态', async () => {
+    const { world: w, cfg } = await cloudWorld();
+    const state = await w.invoke('voice', 'setCloudField', ['cloudInstructions', '  softly  ']) as { cloud: { instructions: string } };
+    expect(cfg.cloudInstructions).toBe('softly');
+    expect(state.cloud.instructions).toBe('softly');
+  });
+});
+
 describe('sovits_speak 何时返回', () => {
   it('云端：音频回来后先回执，再写声卡；不让整段写入拖住气泡', async () => {
     const { world: w } = await cloudWorld();

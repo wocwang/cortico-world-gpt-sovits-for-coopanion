@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.18.1
+
+- **云端 Breeze Blue 支持表演指令（`instructions`）**：
+  - 「音色」页云端分组新增「表演指令（Breeze Blue）」多行输入框，保存为 `cloudInstructions`，仅在 Breeze Blue 下显示并作为 `instructions` 字段发送（去掉首尾空白，留空不发）；其它云端厂商与本地引擎忽略该字段。
+  - `sovits_speak` 新增可选 `instruction` 参数（最多 1000 字），云端 Breeze 生效时工具描述会提示用法；逐句传入时覆盖面板默认，留空回退面板默认。面板试听与 HTTP 本地语音接口沿用面板默认指令。
+  - 配置 schema、中英文案与 `describe.json` 同步更新；新增单测覆盖 Breeze 发送 / 其它厂商忽略 / 面板默认与逐句覆盖 / 留空回退 / `setCloudField` 回显。
+
 ## 0.18.0
 
 - **Cortico 0.3.0 / CooLink 预防性对齐（不影响现有 0.2.x 功能）**：

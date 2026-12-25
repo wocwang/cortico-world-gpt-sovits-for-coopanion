@@ -35,6 +35,8 @@ export interface CloudOptions {
   key: string;
   /** 合成语言（`zh` / `en` / …）；只给需要它的服务商（Breeze Blue）用，其余忽略。 */
   language?: string;
+  /** 表演指令（Breeze Blue 的 `instructions`）；只给 Breeze 用，其余厂商忽略。 */
+  instructions?: string;
   /** 服务商 id；留空时按地址推断（Breeze / OpenAI / 自定义），与旧配置一致。 */
   provider?: string;
   /** Azure 区域（如 `eastus`）；只有 Azure 用。 */
@@ -277,6 +279,8 @@ function buildRequest(spec: CloudProviderSpec, text: string, opts: CloudOptions)
       if (model && model !== 'tts-1') body.model_id = model;
       const lang = (opts.language ?? '').trim().toLowerCase();
       if (/^[a-z]{2}$/.test(lang)) body.language_code = lang;
+      const instructions = (opts.instructions ?? '').trim();
+      if (instructions) body.instructions = instructions;
       return { url: `${breezeSpeechUrl(opts.baseUrl, opts.voice)}?output_format=wav`, headers, body: JSON.stringify(body) };
     }
     case 'azure': {

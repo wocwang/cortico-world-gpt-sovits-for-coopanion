@@ -14,6 +14,7 @@ export const SOVITS_TOOL_DECLS: readonly ToolSpec[] = [
         silent: { type: 'boolean', description: 'true synthesizes the line without playing it on this computer: use it for a line meant for another channel (a QQ voice bar sent through qqbot_send_message, for example) that should not be heard here. The result still carries the [blob …] audio handle for that send tool.' },
         emotion: { type: 'string', description: 'Optional emotion for this line (a name from the available-emotions list this plugin announces). Use it only when the plugin instructions or a [gpt-sovits.emotions] event lists available emotions for the current voice; otherwise omit it.' },
         lang: { type: 'string', enum: ['zh', 'ja', 'en', 'yue', 'ko', 'auto'], description: 'Optional speech language for this line only: zh, ja, en, yue, ko, or auto (let the runtime detect mixed Chinese/Japanese/Korean lines segment by segment). Omit it to use the configured speech language; explicit values force the whole line, and invalid values are ignored. The SoftVoice local engine supports zh, ja and en only (yue and ko are rejected); other local engines support all values.' },
+        instruction: { type: 'string', maxLength: 1000, description: 'Optional performance direction for this line (tone, emotion, delivery), written in the same language as the line, up to 1000 characters. Used only when the cloud engine is active with Breeze Blue and overrides the panel default for this line; ignored by local engines and other cloud providers.' },
       },
       required: ['text'],
     },
