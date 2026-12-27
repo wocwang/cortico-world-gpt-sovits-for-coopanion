@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.18.2
+## 0.19.0
 
 - **SoftVoice 语音语言扩到 10 种（对齐上游 0.5.9）**：
   - worker `LANG_MAP` 与 `/v1/audio/speech` 校验扩为 zh/en/ja/ko/de/fr/es/it/ru/pt；`complete_native_piece` 按语言补句末标点（中/日保持既有「。」规则，其余语言补「.」并处理收尾引号/括号）。

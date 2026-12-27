@@ -1,17 +1,17 @@
 # 当前状态快照
 
-生成时间：2026-12-27T02:51:23.608Z
+生成时间：2026-12-27T02:58:13.983Z
 仓库：D:\Users\HW W\Documents\pr-gpt-sovits\repo
 
 ## 版本
 
-- 工作区：**0.18.2**（package.json）
+- 工作区：**0.19.0**（package.json）
 - npm latest：**0.18.1**（与工作区不同）
 
 ## 提交
 
 ```
-4b1665c feat(voice): align SoftVoice 0.5.10 and add cross-engine enhancements (0.18.2)
+443cea4 feat(voice): align SoftVoice 0.5.10 and add cross-engine enhancements (0.18.2)
 44a0673 feat(voice): support Breeze Blue delivery instructions (0.18.1)
 a81b564 feat(voice): align with Cortico 0.3.0 host and CooLink (0.18.0)
 23a6a31 fix(voice): improve cloud voice pull and RVC toggle saving
@@ -23,13 +23,17 @@ de45987 fix(ci): use macos-15 arm64 runner for SoftVoice runtime build
 
 ## 工作树
 
+- `M CHANGELOG.md`
+- ` M HANDOFF.md`
+- ` M TODO.md`
+- ` M package.json`
 - `?? AGENTS.md`（别的工具生成的，未跟踪）
 - `?? CLAUDE.md`（别的工具生成的，未跟踪）
 - `?? scripts/tmp-breeze-check.ts`
 
 ## 本机安装
 
-- 已装版本：**0.18.2**（与工作区一致）
+- 已装版本：**0.19.0**（与工作区一致）
 - 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-27T02:35:42.689Z）
 
 ## 宿主配置（gpt-sovits）

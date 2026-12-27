@@ -1,12 +1,12 @@
 # TODO — 更好的GPTSovits 语音（Coopanion 插件）
 
 > 最后更新：2026-12-27（Asia/Shanghai）
-> 工作区版本：**0.18.2**；本机 `data\extensions` 已安装 **0.18.2**（轻核语音 0.5.10 对齐 + 跨引擎增强；待真机验收）
+> 工作区版本：**0.19.0**；本机 `data\extensions` 已安装 **0.19.0**（轻核语音 0.5.10 对齐 + 跨引擎增强；待真机验收）
 > 详细交接见 [HANDOFF.md](HANDOFF.md)；机器可读的状态见 [docs/STATE.md](docs/STATE.md)（`node scripts/handoff.mjs --write` 重新生成）；
 > 开新会话的提示词见 [docs/handoff-prompt.md](docs/handoff-prompt.md)；ROCm 代验清单见 [docs/rocm-acceptance.md](docs/rocm-acceptance.md)。
 > 本机训练产物（「祀」音色）在 `D:/Program Files/Coopanion/data/home/companion/data/trainers/shi`，训练记录 `D:/Program Files/Coopanion/data/shi-training.md`。
 
-## 0.18.2 — 轻核语音 0.5.10 对齐与跨引擎增强（已完成代码与单测，已装待真机验收）
+## 0.19.0 — 轻核语音 0.5.10 对齐与跨引擎增强（已完成代码与单测，已装待真机验收）
 
 > 对齐上游 `coopanion-soft-voice` 引擎 0.5.10 / World 0.4.14，并补齐跨引擎能力（2026-12-27）。
 
