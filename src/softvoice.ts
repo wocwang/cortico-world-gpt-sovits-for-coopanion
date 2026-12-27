@@ -956,30 +956,35 @@ export function splitSoftvoiceWords(text: string, maxChars = 60, targetChars = 4
   const pick = (candidates: number[]): number => candidates.reduce((best, n) => (
     Math.abs(n - targetChars) * 100 - n < Math.abs(best - targetChars) * 100 - best ? n : best
   ));
+  const cpLen = (value: string): number => [...value].length;
   for (const raw of normalized.split(WORD_SENTENCE)) {
     let sentence = raw.trim();
     if (!sentence) continue;
-    if (current && current.length + 1 + sentence.length > maxChars) {
+    if (current && cpLen(current) + 1 + cpLen(sentence) > maxChars) {
       pieces.push(current);
       current = '';
     }
-    while (sentence.length > maxChars) {
-      const window = sentence.slice(0, maxChars);
+    while (cpLen(sentence) > maxChars) {
+      // 按 Unicode 码点切，避免在 emoji 等代理对中间硬切（worker 编码孤立代理项会 HTTP 500）。
+      const all = [...sentence];
+      const window = all.slice(0, maxChars).join('');
       const floor = Math.min(12, targetChars);
       const punct: number[] = [];
       for (const m of window.matchAll(WORD_CLAUSE)) {
         const end = (m.index ?? 0) + m[0].length;
-        if (end >= floor) punct.push(end);
+        const cpEnd = cpLen(window.slice(0, end));
+        if (cpEnd >= floor) punct.push(cpEnd);
       }
       const spaces: number[] = [];
       for (const m of window.matchAll(WORD_SPACE)) {
         const at = m.index ?? 0;
-        if (at >= floor) spaces.push(at);
+        const cpAt = cpLen(window.slice(0, at));
+        if (cpAt >= floor) spaces.push(cpAt);
       }
       const cut = punct.length ? pick(punct) : spaces.length ? pick(spaces) : maxChars;
-      const head = sentence.slice(0, cut).trim();
+      const head = all.slice(0, cut).join('').trim();
       if (head) pieces.push(head);
-      sentence = sentence.slice(cut).trim();
+      sentence = all.slice(cut).join('').trim();
     }
     if (sentence) current = current ? `${current} ${sentence}`.trim() : sentence;
   }

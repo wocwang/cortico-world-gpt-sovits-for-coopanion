@@ -455,7 +455,10 @@ describe('SoftVoice world 状态与生命周期', () => {
     cfg.localBackend = 'torch';
     expect(w.envPromptVars()['sovits.languageStatus']).toContain('PyTorch / gsv.cpp');
     cfg.ttsEngine = 'cloud';
-    expect(w.envPromptVars()['sovits.languageStatus']).toContain('cloud engine');
+    const cloudStatus = w.envPromptVars()['sovits.languageStatus'];
+    expect(cloudStatus).toContain('cloud engine');
+    expect(cloudStatus).toContain('auto/zh/yue/en/ja');
+    expect(cloudStatus).toContain('SoftVoice-only');
   });
 
   it('导出脱敏诊断包：包含平台/引擎/设备/统计/日志，不含密钥、聊天原文与音频', async () => {

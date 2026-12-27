@@ -36,6 +36,9 @@
   - 面板新增跨引擎「诊断包」区与「导出诊断包」按钮（`diagExport`）：导出脱敏 JSON 到 `dataDir/diagnostics/voice-diagnostics-<时间>.json`，含平台/版本、GPU 与设备、各引擎状态/报告（PyTorch / gsv.cpp / SoftVoice / 云端非敏感项）、SoftVoice 运行时版本与校验缓存状态、RTF 统计及最近日志消息（`tapLogger` 仅记录消息文本）；不含密钥、令牌、聊天原文与音频。
   - 新增 `languageStatusLine` 与模板变量 `{{sovits.languageStatus}}`（`ENV_PROMPT.md` / `ENV_PROMPT.en.md`），并附加到 `sovits_speak` 工具描述：按当前引擎（SoftVoice 10 种 / PyTorch 与 gsv.cpp base / 云端视厂商 / 未启用）说明实际支持的语音语言、当前目标语言、翻译模型是否就绪及失败回退行为；`describe.json` 重新生成。
   - 不做自动更新检查、不自动提交 Issue；新增诊断脱敏与语言说明单测。
+- **真机调试修正**：
+  - 空格分词语言分段改为按 Unicode 码点计数与切分，超长连续文本在 emoji 边界不再切断代理对（避免 worker UTF-8 编码失败）；补单测。
+  - 修正环境提示词里云端引擎的语言范围说明：云端同 PyTorch / gsv.cpp 保持 auto/zh/yue/en/ja（及单句 ko），de/fr/es/it/ru/pt 仅 SoftVoice 可用；补单测。
 
 ## 0.18.1
 

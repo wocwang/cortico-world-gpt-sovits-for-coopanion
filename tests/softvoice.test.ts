@@ -641,6 +641,15 @@ describe('SoftVoice 分句与裸 PCM', () => {
     expect(splitSoftvoiceText('こんにちは。', 'ja')).toEqual(['こんにちは。']);
   });
 
+  it('空格分词语言硬切时不切断 emoji 代理对，按码点 ≤60', () => {
+    const text = `${'a'.repeat(59)}😀${'b'.repeat(5)}`;
+    const pieces = splitSoftvoiceText(text, 'de');
+    expect(pieces.length).toBeGreaterThan(1);
+    expect(pieces.join('')).toBe(text);
+    expect(pieces.every((p) => [...p].length <= 60)).toBe(true);
+    expect(pieces.every((p) => !/[\uD800-\uDFFF]/.test(p.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, '')))).toBe(true);
+  });
+
   it('rawPcmChunks 处理跨块的奇数字节', async () => {
     const input = Buffer.from([1, 2, 3, 4, 5, 6, 7]);
     const body = (async function* () {

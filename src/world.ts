@@ -80,8 +80,8 @@ export function languageStatusLine(input: {
   } else if (input.engine === 'cloud') {
     const provider = input.cloudProvider && input.cloudProvider !== 'custom' ? input.cloudProvider : (zh ? '自定义' : 'custom');
     summary = zh
-      ? `当前云端引擎（${provider}）的可用语音语言取决于所选厂商与音色，插件不限制目标语言。`
-      : `The active cloud engine (${provider}) speaks whatever its provider and chosen voice support; this plugin does not restrict the target language.`;
+      ? `当前云端引擎（${provider}）沿用原有语言范围 auto/zh/yue/en/ja（以及单句 lang 覆盖的 ko），实际发音语种取决于所选厂商与音色；de/fr/es/it/ru/pt 仅 SoftVoice 可用。`
+      : `The active cloud engine (${provider}) keeps the original language range auto/zh/yue/en/ja (plus per-line ko overrides), and the actual spoken language depends on the provider and chosen voice; de/fr/es/it/ru/pt are SoftVoice-only.`;
   } else if (input.softvoice) {
     summary = zh
       ? '当前引擎 SoftVoice（轻核语音）支持 10 种目标语音语言：中文、英语、日语、韩语、德语、法语、西班牙语、意大利语、俄语、葡萄牙语（zh/en/ja/ko/de/fr/es/it/ru/pt）；不支持粤语（yue）。'
