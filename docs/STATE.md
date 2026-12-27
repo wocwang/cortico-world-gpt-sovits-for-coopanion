@@ -1,6 +1,6 @@
 # 当前状态快照
 
-生成时间：2026-12-27T02:58:29.340Z
+生成时间：2026-12-27T03:14:45.404Z
 仓库：D:\Users\HW W\Documents\pr-gpt-sovits\repo
 
 ## 版本
@@ -11,14 +11,14 @@
 ## 提交
 
 ```
+2f0bf5b fix(voice): make word splitting surrogate-safe and correct cloud language status
+27eeea6 docs: refresh STATE snapshot for 0.19.0
 fbc9c85 chore(release): bump version to 0.19.0
 443cea4 feat(voice): align SoftVoice 0.5.10 and add cross-engine enhancements (0.18.2)
 44a0673 feat(voice): support Breeze Blue delivery instructions (0.18.1)
 a81b564 feat(voice): align with Cortico 0.3.0 host and CooLink (0.18.0)
 23a6a31 fix(voice): improve cloud voice pull and RVC toggle saving
 5686214 chore: refine marketplace description and add search keywords
-d1d3b85 feat(softvoice): add macOS runtime ModelScope source and fastest-source selector
-9956355 feat(softvoice): publish macOS arm64 runtime and enable one-click download
 ```
 
 ## 工作树
