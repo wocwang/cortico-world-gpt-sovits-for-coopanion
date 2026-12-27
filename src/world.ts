@@ -25,7 +25,7 @@ import { GSV_EXTRACT_BYTES, GSV_VERSION, normalizeVoiceModel, officialVoice, OUT
 import { synthCloud } from './cloud.ts';
 import { cloudProvider, hiddenCloudProviderId, isVolcengineV3Cluster, providerIdForStore, resolveCloudProvider } from './cloud-providers.ts';
 import { findFolders, inspectFolder, isLocalService, probeService } from './gptsovits-folder.ts';
-import { GsvCppServer, gsvSynthesize, inspectGsvDir, listGsvDevices, listGsvDevicesSync, normalizeGsvDevice, type GsvDeviceInfo, type GsvReport, type GsvServerState } from './gsv-cpp.ts';
+import { GsvCppServer, gsvSynthesize, inspectGsvDir, listGsvDevices, listGsvDevicesSync, normalizeGsvDevice, resolveGsvActualDevice, type GsvDeviceInfo, type GsvReport, type GsvServerState } from './gsv-cpp.ts';
 import { GsvJob } from './gsv-install.ts';
 import { SoftvoiceServer, RETIRED_SOFTVOICE_PRESET_KEYS, SOFTVOICE_LANGS, SOFTVOICE_ONLY_LANGS, SPEECH_LANG_LABELS, createSoftvoicePack, importSoftvoiceZip, inspectSoftvoiceRuntime, isRetiredSoftvoicePresetKey, listSoftvoiceDevices, listSoftvoiceDevicesSync, listSoftvoicePacks, listSoftvoicePresets, normalizeSoftvoiceRefWav, readSoftvoicePack, removeSoftvoicePack, softvoiceCanHotSwitch, softvoiceLangFor, softvoicePlatformProblem, softvoicePlatformSupported, softvoiceSpecFingerprint, splitSoftvoiceText, validateSoftvoiceWav, type SoftvoiceDeviceInfo, type SoftvoicePackMeta, type SoftvoiceRuntimeReport, type SoftvoiceSnapshot, type SoftvoiceStartSpec } from './softvoice.ts';
 import { SoftvoiceJob } from './softvoice-install.ts';
@@ -962,6 +962,13 @@ export class GptSovitsWorld implements World {
     }
     if (!this.gsvDevicesPending) this.refreshGsvDevices(root, exe);
     return [];
+  }
+
+  /** 实际生效的 gsv 设备（自动模式解析为第一个 GPU；外部已有服务/未启动返回 null）。 */
+  private gsvActualDevice(devices: readonly GsvDeviceInfo[] = this.gsvActive() ? this.gsvDevicesForPanel() : []): string | null {
+    if (!this.gsvActive()) return null;
+    const st = this.gsv.state();
+    return resolveGsvActualDevice(st.device, devices, st.external === true);
   }
 
   private refreshGsvDevices(root: string, exe: string): void {
@@ -5107,7 +5114,7 @@ export class GptSovitsWorld implements World {
         server: { ...this.server.state() },
         gsv: {
           device: normalizeGsvDevice(cfg.gsvCppDevice),
-          deviceActual: this.gsv.state().device ?? null,
+          deviceActual: this.gsvActualDevice(),
           devices: this.gsvActive() ? this.gsvDevicesForPanel() : [],
           report: gsvReport ? { ok: gsvReport.ok, problem: gsvReport.problem, root: gsvReport.root } : null,
           server: { ...this.gsv.state() },
@@ -5177,7 +5184,7 @@ export class GptSovitsWorld implements World {
         dir: this.gsvDir(),
         url: this.cfg.gsvCppUrl ?? '',
         device: normalizeGsvDevice(this.cfg.gsvCppDevice),
-        deviceActual: this.gsvActive() ? this.gsv.state().device ?? null : null,
+        deviceActual: this.gsvActualDevice(),
         devices: this.gsvActive() ? this.gsvDevicesForPanel() : [],
         report: this.gsvReport(),
         job: { ...this.gsvJob.status(), dir: this.gsvJob.dir(), bytes: this.gsvJob.bytes() },

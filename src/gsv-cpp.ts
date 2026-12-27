@@ -64,6 +64,25 @@ export function normalizeGsvDevice(value: unknown): string {
   return 'vulkan';
 }
 
+/**
+ * 本次启动实际使用的 gsv 设备：外部服务或未启动返回 null；`vulkan`（自动）按 gsv.cpp 规则
+ * 落到第一个 Vulkan GPU（解析为 `vulkan:0`），设备列表还没探测到时退回 `vulkan`；
+ * `cpu` / `vulkan:N` 原样返回。
+ */
+export function resolveGsvActualDevice(
+  selected: string | null | undefined,
+  devices: readonly GsvDeviceInfo[],
+  external = false,
+): string | null {
+  if (external) return null;
+  const raw = String(selected ?? '').trim();
+  if (!raw) return null;
+  const device = normalizeGsvDevice(raw);
+  if (device !== 'vulkan') return device;
+  const first = devices.find((d) => d.index === 0) ?? devices[0];
+  return first ? `vulkan:${first.index}` : device;
+}
+
 const isFile = (path: string): boolean => {
   try { return statSync(path).isFile(); } catch { return false; }
 };

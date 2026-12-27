@@ -39,6 +39,7 @@
 - **真机调试修正**：
   - 空格分词语言分段改为按 Unicode 码点计数与切分，超长连续文本在 emoji 边界不再切断代理对（避免 worker UTF-8 编码失败）；补单测。
   - 修正环境提示词里云端引擎的语言范围说明：云端同 PyTorch / gsv.cpp 保持 auto/zh/yue/en/ja（及单句 ko），de/fr/es/it/ru/pt 仅 SoftVoice 可用；补单测。
+  - gsv.cpp 面板「设备」状态标签在自动模式下回显实际选中的 GPU（gsv.cpp 规则为第一个 Vulkan 设备，显示为「自动 · GPU 0 · 设备名」），不再只显示「Vulkan（自动）」；外部已有服务仍显示「外部服务」；补解析与面板单测。
 
 ## 0.18.1
 

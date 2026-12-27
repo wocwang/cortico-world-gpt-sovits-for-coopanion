@@ -2,7 +2,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ensureJtalkDict, gsvFailureHint, gsvTtsBody, GsvCppServer, inspectGsvDir, jtalkDictDir, normalizeGsvDevice, parseGsvDevices, pickFlag } from '../src/gsv-cpp.ts';
+import { ensureJtalkDict, gsvFailureHint, gsvTtsBody, GsvCppServer, inspectGsvDir, jtalkDictDir, normalizeGsvDevice, parseGsvDevices, pickFlag, resolveGsvActualDevice } from '../src/gsv-cpp.ts';
 import type { SynthRequest } from '../src/synth.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'sovits-gsv-'));
@@ -32,6 +32,16 @@ describe('gsv.cpp 设备解析', () => {
     expect(normalizeGsvDevice('vulkan:2')).toBe('vulkan:2');
     expect(normalizeGsvDevice('bad')).toBe('vulkan');
     expect(normalizeGsvDevice(undefined)).toBe('vulkan');
+  });
+
+  it('实际设备解析：自动（vulkan）→ 第一个 GPU；指定索引/cpu 原样；外部或未启动为空', () => {
+    const devices = [{ index: 0, name: 'RTX 5070 Ti' }, { index: 1, name: 'iGPU' }];
+    expect(resolveGsvActualDevice('vulkan', devices)).toBe('vulkan:0');
+    expect(resolveGsvActualDevice('vulkan', [])).toBe('vulkan');
+    expect(resolveGsvActualDevice('vulkan:1', devices)).toBe('vulkan:1');
+    expect(resolveGsvActualDevice('cpu', devices)).toBe('cpu');
+    expect(resolveGsvActualDevice(undefined, devices)).toBeNull();
+    expect(resolveGsvActualDevice('vulkan', devices, true)).toBeNull();
   });
 });
 

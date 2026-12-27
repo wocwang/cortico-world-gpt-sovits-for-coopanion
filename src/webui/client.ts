@@ -883,7 +883,11 @@ const voicePanel: WebUiPanel = {
           return value;
         };
         const gsvActual = g.deviceActual ?? (gs.external ? t.gsvExternal : null);
-        setPill(gsvDeviceRow.pill, gsvActual ? gsvDeviceLabel(gsvActual) : '', gsvActual ? 'on' : 'off');
+        const gsvActualLabel = gsvActual ? gsvDeviceLabel(gsvActual) : '';
+        const gsvPill = gsvActual && gsvActualLabel && gsvActual.startsWith('vulkan:') && g.device === 'vulkan'
+          ? `${t.inferDeviceAuto} · ${gsvActualLabel}`
+          : gsvActualLabel;
+        setPill(gsvDeviceRow.pill, gsvPill, gsvActual ? 'on' : 'off');
         if (gs.phase === 'ready' && gs.warmed) setPill(gsvServerRow.pill, gs.external ? t.gsvExternal : t.gsvRunning, 'on');
         else if (gs.phase === 'starting' || gs.warming) setPill(gsvServerRow.pill, gs.warming ? t.warming : t.starting, 'warn');
         else if (gs.phase === 'error') setPill(gsvServerRow.pill, t.error, 'bad');

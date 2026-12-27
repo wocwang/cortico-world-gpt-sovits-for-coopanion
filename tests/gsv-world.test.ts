@@ -201,6 +201,35 @@ describe('gsv.cpp 作为本地后端', () => {
     expect(w.panelState().gsv.device).toBe('vulkan:1');
   });
 
+  it('gsv.cpp 自动选卡时面板回显自动选中的第一个 GPU；外部已有服务不回显本地设备', () => {
+    const { world: w, cfg, dataDir } = world();
+    cfg.gsvCppDevice = 'vulkan';
+    const root = join(dataDir, 'gsv-root');
+    cfg.gsvCppDir = root;
+    const internals = w as unknown as {
+      gsv: { state: () => unknown; stop: () => Promise<void> };
+      gsvReport: () => unknown;
+      gsvDevicesCache: unknown;
+    };
+    internals.gsv = {
+      state: () => ({ phase: 'ready', url: 'http://127.0.0.1:1', pid: 1, detail: null, startMs: 10, external: false, device: 'vulkan' }),
+      stop: async () => {},
+    } as never;
+    internals.gsvReport = () => ({
+      root, ok: true, exe: join(root, 'gsv_server.exe'), models: root, python: null, sidecar: null, problem: null, searched: [root],
+    });
+    internals.gsvDevicesCache = { root, at: Date.now(), devices: [{ index: 0, name: 'RTX Test 0' }, { index: 1, name: 'RTX Test 1' }] };
+    const st = w.panelState();
+    expect(st.gsv.device).toBe('vulkan');
+    expect(st.gsv.deviceActual).toBe('vulkan:0');
+    expect(st.gsv.devices[0]?.name).toBe('RTX Test 0');
+    internals.gsv = {
+      state: () => ({ phase: 'ready', url: 'http://127.0.0.1:1', pid: null, detail: null, startMs: 10, external: true }),
+      stop: async () => {},
+    } as never;
+    expect(w.panelState().gsv.deviceActual).toBeNull();
+  });
+
   it('切回 PyTorch 后本地后端恢复 torch', async () => {
     const { world: w, cfg } = world();
     cfg.gsvCppUrl = 'http://127.0.0.1:1';
