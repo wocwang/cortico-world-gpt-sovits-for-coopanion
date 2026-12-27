@@ -5,7 +5,7 @@
  * ROCm 档只认 AMD 官方 Windows 支持矩阵里的四套架构（gfx1100 / gfx1101 / gfx1200 / gfx1201）：
  * 矩阵外的 A 卡（含 RX 6000 系列与移动端）继续走 CPU 档，并说明原因。
  */
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import type { Tier, TierSetting } from './config.ts';
 import type { Platform } from './platform.ts';
 
@@ -262,6 +262,54 @@ export interface HipDevice {
   index: number;
   arch: string;
   name: string;
+}
+
+export interface NvidiaDevice {
+  index: number;
+  name: string;
+}
+
+/** 解析 `nvidia-smi -L` 输出：`GPU 0: NVIDIA GeForce RTX 5070 Ti (UUID: GPU-...)`。 */
+export function parseNvidiaSmiList(output: string): NvidiaDevice[] {
+  const out: NvidiaDevice[] = [];
+  for (const raw of String(output ?? '').split(/\r?\n/)) {
+    const line = raw.trim();
+    const m = /^GPU\s+(\d+):\s+(.+?)(?:\s+\(UUID:.*\))?$/i.exec(line);
+    if (!m) continue;
+    const index = Number(m[1]);
+    const name = m[2]!.trim();
+    if (Number.isInteger(index) && name && !out.some((d) => d.index === index)) out.push({ index, name });
+  }
+  return out;
+}
+
+/** 同步枚举 NVIDIA GPU（nvidia-smi -L）；非 Windows 或不可用时返回空数组。 */
+export function listNvidiaDevicesSync(timeoutMs = 5000): NvidiaDevice[] {
+  if (process.platform !== 'win32') return [];
+  try {
+    const out = execFileSync('nvidia-smi', ['-L'], { windowsHide: true, timeout: timeoutMs, encoding: 'utf8' });
+    return parseNvidiaSmiList(out);
+  } catch (err) {
+    const stdout = (err as { stdout?: unknown }).stdout;
+    return typeof stdout === 'string' ? parseNvidiaSmiList(stdout) : [];
+  }
+}
+
+/** 读取缓存里的 ROCm 设备表（与 hip-device.json 匹配同一 gfx 且未过期时）；否则返回 null。 */
+export function cachedHipDevices(raw: string, gfx: AmdGfx, now = Date.now()): HipDevice[] | null {
+  try {
+    const parsed = JSON.parse(raw) as { gfx?: string; at?: number; devices?: unknown };
+    if (parsed.gfx !== gfx || typeof parsed.at !== 'number' || now - parsed.at >= 7 * 24 * 60 * 60 * 1000) return null;
+    if (!Array.isArray(parsed.devices)) return null;
+    return parsed.devices.flatMap((item) => {
+      if (!item || typeof item !== 'object') return [];
+      const d = item as { index?: unknown; arch?: unknown; name?: unknown };
+      if (typeof d.index !== 'number' || typeof d.arch !== 'string') return [];
+      return [{ index: d.index, arch: d.arch, name: typeof d.name === 'string' ? d.name : '' }];
+    });
+  } catch {
+    return null;
+  }
 }
 
 /** 设备探针的输出里找 `HIPDEVICES:` 那一行；解析失败按「没探到」处理。 */

@@ -4,16 +4,16 @@
  */
 
 /**
- * api_v2 支持的合成语言；全局 `auto` 由插件按行判断（明确混排时原样透传给上游逐段识别），
- * `yue` 是粤语（直接照读，不翻译）。
+ * 支持的语音语言；全局 `auto` 由插件按行判断（明确混排时原样透传给上游逐段识别），
+ * `yue` 是粤语（直接照读，不翻译）；`de/fr/es/it/ru/pt` 仅 SoftVoice（轻核语音）可用。
  */
-export type SpeechLang = 'auto' | 'zh' | 'yue' | 'en' | 'ja' | 'ko';
+export type SpeechLang = 'auto' | 'zh' | 'yue' | 'en' | 'ja' | 'ko' | 'de' | 'fr' | 'es' | 'it' | 'ru' | 'pt';
 
 /** 参考音频台本的语言（不支持 `auto`，由调用方先判断好）。 */
 export type PromptLang = Exclude<SpeechLang, 'auto'>;
 
 /** 工具 / HTTP 接口上可用的单句语言取值。 */
-export const SPEECH_LANGS: readonly SpeechLang[] = ['auto', 'zh', 'yue', 'en', 'ja', 'ko'];
+export const SPEECH_LANGS: readonly SpeechLang[] = ['auto', 'zh', 'yue', 'en', 'ja', 'ko', 'de', 'fr', 'es', 'it', 'ru', 'pt'];
 
 /** 校验外部传入的 `lang`：认得出就返回标准值，非法值返回 undefined（调用方按没传处理）。 */
 export function parseSpeechLang(value: unknown): SpeechLang | undefined {

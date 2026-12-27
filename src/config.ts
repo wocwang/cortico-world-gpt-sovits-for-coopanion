@@ -47,6 +47,11 @@ export interface GptSovitsConfigSection {
    */
   idleMinutes: number;
   /**
+   * 系统可用内存低于此值（MiB）时，自动停掉本机推理服务（PyTorch / gsv.cpp / SoftVoice）释放资源；
+   * 下一句按需重新拉起；`0` 为关闭（默认）。只对本机服务生效。
+   */
+  lowMemorySleepMiB: number;
+  /**
    * 音色：`preset` 是预设 id / 自定义音色 id / 「＋新建」哨兵；
    * `name`、`audio`、`text` 是当前音色的参数——选自定义音色时镜像显示，改了直接保存回音色。
    */
@@ -76,7 +81,7 @@ export interface GptSovitsConfigSection {
    */
   textLang: SpeechLang;
   /**
-   * 翻译模型（OpenAI 兼容 `POST {endpoint}/chat/completions`）：`textLang` 选 en/ja/ko 时，
+   * 翻译模型（OpenAI 兼容 `POST {endpoint}/chat/completions`）：`textLang` 选可翻译目标语言（en/ja/ko 及 SoftVoice 的 de/fr/es/it/ru/pt）时，
    * 先把文字整段翻译成该语言再送合成（切句由服务端的 `cut5` 在译文上做）。
    * 三项任一留空就不翻译、按原文合成；密钥写部署 `.env` 里的变量名，运行时经框架读取。
    */
@@ -141,6 +146,12 @@ export interface GptSovitsConfigSection {
   /** 内部标记：用户在面板/配置里显式设过 playbackLead（含设成 0）；不暴露在配置 schema 里。 */
   playbackLeadSet?: boolean;
   /**
+   * 统一播放策略（本地流式引擎 PyTorch / gsv.cpp / SoftVoice）：
+   * `auto` 沿用各引擎默认；`continuous` 优先连续（先攒缓冲再开播）；`early` 优先开口（首块即播）。
+   * 整句返回场景（云端、PyTorch 关闭流式/ROCm、系统播放器）自动等同整句缓冲，策略不生效。
+   */
+  playbackMode: PlaybackMode;
+  /**
    * 关闭 PyTorch 的流式输出：开启后 `streaming_mode` 用 0，整句合成完才开播，
    * 首音会推迟。只在本地 PyTorch 后端生效（面板也只在该档暴露）；默认关闭，保持首块就播。
    */
@@ -174,13 +185,17 @@ export interface GptSovitsConfigSection {
   gsvCppDir: string;
   /** 已在运行的 gsv_server 地址；填了就不启动本地进程。 */
   gsvCppUrl: string;
-  /** gsv.cpp 推理设备：vulkan 优先；老驱动/核显可切 cpu（很慢）。 */
-  gsvCppDevice: 'vulkan' | 'cpu';
+  /** gsv.cpp 推理设备：vulkan（自动）/ vulkan:N（指定 GPU 索引）/ cpu（很慢）。 */
+  gsvCppDevice: string;
+  /** PyTorch 显卡选择：'' = 自动；数字字符串 = 指定 GPU 索引（CUDA 设 CUDA_VISIBLE_DEVICES，ROCm 设 HIP_VISIBLE_DEVICES）。 */
+  torchDevice: string;
   /**
    * SoftVoice 完整运行时目录（须含 native-runtime.json 且无 speechOnly）。
    * 留空 = 使用插件托管的完整运行时（若已下载安装）；填了就只读使用该目录，不往里面写文件。
    */
   softvoiceDir: string;
+  /** SoftVoice 推理设备名称：'' = 自动（核显优先）；填了则传给 worker --device，找不到会明确报错。 */
+  softvoiceDevice: string;
   /** SoftVoice 音色包 key：`''` = 内置 soft-child-design-2；否则为 dataDir 下的包目录 key。面板管理。 */
   softvoiceVoiceId: string;
   /**
@@ -272,6 +287,7 @@ export const GPT_SOVITS_DEFAULTS: GptSovitsConfigSection = {
   serverUrl: '',
   autoStart: true,
   idleMinutes: 0,
+  lowMemorySleepMiB: 0,
   voice: { preset: DEFAULT_PRESET, name: '', audio: '', text: '', emotion: '' },
   voices: [],
   emotions: [],
@@ -299,6 +315,7 @@ export const GPT_SOVITS_DEFAULTS: GptSovitsConfigSection = {
   outputDevice: '',
   audioBackend: 'auto',
   playbackLead: 0,
+  playbackMode: 'auto',
   streamingOff: false,
   recommendHints: true,
   gsvLeadMs: GSV_LEAD_DEFAULT_MS,
@@ -308,7 +325,9 @@ export const GPT_SOVITS_DEFAULTS: GptSovitsConfigSection = {
   gsvCppDir: '',
   gsvCppUrl: '',
   gsvCppDevice: 'vulkan',
+  torchDevice: '',
   softvoiceDir: '',
+  softvoiceDevice: '',
   softvoiceVoiceId: '',
   softvoiceRefPadFrames: SOFTVOICE_PAD_DEFAULT,
   softvoiceFlashAttention: true,
@@ -337,9 +356,26 @@ export const MODEL_VERSION_OPTIONS = `${GPT_SOVITS_ID}:model-version`;
 /** 模型版本的可选值；schema 的 enum 与下拉选项共用，避免两处漂移。 */
 export const MODEL_VERSION_VALUES = ['auto', 'v5turbo', 'v2ProPlus'] as const;
 export const DEVICE_OPTIONS = `${GPT_SOVITS_ID}:output-device`;
+export const SOFTVOICE_DEVICE_OPTIONS = `${GPT_SOVITS_ID}:softvoice-device`;
+export const GSV_DEVICE_OPTIONS = `${GPT_SOVITS_ID}:gsv-device`;
+export const TORCH_DEVICE_OPTIONS = `${GPT_SOVITS_ID}:torch-device`;
 export const AUDIO_BACKEND_OPTIONS = `${GPT_SOVITS_ID}:audio-backend`;
 /** 音频后端的可选值；schema 的 enum 与下拉共用。 */
 export const AUDIO_BACKEND_VALUES = ['auto', 'wasapi', 'directsound', 'system'] as const;
+export const PLAYBACK_MODE_OPTIONS = `${GPT_SOVITS_ID}:playback-mode`;
+export const PLAYBACK_MODE_VALUES = ['auto', 'continuous', 'early'] as const;
+export type PlaybackMode = (typeof PLAYBACK_MODE_VALUES)[number];
+export function normalizePlaybackMode(value: unknown): PlaybackMode {
+  return value === 'continuous' ? 'continuous' : value === 'early' ? 'early' : 'auto';
+}
+export function playbackModeOptions(language: Language): Array<{ value: string; label: string }> {
+  const t = pick(language, TEXT).playbackMode;
+  return [
+    { value: 'auto', label: t.auto },
+    { value: 'continuous', label: t.continuous },
+    { value: 'early', label: t.early },
+  ];
+}
 export const PROMPT_LANGUAGE_OPTIONS = `${GPT_SOVITS_ID}:prompt-language`;
 export const TEXT_LANGUAGE_OPTIONS = `${GPT_SOVITS_ID}:text-language`;
 export const VOICE_OPTIONS = `${GPT_SOVITS_ID}:voice`;
@@ -387,8 +423,10 @@ const TEXT = {
     },
     gsvCppDir: { title: 'gsv.cpp 目录', description: '已解压的 gsv.cpp 一键包目录（含 gsv_server、models 与文本前端）。建议使用纯英文/ASCII 路径，含中文时面板会给出全局提示。填了由插件启动；也可以改用下面的已有服务地址。' },
     gsvCppUrl: { title: '已有的 gsv.cpp 服务地址', description: '已经自己启动了 gsv_server 时填这里（如 http://127.0.0.1:9880），插件只连接、不再启动进程。' },
-    gsvCppDevice: { title: 'gsv.cpp 推理设备', vulkan: 'Vulkan（推荐）', cpu: 'CPU（很慢）', description: '有 Vulkan 1.2 驱动就选 Vulkan；老显卡或核显跑不起来时，可切 CPU 兜底（约为实时的十分之一，不建议日常使用）。' },
-    softvoiceDir: { title: 'SoftVoice 完整运行时目录', description: '完整运行时根目录（含 native-runtime.json、推理动态库（Windows 的 DLL / macOS 的 libqwen.dylib）、Python 与完整 Q8 模型，不能是固定音色精简便携包；Windows 路径必须是纯英文/ASCII）。Windows 留空则使用插件下载安装的托管运行时；macOS Apple Silicon 在托管包发布后可一键下载，也可自备目录；填了就只读使用该目录。' },
+    gsvCppDevice: { title: 'gsv.cpp 推理设备', vulkan: 'Vulkan（自动）', cpu: 'CPU（很慢）', description: '有 Vulkan 1.2 驱动就选 Vulkan（自动由 gsv.cpp 选卡）；多显卡机器可选具体 GPU 索引（vulkan:N，传给 gsv_server --device），列表来自 gsv_server --list-devices；老显卡或核显跑不起来时可切 CPU 兜底（约为实时的十分之一，不建议日常使用）。改后重启 gsv.cpp 生效。' },
+    torchDevice: { title: 'PyTorch 推理显卡', description: '仅在 PyTorch 显卡档（CUDA / ROCm）生效：自动 = CUDA 用默认卡、ROCm 按架构自动匹配；也可显式选择 GPU 索引（CUDA 设 CUDA_VISIBLE_DEVICES，ROCm 设 HIP_VISIBLE_DEVICES）。CPU 档不使用此设置；改后重启推理服务生效。' },
+    softvoiceDir: { title: 'SoftVoice 完整运行时目录', description: '完整运行时根目录（含 native-runtime.json、推理动态库（Windows 的 DLL / macOS 的 libqwen.dylib）、Python 与完整 Q8 模型，不能是固定音色简装便携包；Windows 路径必须是纯英文/ASCII）。Windows 留空则使用插件下载安装的托管运行时；macOS Apple Silicon 在托管包发布后可一键下载，也可自备目录；填了就只读使用该目录。' },
+    softvoiceDevice: { title: 'SoftVoice 推理设备', description: '自动 = 默认优先核显（没有核显时取第一个 Vulkan/Metal 设备）；也可显式选择设备名（传给 worker --device，找不到或重名会明确报错，不回退）。列表来自运行时枚举的 Vulkan/Metal 设备；改后自动重载 SoftVoice worker。' },
     softvoiceRefPadFrames: { title: 'SoftVoice 参考尾垫帧数', description: '对参考 codes 尾部重复最后一帧的帧数（0–16，默认 8；内置 55 帧→63 帧，0 即 baseline）。修改后自动重载 worker。' },
     softvoiceFlashAttention: { title: 'SoftVoice Flash Attention', description: '开启后原生推理使用 Flash Attention（默认开启，false 回到 baseline）。若驱动/模型不支持会明确启动失败并提示关闭此项，不静默降级。' },
     softvoiceCache: { title: 'SoftVoice 整句缓存', description: '同一音色下重复句子的内存缓存（上限 8 MiB，默认开启）；缓存命中不记入 RTF，切换音色/停止 worker 会清空。' },
@@ -414,8 +452,9 @@ const TEXT = {
     speed: { title: '语速', description: '1 为原速。' },
     textLang: {
       title: '语音语言',
-      description: '与界面语言无关。中文 / 粤语：直接照读聊天框里的这句文字（粤语需要模型在台词里写粤语口语）；English / 日本語：先把聊天文字翻译成该语言再念（气泡文字不变）；跟随原文：不翻译，按每行的字符判断语言（粤语特征字→粤语、纯汉字→中文、纯假名→日语、韩文→韩语、纯英文→英文）；假名与汉字混排、或谚文与汉字/假名混排的句子原样交给运行时按语言段切分、一次合成。SoftVoice 仅支持中文 / 英语 / 日语（zh/en/ja）：显式选粤语或韩语会被拒绝；跟随原文时 SoftVoice 按分段压平（假名→日语、汉字→中文、拉丁→英语、韩文拒绝）。',
+      description: '与界面语言无关。中文 / 粤语：直接照读聊天框里的这句文字（粤语需要模型在台词里写粤语口语）；English / 日本語 / 한국어 / Deutsch / Français / Español / Italiano / Русский / Português：先把聊天文字翻译成该语言再念（气泡文字不变）；跟随原文：不翻译，按每行的字符判断语言（粤语特征字→粤语、纯汉字→中文、纯假名→日语、韩文→韩语、纯英文→英文）；假名与汉字混排、或谚文与汉字/假名混排的句子原样交给运行时按语言段切分、一次合成。SoftVoice（轻核语音）支持 10 种语音语言：中文、英语、日语、韩语、德语、法语、西班牙语、意大利语、俄语、葡萄牙语（zh/en/ja/ko/de/fr/es/it/ru/pt），其中德语/法语/西班牙语/意大利语/俄语/葡萄牙语仅显式选择时生效、不参与「跟随原文」的逐段判断；选这些语言时由插件翻译（拉丁语系原文默认已是目标语言、不重复翻译），未配翻译模型或失败时按原文语言朗读。粤语（yue）仍不支持。PyTorch / gsv.cpp / 云端仍只支持 auto/zh/yue/en/ja（及单句 ko），de/fr/es/it/ru/pt 仅 SoftVoice 可用。',
       auto: '跟随原文（不翻译）', zh: '中文（直接照读）', yue: '粤语（直接照读）', en: 'English（先翻译）', ja: '日本語（先翻译）',
+      ko: '한국어（先翻译）', de: 'Deutsch（先翻译）', fr: 'Français（先翻译）', es: 'Español（先翻译）', it: 'Italiano（先翻译）', ru: 'Русский（先翻译）', pt: 'Português（先翻译）',
     },
     translateEndpoint: { title: '翻译模型地址', description: 'OpenAI 兼容接口的基址（如 https://api.deepseek.com/v1）。语音语言选「先翻译」时，聊天文字会先译成目标语言再念；留空则按原文念。' },
     translateApiKeySecret: { title: '翻译模型密钥变量名', description: '部署 .env 里的变量名（如 DEEPSEEK_API_KEY），不是密钥本身；留空表示接口不需要鉴权。' },
@@ -445,10 +484,12 @@ const TEXT = {
     outputDevice: { title: '输出设备', description: '留空跟随 Windows 当前默认输出设备，插拔耳机或蓝牙重连后自动切换；填设备名则固定使用它。', system: '系统默认' },
     audioBackend: { title: '音频后端', auto: '自动（WASAPI 优先）', wasapi: 'WASAPI', directsound: 'DirectSound', system: '系统播放器（安全模式）', description: '本机播放用哪套音频接口。自动先用 WASAPI，枚举不到设备或开流后没在跑时自动退 DirectSound；有的机器 WASAPI 能开流却没声音，就手动选 DirectSound。**声卡驱动会让整个程序闪退时（RtAudio 原生崩溃），选「系统播放器」**：它完全不加载 audify，把整句写成 WAV 交给系统播放（Windows 用 SoundPlayer、macOS 用 afplay），代价是每句多几十毫秒启动、切句靠终止进程。改完下一句生效。' },
     playbackLead: { title: '播放预缓冲比例', description: '只在本机生成慢于播放时生效：先攒够这一句预计时长的这个比例再开播，减少 CPU / 核显档一顿一顿；0 为关闭（保持原来的「第一块就播」）。留空 / 0 且没手动调过时，CPU / 核显档默认用 0.4；GPU 档保持 0。实测生成快于播放时自动跳过，不会白等；门槛上限 2.4 秒，避免气泡比声音早太多。' },
+    playbackMode: { title: '播放策略', auto: '自动（各引擎默认）', continuous: '优先连续（先攒缓冲，少卡顿）', early: '优先开口（首块即播，延迟最低）', description: '统一控制本地流式引擎（PyTorch / gsv.cpp / SoftVoice）的开播缓冲：自动沿用各引擎默认（PyTorch 自适应、gsv.cpp 800ms、SoftVoice 零预缓冲）；优先连续会先攒一段音频再开播以抗欠载（SoftVoice 约 800ms、gsv.cpp 至少 800ms、PyTorch 按历史时长尽力攒一段）；优先开口首块即播。整句返回场景（云端、PyTorch 关闭流式/ROCm、系统播放器）自动等同整句缓冲，此策略不生效。' },
     recommendHints: { title: '显示引擎推荐', description: '在语音页引擎下拉旁显示推荐行，说明为什么推荐本地 / gsv.cpp / 云端。推荐行旁的「不再提醒」会把它关掉（之后不再显示）；想恢复就重新打开本项。默认开启。' },
     gsvLeadMs: { title: 'gsv 播放预缓冲（毫秒）', description: '只对 gsv.cpp 生效：它的流式音频按片段成块到达，先攒够这么多毫秒再开播，减少一段一段的卡顿；0 为第一块就播。默认 800。会和「等气泡」并行执行，桌宠说话不会因此更晚；代价是首声最多晚约这么久。' },
     autoStart: { title: '随 Cortico 启动推理服务', description: '开着时随 Coopanion 预热本机推理服务；关掉后启动时不预热，省显存，但面板试听、桌宠说话和本地语音接口仍会按需拉起。手动点「停止」后不会被自动拉起。' },
     idle: { title: '闲置停服', description: '多久不说话就停掉本机推理服务，把显存和内存让出来；下一句会自动重新加载（显卡档通常十几秒）。0 为不停。只对本机服务生效。手动点「停止」后不会自动重启，也不会被桌宠拉起。' },
+    lowMemory: { title: '低内存自动休眠（MiB）', description: '系统可用内存低于这个值（MiB）时，自动停掉本机推理服务（PyTorch / gsv.cpp / SoftVoice）释放资源，下一句再按需拉起；0 为关闭（默认）。只对本机服务生效，正在说话/排队时不会打断。' },
     serverUrl: { title: '已有的 GPT-SoVITS 地址', description: '填写后连接这个 api_v2 服务，不在本机启动，也不下载运行时。' },
     runtimeDir: { title: '自备运行时目录', description: '含 runtime/ 与 api_v2.py 的 GPT-SoVITS 目录（Windows 的 Python 在 runtime\\python.exe，macOS 在 runtime/bin/python3）；建议使用纯英文/ASCII 路径，含中文时面板会给出全局提示。填写后不下载运行时。' },
     promptLanguage: { title: '提示词语言' },
@@ -470,8 +511,10 @@ const TEXT = {
     },
     gsvCppDir: { title: 'gsv.cpp folder', description: 'An extracted gsv.cpp one-click package (with gsv_server, models and the text frontend). Use an ASCII/English path; paths with Chinese characters show a global warning in the panel. The plugin starts it for you; alternatively use the existing-service URL below.' },
     gsvCppUrl: { title: 'Existing gsv.cpp service URL', description: 'If you already run gsv_server yourself, put its URL here (e.g. http://127.0.0.1:9880); the plugin only connects and starts no process.' },
-    gsvCppDevice: { title: 'gsv.cpp device', vulkan: 'Vulkan (recommended)', cpu: 'CPU (very slow)', description: 'Use Vulkan when a Vulkan 1.2 driver is available; if an old GPU or iGPU cannot run it, CPU is a fallback (about a tenth of real time, not for daily use).' },
+    gsvCppDevice: { title: 'gsv.cpp device', vulkan: 'Vulkan (auto)', cpu: 'CPU (very slow)', description: 'Use Vulkan when a Vulkan 1.2 driver is available (auto lets gsv.cpp choose); on multi-GPU machines a specific GPU index can be selected (vulkan:N, passed as gsv_server --device; the list comes from gsv_server --list-devices); if an old GPU or iGPU cannot run it, CPU is a fallback (about a tenth of real time, not for daily use). Restart gsv.cpp to apply.' },
+    torchDevice: { title: 'PyTorch inference GPU', description: 'Only applies to the PyTorch GPU tiers (CUDA / ROCm): Auto uses the default CUDA card and the architecture-matched ROCm card; or pick a GPU index explicitly (CUDA sets CUDA_VISIBLE_DEVICES, ROCm sets HIP_VISIBLE_DEVICES). The CPU tier ignores this setting; restart the inference service to apply.' },
     softvoiceDir: { title: 'SoftVoice full runtime folder', description: 'Root of a complete runtime (with native-runtime.json, the native library (DLL on Windows / libqwen.dylib on macOS), Python and full Q8 models; a fixed-voice speech-only bundle is rejected; on Windows the path must be ASCII/English only). Empty uses the managed runtime downloaded by this plugin; on macOS Apple Silicon a one-click download is available once the archive is published, and a self-provided folder also works; when set, the folder is read-only and never written to.' },
+    softvoiceDevice: { title: 'SoftVoice inference device', description: 'Auto prefers an integrated GPU (or the first Vulkan/Metal device when none exists); or pick a device name explicitly (passed to worker --device; missing or duplicate names fail loudly without fallback). The list comes from the devices enumerated by the runtime; changing it reloads the SoftVoice worker.' },
     softvoiceRefPadFrames: { title: 'SoftVoice reference tail pad frames', description: 'Final reference frames repeated at the tail of reference codes (0–16, default 8; builtin 55→63 frames, 0 = baseline). Reloads the worker.' },
     softvoiceFlashAttention: { title: 'SoftVoice Flash Attention', description: 'Use Flash Attention in native inference (default on; false = baseline). If unsupported it fails startup with a clear message instead of silently downgrading.' },
     softvoiceCache: { title: 'SoftVoice utterance cache', description: 'In-memory cache for repeated lines with the same voice (8 MiB cap, default on); cache hits are excluded from RTF and cleared on voice switch/worker stop.' },
@@ -497,8 +540,9 @@ const TEXT = {
     speed: { title: 'Speech rate', description: '1 is the original rate.' },
     textLang: {
       title: 'Speech language',
-      description: 'Independent of the UI language. Chinese / Cantonese: reads the chat line as-is (the model must write colloquial Cantonese for the Cantonese option); English / Japanese: translates the chat line into that language first (the bubble text stays unchanged); Follow the text: no translation, the language is picked from each line (Cantonese markers → Cantonese, Han-only → Chinese, kana-only → Japanese, Hangul → Korean, Latin-only → English); lines mixing kana with Han, or Hangul with Han/kana, are passed to the runtime as-is for per-segment detection and synthesized in one go. SoftVoice supports Chinese / English / Japanese (zh/en/ja) only: explicit Cantonese or Korean is rejected; under Follow the text SoftVoice flattens each clause (kana → Japanese, Han → Chinese, Latin → English, Hangul rejected).',
+      description: 'Independent of the UI language. Chinese / Cantonese: reads the chat line as-is (the model must write colloquial Cantonese for the Cantonese option); English / Japanese / Korean / German / French / Spanish / Italian / Russian / Portuguese: translates the chat line into that language first (the bubble text stays unchanged); Follow the text: no translation, the language is picked from each line (Cantonese markers → Cantonese, Han-only → Chinese, kana-only → Japanese, Hangul → Korean, Latin-only → English); lines mixing kana with Han, or Hangul with Han/kana, are passed to the runtime as-is for per-segment detection and synthesized in one go. SoftVoice supports 10 speech languages (zh/en/ja/ko/de/fr/es/it/ru/pt); German/French/Spanish/Italian/Russian/Portuguese work only as explicit choices and are not guessed by Follow the text; when selected the plugin translates for them (Latin-script source text is treated as already in a Latin target language and not translated twice), and falls back to the source language when no translation model is configured or translation fails. Cantonese (yue) is still unsupported. PyTorch / gsv.cpp / cloud still support auto/zh/yue/en/ja (plus per-line ko); de/fr/es/it/ru/pt are SoftVoice-only.',
       auto: 'Follow the text (no translation)', zh: 'Chinese (read as-is)', yue: 'Cantonese (read as-is)', en: 'English (translate first)', ja: '日本語 (translate first)',
+      ko: '한국어 (translate first)', de: 'Deutsch (translate first)', fr: 'Français (translate first)', es: 'Español (translate first)', it: 'Italiano (translate first)', ru: 'Русский (translate first)', pt: 'Português (translate first)',
     },
     translateEndpoint: { title: 'Translation API URL', description: 'Base URL of an OpenAI-compatible API (e.g. https://api.deepseek.com/v1). Used to translate the chat line before speaking when the speech language asks for translation; empty reads the text as-is.' },
     translateApiKeySecret: { title: 'Translation key variable', description: 'Name of the variable in the deployment .env (e.g. DEEPSEEK_API_KEY), not the key itself; empty sends no auth header.' },
@@ -528,10 +572,12 @@ const TEXT = {
     outputDevice: { title: 'Output device', description: 'Empty follows the current Windows default output and reopens after headset / Bluetooth changes; a device name pins it.', system: 'System default' },
     audioBackend: { title: 'Audio backend', auto: 'Auto (WASAPI first)', wasapi: 'WASAPI', directsound: 'DirectSound', system: 'System player (safe mode)', description: 'Which audio interface plays the voice here. Auto tries WASAPI first and falls back to DirectSound when it finds no device, cannot open one, or the stream stops right after opening; on some machines WASAPI opens a stream but stays silent, so pick DirectSound by hand. **When the sound driver crashes the whole app (a native fault inside RtAudio), pick "System player"**: it never loads audify and writes each line to a WAV for the system to play (SoundPlayer on Windows, afplay on macOS). The cost is a few dozen milliseconds per line and cutting by terminating the player process. Takes effect on the next line.' },
     playbackLead: { title: 'Playback pre-buffer ratio', description: 'Only applies when local synthesis is slower than playback: wait until this fraction of the estimated line duration is buffered before starting, smoothing the stutter on CPU / iGPU tiers. 0 keeps the old "play the first chunk immediately" behaviour. When left at 0 and never adjusted manually, CPU / iGPU PyTorch defaults to 0.4; the GPU tier stays at 0. Skipped automatically when synthesis is faster than playback, and capped at 2.4 s so the bubble never runs ahead of the voice.' },
+    playbackMode: { title: 'Playback strategy', auto: 'Auto (per-engine defaults)', continuous: 'Prefer continuous (buffer first)', early: 'Prefer low latency (first chunk plays)', description: 'Unified start-buffer policy for local streaming engines (PyTorch / gsv.cpp / SoftVoice): Auto keeps each engine default (PyTorch adaptive, gsv.cpp 800 ms, SoftVoice no pre-buffer); Prefer continuous buffers some audio before starting to avoid underruns (SoftVoice ~800 ms, gsv.cpp at least 800 ms, PyTorch based on measured duration); Prefer low latency plays the first chunk immediately. Whole-line engines (cloud, PyTorch with streaming off / ROCm, system player) are always whole-line buffered and ignore this policy.' },
     recommendHints: { title: 'Show engine recommendation', description: 'Shows a recommendation line next to the engine dropdown on the Voice page, explaining why local / gsv.cpp / cloud is suggested. "Don\'t remind me again" next to it hides the line permanently; reopen this option to restore it. On by default.' },
     gsvLeadMs: { title: 'gsv playback pre-buffer (ms)', description: 'gsv.cpp only: its stream arrives in bursts, so buffer this many milliseconds before playback starts to smooth the gaps; 0 plays the first chunk immediately. Default 800. Runs in parallel with the bubble wait, so pet speech is not delayed further; the first sound may start up to this much later.' },
     autoStart: { title: 'Start the inference server with Cortico', description: 'On warms up the local inference server with Coopanion. Off skips the warm-up to save VRAM, but panel previews, pet speech and the local voice API still start it on demand. A manual Stop is never overridden.' },
     idle: { title: 'Stop when idle', description: 'Stops the local inference server after this many minutes without speech, freeing VRAM and RAM; the next line reloads it (usually ten-odd seconds on GPU). 0 keeps it running. Local server only. A manual Stop is never restarted, including by the pet.' },
+    lowMemory: { title: 'Sleep when memory is low (MiB)', description: 'When available system memory drops below this value (MiB), stops the local inference server (PyTorch / gsv.cpp / SoftVoice) to free resources; the next line restarts it on demand. 0 disables it (default). Local server only; never interrupts a line that is playing or queued.' },
     serverUrl: { title: 'Existing GPT-SoVITS address', description: 'Connects to this api_v2 server instead of starting one here; nothing is downloaded.' },
     runtimeDir: { title: 'Own runtime directory', description: 'A GPT-SoVITS directory with runtime/ and api_v2.py (Python at runtime\\python.exe on Windows, runtime/bin/python3 on macOS); use an ASCII/English path — paths with Chinese characters show a global warning in the panel; the runtime is not downloaded.' },
     promptLanguage: { title: 'Prompt language' },
@@ -575,15 +621,38 @@ export function audioBackendOptions(language: Language, platform: Platform = pro
 export const promptLanguageOptions = (): Array<{ value: string; label: string }> =>
   [{ value: 'zh', label: '中文' }, { value: 'en', label: 'English' }];
 
-export function textLanguageOptions(language: Language): Array<{ value: string; label: string }> {
+export type TextLanguageScope = 'base' | 'softvoice' | 'all';
+
+/**
+ * 语音语言下拉选项，按当前引擎能力过滤：
+ * - base：PyTorch / gsv.cpp（auto/zh/yue/en/ja）；
+ * - softvoice：SoftVoice 10 种（不含 yue）；
+ * - all：并集（定义层默认；云端或通用配置页用）。
+ */
+export function textLanguageOptions(language: Language, scope: TextLanguageScope = 'base'): Array<{ value: string; label: string }> {
   const t = pick(language, TEXT).textLang;
-  return [
-    { value: 'auto', label: t.auto },
+  const auto = { value: 'auto', label: t.auto };
+  const base = [
     { value: 'zh', label: t.zh },
     { value: 'yue', label: t.yue },
     { value: 'en', label: t.en },
     { value: 'ja', label: t.ja },
   ];
+  if (scope === 'base') return [auto, ...base];
+  const softvoice = [
+    { value: 'zh', label: t.zh },
+    { value: 'en', label: t.en },
+    { value: 'ja', label: t.ja },
+    { value: 'ko', label: t.ko },
+    { value: 'de', label: t.de },
+    { value: 'fr', label: t.fr },
+    { value: 'es', label: t.es },
+    { value: 'it', label: t.it },
+    { value: 'ru', label: t.ru },
+    { value: 'pt', label: t.pt },
+  ];
+  if (scope === 'softvoice') return [auto, ...softvoice];
+  return [auto, ...base, ...softvoice.filter((o) => !base.some((b) => b.value === o.value))];
 }
 
 export const systemDeviceLabel = (language: Language): string => pick(language, TEXT).outputDevice.system;
@@ -643,6 +712,7 @@ export function configGroups(language: Language): ConfigGroup[] {
           [`${K}.outputDevice`]: { type: 'string', title: t.outputDevice.title, description: t.outputDevice.description, 'x-options': DEVICE_OPTIONS, 'x-hot': true },
           [`${K}.audioBackend`]: { type: 'string', title: t.audioBackend.title, description: t.audioBackend.description, enum: [...AUDIO_BACKEND_VALUES], 'x-options': AUDIO_BACKEND_OPTIONS, 'x-hot': true },
           [`${K}.playbackLead`]: { type: 'number', title: t.playbackLead.title, description: t.playbackLead.description, minimum: 0, maximum: PLAYBACK_LEAD_MAX, multipleOf: .01, 'x-hot': true },
+          [`${K}.playbackMode`]: { type: 'string', title: t.playbackMode.title, description: t.playbackMode.description, 'x-options': PLAYBACK_MODE_OPTIONS, 'x-hot': true },
           [`${K}.recommendHints`]: { type: 'boolean', title: t.recommendHints.title, description: t.recommendHints.description, 'x-hot': true },
           [`${K}.gsvLeadMs`]: { type: 'number', title: t.gsvLeadMs.title, description: t.gsvLeadMs.description, minimum: 0, maximum: GSV_LEAD_MAX_MS, multipleOf: 100, 'x-hot': true },
           [`${K}.saveAudio`]: { type: 'boolean', title: t.saveAudio.title, description: t.saveAudio.description, 'x-hot': true },
@@ -694,14 +764,16 @@ export function configGroups(language: Language): ConfigGroup[] {
           },
           [`${K}.gsvCppDir`]: { type: 'string', title: t.gsvCppDir.title, description: t.gsvCppDir.description, 'x-path': { kind: 'directory' }, 'x-hot': true },
           [`${K}.gsvCppUrl`]: { type: 'string', title: t.gsvCppUrl.title, description: t.gsvCppUrl.description, 'x-hot': true },
-          [`${K}.gsvCppDevice`]: { type: 'string', title: t.gsvCppDevice.title, description: t.gsvCppDevice.description, enum: ['vulkan', 'cpu'], 'x-hot': true },
+          [`${K}.gsvCppDevice`]: { type: 'string', title: t.gsvCppDevice.title, description: t.gsvCppDevice.description, 'x-options': GSV_DEVICE_OPTIONS, 'x-hot': true },
           [`${K}.softvoiceDir`]: { type: 'string', title: t.softvoiceDir.title, description: t.softvoiceDir.description, 'x-path': { kind: 'directory' }, 'x-hot': true },
+          [`${K}.softvoiceDevice`]: { type: 'string', title: t.softvoiceDevice.title, description: t.softvoiceDevice.description, 'x-options': SOFTVOICE_DEVICE_OPTIONS, 'x-hot': true },
           [`${K}.softvoiceRefPadFrames`]: { type: 'number', title: t.softvoiceRefPadFrames.title, description: t.softvoiceRefPadFrames.description, minimum: SOFTVOICE_PAD_MIN, maximum: SOFTVOICE_PAD_MAX, multipleOf: 1, 'x-hot': true },
           [`${K}.softvoiceFlashAttention`]: { type: 'boolean', title: t.softvoiceFlashAttention.title, description: t.softvoiceFlashAttention.description, 'x-hot': true },
           [`${K}.softvoiceCache`]: { type: 'boolean', title: t.softvoiceCache.title, description: t.softvoiceCache.description, 'x-hot': true },
           [`${K}.softvoiceGateMode`]: { type: 'string', title: t.softvoiceGateMode.title, description: t.softvoiceGateMode.description, enum: [...SOFTVOICE_GATE_VALUES], 'x-hot': true },
           [`${K}.softvoiceHeadTrimMs`]: { type: 'number', title: t.softvoiceHeadTrimMs.title, description: t.softvoiceHeadTrimMs.description, minimum: SOFTVOICE_HEAD_TRIM_MIN, maximum: SOFTVOICE_HEAD_TRIM_MAX, multipleOf: 1, 'x-hot': true },
           [`${K}.tier`]: { type: 'string', title: t.tier.title, description: t.tier.description, 'x-options': TIER_OPTIONS, 'x-hot': true },
+          [`${K}.torchDevice`]: { type: 'string', title: t.torchDevice.title, description: t.torchDevice.description, 'x-options': TORCH_DEVICE_OPTIONS, 'x-hot': true },
           [`${K}.maxVramGb`]: { type: 'number', title: t.maxVramGb.title, description: t.maxVramGb.description, minimum: 0, maximum: VRAM_CAP_MAX_GB, multipleOf: 1, 'x-hot': true },
           // 也写一份 enum：有的渲染器只认 enum 才画下拉，光有 x-options 会退化成一个手填的输入框。
           [`${K}.voiceModel`]: {
@@ -714,6 +786,7 @@ export function configGroups(language: Language): ConfigGroup[] {
           },
           [`${K}.autoStart`]: { type: 'boolean', title: t.autoStart.title, 'x-hot': true },
           [`${K}.idleMinutes`]: { type: 'number', title: t.idle.title, description: t.idle.description, minimum: 0, multipleOf: 1, 'x-hot': true },
+          [`${K}.lowMemorySleepMiB`]: { type: 'number', title: t.lowMemory.title, description: t.lowMemory.description, minimum: 0, maximum: 65536, multipleOf: 1, 'x-hot': true },
           [`${K}.serverUrl`]: { type: 'string', title: t.serverUrl.title, description: t.serverUrl.description, 'x-hot': true },
           [`${K}.runtimeDir`]: { type: 'string', title: t.runtimeDir.title, description: t.runtimeDir.description, 'x-hot': true },
         },

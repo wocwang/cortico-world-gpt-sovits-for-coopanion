@@ -25,7 +25,7 @@ interface RtAudioLike {
     frameSize: number,
     streamName: string,
     inputCallback: null,
-    frameOutputCallback: null,
+    frameOutputCallback: (() => void) | null,
   ): void;
   closeStream(): void;
   start(): void;
@@ -370,8 +370,17 @@ export class Player {
   /** 系统播放器：排着的临时 WAV 与它的时长。 */
   private sysQueue: Array<{ file: string; ms: number }> = [];
   private sysSeq = 0;
+  /** RtAudio 逐帧消费回调的等待队列：与写入的每一帧一一对应；null 占位表示该帧不需要通知。 */
+  private frameWaiters: Array<(() => void) | null> | null = null;
+  /** 还没轮到一个完整帧的首帧回调（写进去全是尾巴时带到下一次 write/flush）。 */
+  private pendingFrameCb: (() => void) | undefined;
 
   constructor(private readonly opts: PlayerOptions) {}
+
+  /** 当前输出流有 RtAudio 逐帧消费回调：可等首帧真正交给设备再放行，而不是只靠队列时长估算。 */
+  get hasFramePlayback(): boolean {
+    return !this.systemMode() && this.frameWaiters !== null;
+  }
 
   /** 系统播放器：macOS 一直用；Windows 选了「系统播放器」后端时用（绕开 RtAudio 原生崩溃）。 */
   private systemMode(): boolean {
@@ -404,7 +413,7 @@ export class Player {
    * 排在已写入的音频后面播放。采样率或设备变了时等前面播完再重开流。
    * 返回这段 PCM 写进去之后还要多久才轮到它出声（毫秒），给气泡对齐首声用。
    */
-  async write(sampleRate: number, raw: Buffer, gain = 1): Promise<number> {
+  async write(sampleRate: number, raw: Buffer, gain = 1, onFirstFrame?: () => void): Promise<number> {
     const pcm = applyGain(raw, gain);
     // 系统播放器：先攒着，`flush()` 时整段落盘交出去，避免几十毫秒一个进程。
     if (this.systemMode()) {
@@ -421,6 +430,7 @@ export class Player {
     }
     if (!this.rt) await this.open(sampleRate, device);
     const rt = this.rt!;
+    if (onFirstFrame && !this.pendingFrameCb) this.pendingFrameCb = onFirstFrame;
     try {
       rt.outputVolume = Math.max(0, Math.min(1, this.opts.volume()));
       const now = Date.now();
@@ -428,7 +438,21 @@ export class Player {
       const startsIn = Math.max(0, this.endsAt - now);
       const buf = this.carry.length ? Buffer.concat([this.carry, pcm]) : pcm;
       const whole = buf.length - (buf.length % this.frameBytes);
-      for (let at = 0; at < whole; at += this.frameBytes) rt.write(upmix(buf.subarray(at, at + this.frameBytes), this.channels));
+      let frameCb = this.pendingFrameCb;
+      this.pendingFrameCb = undefined;
+      for (let at = 0; at < whole; at += this.frameBytes) {
+        rt.write(upmix(buf.subarray(at, at + this.frameBytes), this.channels));
+        if (this.frameWaiters) {
+          if (frameCb) {
+            const cb = frameCb;
+            frameCb = undefined;
+            this.frameWaiters.push(() => { cb(); });
+          } else {
+            this.frameWaiters.push(null);
+          }
+        }
+      }
+      if (frameCb) this.pendingFrameCb = frameCb;
       this.carry = Buffer.from(buf.subarray(whole));
       this.endsAt = Math.max(this.endsAt, now) + (whole / 2 / sampleRate) * 1000;
       return startsIn;
@@ -449,11 +473,17 @@ export class Player {
       this.enqueueSystem(pcm, this.rate);
       return startsIn;
     }
-    if (!this.rt || !this.carry.length) return 0;
+    if (!this.rt || !this.carry.length) {
+      if (!this.carry.length) this.pendingFrameCb = undefined;
+      return 0;
+    }
     const frame = Buffer.alloc(this.frameBytes);
     this.carry.copy(frame);
+    const frameCb = this.pendingFrameCb;
+    this.pendingFrameCb = undefined;
     try {
       this.rt.write(upmix(frame, this.channels));
+      if (this.frameWaiters) this.frameWaiters.push(frameCb ? () => { frameCb(); } : null);
     } catch (err) {
       this.close();
       throw new Error(`写入音频输出失败：${err instanceof Error ? err.message : String(err)}。已关闭输出流，下一句会重新打开。`);
@@ -482,6 +512,8 @@ export class Player {
       return;
     }
     this.carry = Buffer.alloc(0);
+    this.frameWaiters = null;
+    this.pendingFrameCb = undefined;
     if (!this.rt) return;
     try { if (this.rt.isStreamOpen()) this.rt.closeStream(); } catch (err) { this.opts.log.warn('关闭输出流失败', { err: String(err) }); }
     this.rt = null;
@@ -660,6 +692,7 @@ export class Player {
         deviceId: number;
         channels: number;
         fellBack: boolean;
+        waiters: Array<(() => void) | null>;
       } | null = null;
       // 蓝牙刚连上时设备可能还没就绪：枚举为空 / 开流失败都等 300 ms 再试一次。
       for (let attempt = 0; attempt < 2 && !opened; attempt++) {
@@ -704,10 +737,16 @@ export class Player {
           deviceId = resolved;
         }
         const channels = Math.min(2, Math.max(1, devices.find((d) => d.id === deviceId)?.outputChannels ?? 2));
+        const waiters: Array<(() => void) | null> = [];
+        const frameOutput = (): void => {
+          const cb = waiters.shift();
+          if (!cb) return;
+          try { cb(); } catch (err) { this.opts.log.warn('首帧回调处理失败', { err: String(err) }); }
+        };
         try {
-          rt.openStream({ deviceId, nChannels: channels, firstChannel: 0 }, null, audify.RtAudioFormat.RTAUDIO_SINT16, sampleRate, frameSize, 'cortico-gpt-sovits', null, null);
+          rt.openStream({ deviceId, nChannels: channels, firstChannel: 0 }, null, audify.RtAudioFormat.RTAUDIO_SINT16, sampleRate, frameSize, 'cortico-gpt-sovits', null, frameOutput);
           rt.start();
-          opened = { rt, devices, deviceId, channels, fellBack: Boolean(device) && !wanted };
+          opened = { rt, devices, deviceId, channels, fellBack: Boolean(device) && !wanted, waiters };
         } catch (err) {
           lastReason = `${candidate.label}：打不开「${devices.find((d) => d.id === deviceId)?.name ?? deviceId}」（${String(err)}）`;
           try { if (rt.isStreamOpen()) rt.closeStream(); } catch { /* 已断开 */ }
@@ -718,7 +757,7 @@ export class Player {
         reasons.push(lastReason || `${candidate.label}：打不开输出设备`);
         continue;
       }
-      const { rt, devices, deviceId, channels, fellBack } = opened;
+      const { rt, devices, deviceId, channels, fellBack, waiters } = opened;
       // 开流 + start 都成功也可能是「假成功」：issue #8 的机器上 WASAPI 约 100 ms 内自己停掉，
       // 看起来一切正常但没有声音。写**正好一帧**静音等 120 ms 再查 isStreamRunning，就能把这类机器挑出来。
       if (typeof rt.isStreamRunning === 'function') {
@@ -726,6 +765,7 @@ export class Player {
         let running = true;
         try {
           rt.write(Buffer.alloc(oneFrameBytes(frameSize, channels)));
+          waiters.push(null);
           await new Promise((done) => setTimeout(done, 120));
           running = rt.isStreamRunning();
         } catch (err) {
@@ -750,6 +790,8 @@ export class Player {
       this.frameBytes = frameSize * 2;
       this.channels = channels;
       this.endsAt = 0;
+      this.frameWaiters = waiters;
+      this.pendingFrameCb = undefined;
       if (fellBack) this.opts.log.warn('配置的输出设备不在列表里，改用系统默认', { device });
       this.opts.log.info(`音频输出已打开：${candidate.label}`, { devices: devices.length, device: devices.find((d) => d.id === deviceId)?.name ?? deviceId });
       return;

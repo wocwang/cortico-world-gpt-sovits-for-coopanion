@@ -1,16 +1,25 @@
 /**
- * 语音翻译：`textLang` 选 en/ja/ko 时，合成前把文字整段翻译成目标语言——送进 GPT-SoVITS 后，
- * 切句由服务端的 `cut5` 在译文上做（先翻译、再切短句）。
+ * 语音翻译：`textLang` 选可翻译目标语言（en/ja/ko 以及仅 SoftVoice 可选的 de/fr/es/it/ru/pt）时，
+ * 合成前把文字整段翻译成目标语言——切句在译文上做（先翻译、再切短句）。
  *
  * 走 OpenAI 兼容的 `POST {endpoint}/chat/completions`。除「未配置」由调用方判断外，
- * 任何失败都返回 `null`，调用方回退按原文合成（与没有翻译时的旧行为一致）。
+ * 任何失败都返回 `null`，调用方回退按原文合成（并以原文语言送入引擎）。
  */
 import type { Logger } from 'cortico/core/types.ts';
 
 /** 翻译目标的语言代码（与 SpeechLang 的可翻译子集一致）。 */
-export type TranslateLang = 'en' | 'ja' | 'ko';
+export type TranslateLang = 'en' | 'ja' | 'ko' | 'de' | 'fr' | 'es' | 'it' | 'ru' | 'pt';
 
-const TARGET_NAME: Record<TranslateLang, string> = { en: 'English', ja: '日本語', ko: '한국어' };
+export const TRANSLATE_LANGS: readonly TranslateLang[] = ['en', 'ja', 'ko', 'de', 'fr', 'es', 'it', 'ru', 'pt'];
+
+export function isTranslateLang(value: unknown): value is TranslateLang {
+  return typeof value === 'string' && (TRANSLATE_LANGS as readonly string[]).includes(value);
+}
+
+const TARGET_NAME: Record<TranslateLang, string> = {
+  en: 'English', ja: '日本語', ko: '한국어', de: 'Deutsch', fr: 'Français',
+  es: 'Español', it: 'Italiano', ru: 'Русский', pt: 'Português',
+};
 
 export interface TranslateConfig {
   /** OpenAI 兼容接口基址，如 `https://api.deepseek.com/v1`。 */
@@ -49,14 +58,14 @@ export async function translateTo(text: string, target: TranslateLang, cfg: Tran
       signal: AbortSignal.timeout(TRANSLATE_TIMEOUT_MS),
     });
     if (!res.ok) {
-      log.warn('GPT-SoVITS 翻译模型返回错误，按原文合成', { status: res.status, url });
+      log.warn('语音翻译模型返回错误，按原文合成', { status: res.status, url });
       return null;
     }
     const data = (await res.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
     const out = String(data?.choices?.[0]?.message?.content ?? '').trim();
     return out || null;
   } catch (err) {
-    log.warn('GPT-SoVITS 翻译失败，按原文合成', { err: String(err), url });
+    log.warn('语音翻译失败，按原文合成', { err: String(err), url });
     return null;
   }
 }

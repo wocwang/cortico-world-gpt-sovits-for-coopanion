@@ -3,7 +3,7 @@
  * 与 fast（pad=8/FA=true/8 MiB 缓存）的 firstMs 与 onsetMs。
  *
  *   pnpm bench:softvoice -- --runtime "D:\CoopanionVoice\runtime" [--voice-pack <包目录>]
- *     [--lang zh|en|ja] [--count 12] [--rounds 1]
+ *     [--lang zh|en|ja|ko|de|fr|es|it|ru|pt] [--count 12] [--rounds 1]
  *
  * 口径与 softvoice-stream 对齐：firstMs = 首块到达；onsetMs = 首块到达 + 输出 PCM 首个
  * |s16| > 327（约 1% 满幅）的偏移；缓存命中单独统计、不计入中位数。
@@ -20,12 +20,13 @@ const arg = (name, fallback = '') => {
 };
 const runtime = arg('--runtime', process.env.SOFTVOICE_RUNTIME || '').trim();
 if (!runtime || !existsSync(runtime)) {
-  console.error('用法: pnpm bench:softvoice -- --runtime <SoftVoice 完整运行时目录> [--voice-pack <音色包目录>] [--lang zh|en|ja] [--count 12] [--rounds 1]');
+  console.error('用法: pnpm bench:softvoice -- --runtime <SoftVoice 完整运行时目录> [--voice-pack <音色包目录>] [--lang zh|en|ja|ko|de|fr|es|it|ru|pt] [--count 12] [--rounds 1]');
   process.exit(2);
 }
 const voicePack = arg('--voice-pack').trim() || null;
 const langArg = arg('--lang', 'zh').trim().toLowerCase();
-const lang = langArg === 'en' || langArg === 'ja' ? langArg : 'zh';
+const BENCH_LANGS = ['zh', 'en', 'ja', 'ko', 'de', 'fr', 'es', 'it', 'ru', 'pt'];
+const lang = BENCH_LANGS.includes(langArg) ? langArg : 'zh';
 const count = Math.max(1, Number(arg('--count', '12')) || 12);
 const rounds = Math.max(1, Math.min(4, Number(arg('--rounds', '1')) || 1));
 
@@ -34,6 +35,13 @@ const lines = {
   zh: Array.from({ length: count }, (_, i) => `第${i + 1}句用于测试轻核语音起音速度，请自然朗读。`),
   en: Array.from({ length: count }, (_, i) => `Line ${i + 1} checks how quickly the local voice starts speaking in English.`),
   ja: Array.from({ length: count }, (_, i) => `これは起音の速さを確かめるための${i + 1}番目の短い文です。`),
+  ko: Array.from({ length: count }, (_, i) => `${i + 1}번째 문장입니다. 현지 목소리의 시작 속도를 확인해 봅니다.`),
+  de: Array.from({ length: count }, (_, i) => `Satz ${i + 1} prüft, wie schnell die lokale Stimme auf Deutsch beginnt.`),
+  fr: Array.from({ length: count }, (_, i) => `Phrase ${i + 1} vérifie la vitesse de démarrage de la voix locale en français.`),
+  es: Array.from({ length: count }, (_, i) => `La frase ${i + 1} comprueba la rapidez con la que la voz local empieza en español.`),
+  it: Array.from({ length: count }, (_, i) => `La frase ${i + 1} verifica quanto rapidamente inizia la voce locale in italiano.`),
+  ru: Array.from({ length: count }, (_, i) => `Фраза ${i + 1} проверяет, как быстро локальный голос начинает говорить по-русски.`),
+  pt: Array.from({ length: count }, (_, i) => `A frase ${i + 1} verifica a rapidez com que a voz local começa em português.`),
 };
 const sentences = lines[lang];
 

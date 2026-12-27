@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { backendCandidates, effectivePlaybackLead, findDeviceByName, LEAD_CAP_MS, listOutputDevices, normalizeAudioBackend, normalizeDeviceName, oneFrameBytes, PLAYBACK_LEAD_CPU_DEFAULT, playbackLeadMs, probeVerdict, resolveDefaultDevice } from '../src/player.ts';
+import { backendCandidates, effectivePlaybackLead, findDeviceByName, LEAD_CAP_MS, listOutputDevices, normalizeAudioBackend, normalizeDeviceName, oneFrameBytes, PLAYBACK_LEAD_CPU_DEFAULT, Player, playbackLeadMs, probeVerdict, resolveDefaultDevice } from '../src/player.ts';
 
 describe('音频后端回退', () => {
   it('自动档先 WASAPI，再 DirectSound', () => {
@@ -143,5 +143,71 @@ describe('播放预缓冲门槛', () => {
   it('比例非法时退回关闭', () => {
     expect(playbackLeadMs({ ratio: -1, ...slow })).toBe(0);
     expect(playbackLeadMs({ ratio: 1.5, ...slow })).toBe(0);
+  });
+});
+
+describe('RtAudio 真首帧回调', () => {
+  const log = { info: () => {}, warn: () => {} };
+  class FakeRt {
+    outputVolume = 1;
+    frameCb: (() => void) | null = null;
+    framesWritten = 0;
+    openStream(_out: unknown, _in: null, _fmt: number, _rate: number, _frame: number, _name: string, _inCb: null, frameOutputCallback: (() => void) | null): void {
+      this.frameCb = frameOutputCallback;
+    }
+    closeStream(): void {}
+    isStreamOpen(): boolean { return true; }
+    start(): void {}
+    stop(): void {}
+    isStreamRunning(): boolean { return true; }
+    write(): void { this.framesWritten += 1; }
+    getDevices() { return [{ id: 1, name: 'Fake', outputChannels: 2 }]; }
+    getDefaultOutputDevice() { return 1; }
+    fire(): void { this.frameCb?.(); }
+  }
+  const setup = (): { player: Player; rts: FakeRt[] } => {
+    const rts: FakeRt[] = [];
+    const player = new Player({
+      device: () => '', backend: () => 'wasapi', volume: () => 1, log: log as never,
+    });
+    (player as unknown as { audify: unknown }).audify = {
+      RtAudio: class extends FakeRt { constructor() { super(); rts.push(this); } },
+      RtAudioFormat: { RTAUDIO_SINT16: 0x2 },
+      RtAudioApi: { WINDOWS_WASAPI: 7, WINDOWS_DS: 8 },
+    };
+    return { player, rts };
+  };
+
+  it.skipIf(process.platform === 'darwin')('首帧回调只在音频帧被设备消费后触发（跳过开流探测帧），多帧 FIFO', async () => {
+    const { player, rts } = setup();
+    let fired = 0;
+    // 24 kHz * 40 ms = 960 samples/帧；单声道 16-bit = 1920 字节/帧；写 2 帧
+    await player.write(24_000, Buffer.alloc(1920 * 2), 1, () => { fired += 1; });
+    expect(player.hasFramePlayback).toBe(true);
+    const rt = rts[0]!;
+    expect(rt.framesWritten).toBe(3); // 1 probe + 2 audio frames
+    rt.fire(); // 开流探测的静音帧
+    expect(fired).toBe(0);
+    rt.fire(); // 音频第 1 帧
+    expect(fired).toBe(1);
+    rt.fire(); // 音频第 2 帧
+    expect(fired).toBe(1);
+    player.close();
+    expect(player.hasFramePlayback).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'darwin')('不足一帧的尾巴在 flush 时挂上首帧回调', async () => {
+    const { player, rts } = setup();
+    let fired = 0;
+    await player.write(24_000, Buffer.alloc(100), 1, () => { fired += 1; });
+    const rt = rts[0]!;
+    expect(rt.framesWritten).toBe(1); // 只有探测帧，100 字节先留在 carry
+    player.flush();
+    expect(rt.framesWritten).toBe(2);
+    rt.fire(); // 探测帧
+    expect(fired).toBe(0);
+    rt.fire(); // flush 出来的音频帧
+    expect(fired).toBe(1);
+    player.close();
   });
 });

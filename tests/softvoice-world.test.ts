@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { GPT_SOVITS_DEFAULTS, type GptSovitsConfigSection } from '../src/config.ts';
 import { stateWords } from '../src/i18n.ts';
 import { parseWavHeader } from '../src/synth.ts';
@@ -17,6 +17,7 @@ const tempDir = (prefix: string): string => {
 afterAll(() => {
   // 临时目录不在测试断言范围；交给系统临时目录清理即可（与现有测试一致）。
 });
+afterEach(() => { vi.unstubAllGlobals(); });
 
 function runtimeDir(opts: { speechOnly?: boolean } = {}): string {
   const root = tempDir('sf-world-rt-');
@@ -199,6 +200,8 @@ describe('SoftVoice world 状态与生命周期', () => {
 
     cfg.textLang = 'yue';
     expect(w.panelState().softvoice.languageUnsupported).toBe('yue');
+    cfg.textLang = 'ko';
+    expect(w.panelState().softvoice.languageUnsupported).toBeNull();
     cfg.textLang = 'zh';
     cfg.softvoiceDir = '';
     const noRuntime = w.panelState();
@@ -251,6 +254,42 @@ describe('SoftVoice world 状态与生命周期', () => {
     expect(w.panelState().softvoice.server.phase).toBe('stopped');
   });
 
+  it('SoftVoice 设备显式选择写入配置并随 spec 传入 worker；面板回显设备与实际值', async () => {
+    const root = runtimeDir();
+    const { w, cfg, fake } = world((c) => { c.softvoiceDir = root; });
+    (fake as unknown as { snapshot: () => unknown }).snapshot = () => ({
+      ...fake.st,
+      health: {
+        device: 'NVIDIA GeForce RTX 4060',
+        devices: [{ index: 0, name: 'NVIDIA GeForce RTX 4060', kind: 'discrete' }],
+      },
+      tail: [],
+    });
+    await w.invoke('voice', 'softvoiceSetDevice', ['NVIDIA GeForce RTX 4060']);
+    expect(cfg.softvoiceDevice).toBe('NVIDIA GeForce RTX 4060');
+    const st = w.panelState().softvoice;
+    expect(st.deviceSelected).toBe('NVIDIA GeForce RTX 4060');
+    expect(st.deviceActual).toBe('NVIDIA GeForce RTX 4060');
+    expect(st.devices).toEqual([{ index: 0, name: 'NVIDIA GeForce RTX 4060', kind: 'discrete' }]);
+    await w.invoke('voice', 'start', []);
+    await waitFor(() => fake.startCalls === 1 && w.panelState().softvoice.server.phase === 'ready');
+    expect(fake.spec[0]).toMatchObject({ device: 'NVIDIA GeForce RTX 4060' });
+  });
+
+  it('PyTorch 显式显卡选择写入配置并通过 panelState 回显；CPU 档不适用', async () => {
+    const { w, cfg } = world((c) => {
+      c.localBackend = 'torch';
+      c.tier = 'cuda';
+    });
+    await w.invoke('voice', 'setTorchDevice', ['1']);
+    expect(cfg.torchDevice).toBe('1');
+    expect(w.panelState().torchDevice.selected).toBe('1');
+    await w.invoke('voice', 'setTorchDevice', ['bad']);
+    expect(cfg.torchDevice).toBe('');
+    cfg.tier = 'cpu';
+    expect(w.panelState().torchDevice).toMatchObject({ selected: '', devices: [] });
+  });
+
   it('闲置休眠停 worker，下一句可重新拉起；trainerGate 拒绝训练', async () => {
     const root = runtimeDir();
     const { w, fake, cfg } = world((c) => {
@@ -297,6 +336,149 @@ describe('SoftVoice world 状态与生命周期', () => {
     cfg.saveDir = 'D:\\中文\\saved';
     cfg.voice.audio = 'D:\\中文\\ref.wav';
     expect(w.panelState().pathWarnings.map((x) => x.target)).toEqual(['runtimeDir', 'gsvCppDir', 'softvoiceDir']);
+  });
+
+  it('低内存自动休眠：低于阈值且空闲时停掉 SoftVoice，标记原因并可被下一句唤醒清除', async () => {
+    const { w, cfg, fake } = readyWorld();
+    cfg.lowMemorySleepMiB = 2048;
+    const logs: string[] = [];
+    (w as unknown as { log: unknown }).log = { info: (...a: unknown[]) => logs.push(String(a[0])), warn: () => {} };
+    const maybeSleep = (w as unknown as { maybeSleepForLowMemory: (bytes?: number) => Promise<boolean> }).maybeSleepForLowMemory.bind(w);
+    expect(await maybeSleep(4096 * 1024 * 1024)).toBe(false);
+    expect(w.panelState().sleepReason).toBeNull();
+    expect(fake.stopCalls).toBe(0);
+    expect(await maybeSleep(1024 * 1024 * 1024)).toBe(true);
+    expect(fake.stopCalls).toBeGreaterThan(0);
+    expect(w.panelState().sleepReason).toBe('low-memory');
+    expect(logs.some((m) => m.includes('可用内存低于阈值'))).toBe(true);
+    expect(w.envPromptVars()['sovits.state']).toContain('可用内存低');
+    await w.invoke('voice', 'start', []);
+    await waitFor(() => w.panelState().softvoice.server.phase === 'ready');
+    expect(w.panelState().sleepReason).toBeNull();
+  });
+
+  it('低内存自动休眠：阈值 0 / 云端 / 忙碌时不触发', async () => {
+    const off = readyWorld();
+    off.cfg.lowMemorySleepMiB = 0;
+    const sleepOff = (off.w as unknown as { maybeSleepForLowMemory: (bytes?: number) => Promise<boolean> }).maybeSleepForLowMemory.bind(off.w);
+    expect(await sleepOff(0)).toBe(false);
+    expect(off.fake.stopCalls).toBe(0);
+
+    const cloud = world((c) => { c.ttsEngine = 'cloud'; c.lowMemorySleepMiB = 2048; });
+    const sleepCloud = (cloud.w as unknown as { maybeSleepForLowMemory: (bytes?: number) => Promise<boolean> }).maybeSleepForLowMemory.bind(cloud.w);
+    expect(await sleepCloud(0)).toBe(false);
+
+    const busy = readyWorld();
+    busy.cfg.lowMemorySleepMiB = 2048;
+    const sleepBusy = (busy.w as unknown as { maybeSleepForLowMemory: (bytes?: number) => Promise<boolean> }).maybeSleepForLowMemory.bind(busy.w);
+    const priv = busy.w as unknown as { pumping: boolean; current: AbortController | null; queue: unknown[] };
+    priv.pumping = true;
+    expect(await sleepBusy(0)).toBe(false);
+    priv.pumping = false;
+    priv.current = new AbortController();
+    expect(await sleepBusy(0)).toBe(false);
+    priv.current = null;
+    priv.queue.push({});
+    expect(await sleepBusy(0)).toBe(false);
+    priv.queue.length = 0;
+    expect(busy.fake.stopCalls).toBe(0);
+    expect(busy.w.panelState().sleepReason).toBeNull();
+  });
+
+  it('低内存自动休眠对 PyTorch 本地服务同样生效（复用同一 sleep 逻辑）', async () => {
+    const { w, cfg } = world((c) => { c.localBackend = 'torch'; c.lowMemorySleepMiB = 2048; });
+    let stopped = 0;
+    (w as unknown as { server: unknown }).server = {
+      state: () => ({ phase: 'ready', url: 'http://127.0.0.1:1', pid: 1, detail: null, startMs: 1 }),
+      stop: async () => { stopped += 1; },
+      output: () => [],
+    };
+    const maybeSleep = (w as unknown as { maybeSleepForLowMemory: (bytes?: number) => Promise<boolean> }).maybeSleepForLowMemory.bind(w);
+    expect(await maybeSleep(512 * 1024 * 1024)).toBe(true);
+    expect(stopped).toBe(1);
+    expect(w.panelState().sleepReason).toBe('low-memory');
+  });
+
+  it('统一播放策略 leadTargetMs：auto/continuous/early 在 SoftVoice / gsv / PyTorch 下的门槛', () => {
+    const { w, cfg } = world();
+    const lead = (text = '你好。', silent = false): number =>
+      (w as unknown as { leadTargetMs: (t: string, s: boolean) => number }).leadTargetMs(text, silent);
+    expect(lead()).toBe(0);
+    cfg.playbackMode = 'continuous';
+    expect(lead()).toBe(800);
+    expect(lead('你好。', true)).toBe(0);
+    cfg.playbackMode = 'early';
+    expect(lead()).toBe(0);
+
+    cfg.localBackend = 'gsv-cpp';
+    cfg.playbackMode = 'auto';
+    cfg.gsvLeadMs = 800;
+    expect(lead()).toBe(800);
+    cfg.playbackMode = 'continuous';
+    cfg.gsvLeadMs = 200;
+    expect(lead()).toBe(800);
+    cfg.gsvLeadMs = 1200;
+    expect(lead()).toBe(1200);
+    cfg.playbackMode = 'early';
+    expect(lead()).toBe(0);
+
+    cfg.localBackend = 'torch';
+    cfg.playbackMode = 'continuous';
+    expect(lead('你好。')).toBe(1000);
+    cfg.playbackMode = 'auto';
+    expect(lead('你好。')).toBe(0);
+    cfg.playbackMode = 'early';
+    expect(lead('你好。')).toBe(0);
+  });
+
+  it('环境提示词语言说明：按引擎区分支持语言、目标语言与翻译/回退状态', () => {
+    const { w, cfg } = readyWorld();
+    cfg.textLang = 'de';
+    cfg.translateEndpoint = 'https://tr.example/v1';
+    cfg.translateModel = 'm';
+    cfg.promptLanguage = 'zh';
+    const zh = w.envPromptVars()['sovits.languageStatus'];
+    expect(zh).toContain('SoftVoice');
+    expect(zh).toContain('10 种');
+    expect(zh).toContain('德语');
+    expect(zh).toContain('翻译模型已就绪');
+    expect(zh).toContain('回退');
+    expect(w.envPromptVars()['sovits.prompt']).toContain('翻译模型已就绪');
+    cfg.promptLanguage = 'en';
+    expect(w.envPromptVars()['sovits.languageStatus']).toContain('Current target language: de');
+    cfg.translateEndpoint = '';
+    const noTrans = w.envPromptVars()['sovits.languageStatus'];
+    expect(noTrans).toContain('no translation model is configured');
+    const tool = w.tools().find((t) => t.name === 'sovits_speak')!;
+    expect(tool.description).toContain('SoftVoice');
+    expect(tool.description).toContain('no translation model is configured');
+    cfg.localBackend = 'torch';
+    expect(w.envPromptVars()['sovits.languageStatus']).toContain('PyTorch / gsv.cpp');
+    cfg.ttsEngine = 'cloud';
+    expect(w.envPromptVars()['sovits.languageStatus']).toContain('cloud engine');
+  });
+
+  it('导出脱敏诊断包：包含平台/引擎/设备/统计/日志，不含密钥、聊天原文与音频', async () => {
+    const { w, cfg } = readyWorld();
+    cfg.httpToken = 'super-secret-token';
+    cfg.rvc.token = 'rvc-secret';
+    cfg.cloudKeyMask = 'sk-masked';
+    cfg.translateEndpoint = 'https://tr.example/v1';
+    cfg.translateModel = 'm';
+    cfg.translateApiKeySecret = 'MY_SECRET_NAME';
+    (w as unknown as { lastSpoken: unknown }).lastSpoken = { text: 'SECRET_CHAT_LINE', translated: false, at: new Date().toISOString() };
+    const res = await w.invoke('voice', 'diagExport', []) as { path: string; bytes: number };
+    expect(res.bytes).toBeGreaterThan(0);
+    const raw = readFileSync(res.path, 'utf8');
+    expect(raw).toContain('"format": 1');
+    expect(raw).toContain('"softvoice"');
+    expect(raw).toContain('"verifyCache"');
+    expect(raw).not.toContain('super-secret-token');
+    expect(raw).not.toContain('rvc-secret');
+    expect(raw).not.toContain('MY_SECRET_NAME');
+    expect(raw).not.toContain('SECRET_CHAT_LINE');
+    expect(raw).not.toContain('sk-masked');
+    rmSync(res.path, { force: true });
   });
 
   it('随包内置预设音色仅 dfy；退役 female/male/xll 旧副本、选中配置与情绪自动清理', async () => {
@@ -401,7 +583,55 @@ describe('SoftVoice 播放与 HTTP /tts 链路', () => {
     expect(warns.some((m) => m.includes('seed'))).toBe(true);
   });
 
-  it('P3 显式 en/ja 可用；yue/ko 提前拒绝且不调用 worker', async () => {
+  it('起声同步优先等 RtAudio 真首帧回调：回调未触发前 sovits_speak 不返回，触发后才放行', async () => {
+    const { w, fake } = readyWorld();
+    const frameCbs: Array<() => void> = [];
+    (w as unknown as { player: unknown }).player = {
+      usesSystemPlayer: false,
+      hasFramePlayback: true,
+      write: async (_rate: number, _pcm: Buffer, _gain: number, onFirstFrame?: () => void) => {
+        if (onFirstFrame) frameCbs.push(onFirstFrame);
+        return 0;
+      },
+      flush: () => 0, cut: () => {}, close: () => {},
+    };
+    const tool = w.tools().find((t) => t.name === 'sovits_speak')!;
+    let settled = false;
+    const pending = tool.handler({ text: '你好' }, {} as never).then((r) => {
+      settled = true;
+      return r as { text: string; failed?: boolean };
+    });
+    await waitFor(() => frameCbs.length > 0 && fake.synthCalls.length > 0);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(settled).toBe(false);
+    frameCbs.forEach((cb) => cb());
+    const out = await pending;
+    expect(settled).toBe(true);
+    expect(out.failed).toBeUndefined();
+  });
+
+  it('等真首帧期间 hush 立即结束 sovits_speak 等待', async () => {
+    const { w, fake } = readyWorld();
+    const frameCbs: Array<() => void> = [];
+    (w as unknown as { player: unknown }).player = {
+      usesSystemPlayer: false,
+      hasFramePlayback: true,
+      write: async (_rate: number, _pcm: Buffer, _gain: number, onFirstFrame?: () => void) => {
+        if (onFirstFrame) frameCbs.push(onFirstFrame);
+        return 0;
+      },
+      flush: () => 0, cut: () => {}, close: () => {},
+    };
+    const speak = w.tools().find((t) => t.name === 'sovits_speak')!;
+    const hush = w.tools().find((t) => t.name === 'sovits_hush')!;
+    const pending = speak.handler({ text: '你好' }, {} as never) as Promise<{ text: string; failed?: boolean }>;
+    await waitFor(() => frameCbs.length > 0 && fake.synthCalls.length > 0);
+    await hush.handler({}, {} as never);
+    const out = await pending;
+    expect(out.text).toContain('Speaking');
+  });
+
+  it('显式 10 种语言可用；yue 提前拒绝且不调用 worker', async () => {
     const { w, fake } = readyWorld();
     const writes: Buffer[] = [];
     (w as unknown as { player: unknown }).player = {
@@ -410,27 +640,87 @@ describe('SoftVoice 播放与 HTTP /tts 链路', () => {
     };
     const tool = w.tools().find((t) => t.name === 'sovits_speak')!;
     const langParam = (tool.parameters as { properties: Record<string, { description?: string }> }).properties.lang!;
-    expect(langParam.description).toContain('supports zh, ja and en');
+    expect(langParam.description).toContain('supports zh, ja, en, ko, de, fr, es, it, ru and pt');
     const en = await tool.handler({ text: 'hello', lang: 'en' }, {} as never) as { text: string; failed?: boolean };
     expect(en.failed).toBeUndefined();
     await waitFor(() => writes.length > 0);
     expect(fake.synthCalls[0]).toEqual({ text: 'hello', setting: 'en' });
     fake.synthChunks = [Buffer.alloc(2400, 1)];
     await (w as unknown as {
-      synthesizeForApi: (job: { text: string; lang: 'ja' }, signal: AbortSignal) => Promise<{ wav: Buffer }>;
+      synthesizeForApi: (job: { text: string; lang: 'ja' | 'ko' | 'de' | 'pt' }, signal: AbortSignal) => Promise<{ wav: Buffer }>;
     }).synthesizeForApi({ text: 'こんにちは', lang: 'ja' }, new AbortController().signal);
     expect(fake.synthCalls[1]).toEqual({ text: 'こんにちは', setting: 'ja' });
+    for (const [lang, text] of [['ko', '안녕하세요'], ['de', 'Hallo'], ['pt', 'Olá']] as const) {
+      await (w as unknown as {
+        synthesizeForApi: (job: { text: string; lang: typeof lang }, signal: AbortSignal) => Promise<{ wav: Buffer }>;
+      }).synthesizeForApi({ text, lang }, new AbortController().signal);
+    }
+    expect(fake.synthCalls.slice(2).map((c) => c.setting)).toEqual(['ko', 'de', 'pt']);
 
     fake.synthCalls = [];
-    for (const lang of ['yue', 'ko'] as const) {
-      const out = await tool.handler({ text: '你好', lang }, {} as never) as { text: string; failed?: boolean };
-      expect(out.failed).toBe(true);
-      expect(out.text).toContain('仅支持中文、英语、日语');
-      await expect((w as unknown as {
-        synthesizeForApi: (job: { text: string; lang: 'yue' | 'ko' }, signal: AbortSignal) => Promise<unknown>;
-      }).synthesizeForApi({ text: '你好', lang }, new AbortController().signal)).rejects.toThrow(/仅支持中文、英语、日语/);
-    }
+    const out = await tool.handler({ text: '你好', lang: 'yue' }, {} as never) as { text: string; failed?: boolean };
+    expect(out.failed).toBe(true);
+    expect(out.text).toContain('当前支持中文、英语、日语、韩语');
+    expect(out.text).toContain('不支持 粤语');
+    await expect((w as unknown as {
+      synthesizeForApi: (job: { text: string; lang: 'yue' }, signal: AbortSignal) => Promise<unknown>;
+    }).synthesizeForApi({ text: '你好', lang: 'yue' }, new AbortController().signal)).rejects.toThrow(/不支持 粤语/);
     expect(fake.synthCalls).toHaveLength(0);
+  });
+
+  it('非 SoftVoice 本地引擎拒绝 de 等 6 种仅 SoftVoice 语言并给面板告警', async () => {
+    const { w, cfg } = world((c) => {
+      c.textLang = 'de';
+      c.localBackend = 'torch';
+    });
+    expect(w.panelState().languageUnsupported).toBe('de');
+    expect(w.panelState().softvoice.languageUnsupported).toBeNull();
+    const tool = w.tools().find((t) => t.name === 'sovits_speak')!;
+    const out = await tool.handler({ text: 'Hallo', lang: 'de' }, {} as never) as { text: string; failed?: boolean };
+    expect(out.failed).toBe(true);
+    expect(out.text).toContain('仅在 SoftVoice');
+    await expect((w as unknown as {
+      synthesizeForApi: (job: { text: string; lang: 'de' }, signal: AbortSignal) => Promise<unknown>;
+    }).synthesizeForApi({ text: 'Hallo', lang: 'de' }, new AbortController().signal)).rejects.toThrow(/仅在 SoftVoice/);
+    cfg.textLang = 'zh';
+    expect(w.panelState().languageUnsupported).toBeNull();
+  });
+
+  it('云端同样不接受 de 等 6 种仅 SoftVoice 语言并给面板告警', async () => {
+    const { w } = world((c) => {
+      c.ttsEngine = 'cloud';
+      c.textLang = 'de';
+    });
+    expect(w.panelState().languageUnsupported).toBe('de');
+    const tool = w.tools().find((t) => t.name === 'sovits_speak')!;
+    const out = await tool.handler({ text: 'Hallo', lang: 'de' }, {} as never) as { text: string; failed?: boolean };
+    expect(out.failed).toBe(true);
+    expect(out.text).toContain('仅在 SoftVoice');
+    await expect((w as unknown as {
+      synthesizeForApi: (job: { text: string; lang: 'de' }, signal: AbortSignal) => Promise<unknown>;
+    }).synthesizeForApi({ text: 'Hallo', lang: 'de' }, new AbortController().signal)).rejects.toThrow(/仅在 SoftVoice/);
+  });
+
+  it('SoftVoice 翻译失败时按原文语言（zh）回退合成，不用目标语言嗓音硬读原文', async () => {
+    const { w, cfg, fake } = readyWorld();
+    cfg.textLang = 'de';
+    cfg.translateEndpoint = 'https://translate.example/v1';
+    cfg.translateModel = 'm';
+    const fetchMock = vi.fn(async () => new Response('bad', { status: 500 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const writes: Buffer[] = [];
+    (w as unknown as { player: unknown }).player = {
+      write: async (_rate: number, pcm: Buffer) => { writes.push(pcm); },
+      flush: () => {}, cut: () => {}, close: () => {}, usingSystemPlayer: false,
+    };
+    const tool = w.tools().find((t) => t.name === 'sovits_speak')!;
+    const out = await tool.handler({ text: '你好' }, {} as never) as { text: string; failed?: boolean };
+    expect(out.failed).toBeUndefined();
+    await waitFor(() => writes.length > 0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fake.synthCalls[0]).toEqual({ text: '你好', setting: 'zh' });
+    expect(out.text).toContain('你好');
+    expect(out.text).not.toContain('German translation');
   });
 
   it('翻译后的英/日文本能送入 SoftVoice（早校验不拦截显式目标语言）', async () => {
@@ -440,8 +730,8 @@ describe('SoftVoice 播放与 HTTP /tts 链路', () => {
       write: async (_rate: number, pcm: Buffer) => { writes.push(pcm); },
       flush: () => {}, cut: () => {}, close: () => {}, usingSystemPlayer: false,
     };
-    (w as unknown as { prepareSpeechText: (text: string, lang: string) => Promise<string> }).prepareSpeechText =
-      async (_text, lang) => (lang === 'en' ? 'Hello there.' : 'こんにちは。');
+    (w as unknown as { prepareSpeechText: (text: string, lang: string) => Promise<{ text: string; lang: string; translated: boolean }> }).prepareSpeechText =
+      async (_text, lang) => ({ text: lang === 'en' ? 'Hello there.' : 'こんにちは。', lang, translated: true });
     const tool = w.tools().find((t) => t.name === 'sovits_speak')!;
     const en = await tool.handler({ text: '你好', lang: 'en' }, {} as never) as { text: string; failed?: boolean };
     expect(en.failed).toBeUndefined();
@@ -562,7 +852,7 @@ describe('SoftVoice 音色包、切换事务与配置重载', () => {
     await expect(w.invoke('voice', 'softvoiceCreate', [b64, 'bad', 'hello', 'badlang', 'Korean'])).rejects.toThrow(/仅支持/);
     const tool = w.tools().find((t) => t.name === 'sovits_speak')!;
     const langParam = (tool.parameters as { properties: Record<string, { description?: string }> }).properties.lang!;
-    expect(langParam.description).toContain('supports zh, ja and en');
+    expect(langParam.description).toContain('supports zh, ja, en, ko, de, fr, es, it, ru and pt');
     expect(langParam.description).not.toContain('currently supports zh only');
   });
 

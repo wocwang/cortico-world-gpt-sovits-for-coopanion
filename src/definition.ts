@@ -4,16 +4,16 @@ import { fileURLToPath } from 'node:url';
 import { modelsRoot, runtimesRoot } from 'cortico/paths.ts';
 import { describeTools, type WorldDefinition, type WorldDescribe } from 'cortico/world.ts';
 import {
-  AUDIO_BACKEND_OPTIONS, DEVICE_OPTIONS, GPT_SOVITS_DEFAULTS, GPT_SOVITS_ID, LOCAL_BACKEND_OPTIONS, MODEL_VERSION_OPTIONS, PROMPT_LANGUAGE_OPTIONS,
-  TEXT_LANGUAGE_OPTIONS, TIER_OPTIONS, VOICE_OPTIONS,
-  audioBackendOptions, localBackendOptions, modelVersionOptions, promptLanguageOptions, systemDeviceLabel, textLanguageOptions, tierOptions,
+  AUDIO_BACKEND_OPTIONS, DEVICE_OPTIONS, GPT_SOVITS_DEFAULTS, GPT_SOVITS_ID, GSV_DEVICE_OPTIONS, LOCAL_BACKEND_OPTIONS, MODEL_VERSION_OPTIONS, PLAYBACK_MODE_OPTIONS, PROMPT_LANGUAGE_OPTIONS,
+  SOFTVOICE_DEVICE_OPTIONS, TEXT_LANGUAGE_OPTIONS, TIER_OPTIONS, TORCH_DEVICE_OPTIONS, VOICE_OPTIONS,
+  audioBackendOptions, localBackendOptions, modelVersionOptions, playbackModeOptions, promptLanguageOptions, systemDeviceLabel, textLanguageOptions, tierOptions,
   type GptSovitsConfigSection,
 } from './config.ts';
 import { listOutputDevices } from './player.ts';
 import { SOVITS_TOOL_DECLS } from './tools.ts';
 import { VOICE_PRESETS, presetFileLabel, presetLabel } from './voices.ts';
 import { customVoiceOptions } from './voice-options.ts';
-import { EMOTION_EVENT, GptSovitsWorld, LANGUAGE_EVENT, STATE_EVENT, speakToolDescription } from './world.ts';
+import { EMOTION_EVENT, GptSovitsWorld, LANGUAGE_EVENT, STATE_EVENT, languageStatusLine, speakToolDescription } from './world.ts';
 
 const DEFAULT_SPEAK_DESCRIPTION = speakToolDescription({
   textLang: GPT_SOVITS_DEFAULTS.textLang,
@@ -22,6 +22,13 @@ const DEFAULT_SPEAK_DESCRIPTION = speakToolDescription({
   shareAudio: false,
   channelVoice: false,
   emotionNames: [],
+  languageStatus: languageStatusLine({
+    promptLang: 'en',
+    engine: 'local',
+    softvoice: false,
+    textLang: GPT_SOVITS_DEFAULTS.textLang,
+    autoTranslate: false,
+  }),
 });
 const DESCRIBE_TOOL_DECLS = SOVITS_TOOL_DECLS.map((tool) => (
   tool.name === 'sovits_speak' ? { ...tool, description: DEFAULT_SPEAK_DESCRIPTION } : tool
@@ -71,7 +78,10 @@ export const GPT_SOVITS: WorldDefinition<GptSovitsConfigSection> = {
     if (kind === MODEL_VERSION_OPTIONS) return modelVersionOptions(language);
     if (kind === AUDIO_BACKEND_OPTIONS) return audioBackendOptions(language);
     if (kind === PROMPT_LANGUAGE_OPTIONS) return promptLanguageOptions();
-    if (kind === TEXT_LANGUAGE_OPTIONS) return textLanguageOptions(language);
+    if (kind === TEXT_LANGUAGE_OPTIONS) return textLanguageOptions(language, 'all');
+    if (kind === PLAYBACK_MODE_OPTIONS) return playbackModeOptions(language);
+    if (kind === SOFTVOICE_DEVICE_OPTIONS || kind === TORCH_DEVICE_OPTIONS) return [{ value: '', label: 'Auto' }];
+    if (kind === GSV_DEVICE_OPTIONS) return [{ value: 'vulkan', label: 'Vulkan' }, { value: 'cpu', label: 'CPU' }];
     if (kind === VOICE_OPTIONS) {
       const presets = VOICE_PRESETS.map((id) => ({ value: id, label: `${presetLabel(id, language)} · ${presetFileLabel(id)}${presetSnippet(id)}` }));
       return [...presets, ...customVoiceOptions()];

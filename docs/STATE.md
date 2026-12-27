@@ -1,52 +1,40 @@
 # 当前状态快照
 
-生成时间：2026-12-25T14:25:18.447Z
+生成时间：2026-12-27T02:51:23.608Z
 仓库：D:\Users\HW W\Documents\pr-gpt-sovits\repo
 
 ## 版本
 
-- 工作区：**0.18.1**（package.json）
-- npm latest：**0.18.0**（与工作区不同）
+- 工作区：**0.18.2**（package.json）
+- npm latest：**0.18.1**（与工作区不同）
 
 ## 提交
 
 ```
+4b1665c feat(voice): align SoftVoice 0.5.10 and add cross-engine enhancements (0.18.2)
+44a0673 feat(voice): support Breeze Blue delivery instructions (0.18.1)
 a81b564 feat(voice): align with Cortico 0.3.0 host and CooLink (0.18.0)
 23a6a31 fix(voice): improve cloud voice pull and RVC toggle saving
 5686214 chore: refine marketplace description and add search keywords
 d1d3b85 feat(softvoice): add macOS runtime ModelScope source and fastest-source selector
 9956355 feat(softvoice): publish macOS arm64 runtime and enable one-click download
 de45987 fix(ci): use macos-15 arm64 runner for SoftVoice runtime build
-dd56522 feat(softvoice): add macOS Apple Silicon Metal runtime support
-d35dc0b fix(webui): unlock emotion controls across voices and separate auto toggle
 ```
 
 ## 工作树
 
-- `M CHANGELOG.md`
-- ` M README.md`
-- ` M describe.json`
-- ` M package.json`
-- ` M src/cloud.ts`
-- ` M src/config.ts`
-- ` M src/i18n.ts`
-- ` M src/tools.ts`
-- ` M src/webui/client.ts`
-- ` M src/world.ts`
-- ` M tests/cloud.test.ts`
-- ` M tests/world-speak.test.ts`
 - `?? AGENTS.md`（别的工具生成的，未跟踪）
 - `?? CLAUDE.md`（别的工具生成的，未跟踪）
 - `?? scripts/tmp-breeze-check.ts`
 
 ## 本机安装
 
-- 已装版本：**0.18.1**（与工作区一致）
-- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-25T14:19:20.206Z）
+- 已装版本：**0.18.2**（与工作区一致）
+- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-27T02:35:42.689Z）
 
 ## 宿主配置（gpt-sovits）
 
-- 语音引擎：cloud
+- 语音引擎：local
 - 推理档：auto　模型版本：v2ProPlus　文本语言：ja
 - 当前音色：{"preset":"cv-mxj5ameq-adbn","audio":"D:\\Program Files\\Coopanion\\data\\home\\companion\\data\\gpt-sovits\\voices\\cv-mxj5ameq-adbn.wav","text":"はいそうですねルディ身長大きくなりましたね","name":"roxy","emotion":""}
 - 权重：{"gpt":"D:\\Download\\Roxy3.0\\模型文件\\Roxy3.0.ckpt","sovits":"D:\\Download\\Roxy3.0\\模型文件\\Roxy3.0.pth"}

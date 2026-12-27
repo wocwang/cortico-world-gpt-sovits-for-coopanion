@@ -2,7 +2,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ensureJtalkDict, gsvFailureHint, gsvTtsBody, GsvCppServer, inspectGsvDir, jtalkDictDir, pickFlag } from '../src/gsv-cpp.ts';
+import { ensureJtalkDict, gsvFailureHint, gsvTtsBody, GsvCppServer, inspectGsvDir, jtalkDictDir, normalizeGsvDevice, parseGsvDevices, pickFlag } from '../src/gsv-cpp.ts';
 import type { SynthRequest } from '../src/synth.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'sovits-gsv-'));
@@ -10,6 +10,30 @@ const exe = process.platform === 'win32' ? 'gsv_server.exe' : 'gsv_server';
 const python = process.platform === 'win32' ? 'python.exe' : 'python3';
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+describe('gsv.cpp 设备解析', () => {
+  it('解析 --list-devices 的 GPU 行，忽略 CPU 行', () => {
+    const out = [
+      'ggml devices (3):',
+      '#0 GPU Vulkan0 NVIDIA GeForce RTX 2070 (7.2/7.9 GiB free)',
+      '#1 GPU Vulkan1 AMD Radeon(TM) Graphics (10.0/16.0 GiB free)',
+      '-- CPU CPU Intel(R) Xeon(R) CPU @ 1.80GHz',
+    ].join('\n');
+    expect(parseGsvDevices(out)).toEqual([
+      { index: 0, name: 'NVIDIA GeForce RTX 2070' },
+      { index: 1, name: 'AMD Radeon(TM) Graphics' },
+    ]);
+  });
+
+  it('设备值归一：cpu / vulkan / vulkan:N', () => {
+    expect(normalizeGsvDevice('cpu')).toBe('cpu');
+    expect(normalizeGsvDevice('VULKAN')).toBe('vulkan');
+    expect(normalizeGsvDevice('1')).toBe('vulkan:1');
+    expect(normalizeGsvDevice('vulkan:2')).toBe('vulkan:2');
+    expect(normalizeGsvDevice('bad')).toBe('vulkan');
+    expect(normalizeGsvDevice(undefined)).toBe('vulkan');
+  });
+});
 
 function file(path: string): void {
   mkdirSync(join(path, '..'), { recursive: true });

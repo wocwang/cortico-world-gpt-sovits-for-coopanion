@@ -1,7 +1,30 @@
 import { describe, expect, it } from 'vitest';
-import { amdProbeFrom, buildFromRelease, detectGpus, detectNvidia, fallbackToCpu, gpuInfoFrom, gpuNamesFromRegistry, parseHipProbe, pathTooLong, pickHipDevice, pickTier } from '../src/gpu.ts';
+import { amdProbeFrom, buildFromRelease, cachedHipDevices, detectGpus, detectNvidia, fallbackToCpu, gpuInfoFrom, gpuNamesFromRegistry, parseHipProbe, parseNvidiaSmiList, pathTooLong, pickHipDevice, pickTier } from '../src/gpu.ts';
 
 const supported = (name: string) => amdProbeFrom([name]);
+
+describe('GPU 设备列表解析', () => {
+  it('解析 nvidia-smi -L 的索引与型号', () => {
+    const out = [
+      'GPU 0: NVIDIA GeForce RTX 5070 Ti (UUID: GPU-1234)',
+      'GPU 1: NVIDIA GeForce RTX 4060 (UUID: GPU-abcd)',
+    ].join('\n');
+    expect(parseNvidiaSmiList(out)).toEqual([
+      { index: 0, name: 'NVIDIA GeForce RTX 5070 Ti' },
+      { index: 1, name: 'NVIDIA GeForce RTX 4060' },
+    ]);
+  });
+
+  it('读取 ROCm 缓存设备表（同 gfx 且未过期）', () => {
+    const now = 1_000_000;
+    const devices = [{ index: 0, arch: 'gfx1036', name: 'iGPU' }, { index: 1, arch: 'gfx1201', name: 'RX 9070' }];
+    const raw = JSON.stringify({ gfx: 'gfx1201', index: 1, at: now, devices });
+    expect(cachedHipDevices(raw, 'gfx1201', now + 1000)).toEqual(devices);
+    expect(cachedHipDevices(raw, 'gfx1100', now + 1000)).toBeNull();
+    expect(cachedHipDevices(JSON.stringify({ gfx: 'gfx1201', at: now }), 'gfx1201', now + 1000)).toBeNull();
+    expect(cachedHipDevices('not json', 'gfx1201', now)).toBeNull();
+  });
+});
 
 describe('AMD 显卡识别', () => {
   it('官方列表里的型号落到对应架构', () => {

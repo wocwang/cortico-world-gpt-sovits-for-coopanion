@@ -68,6 +68,7 @@ const voicePanel: WebUiPanel = {
   mount(ctx: WebUiPanelContext) {
     const { ui } = ctx;
     const t = panelText(ctx.language);
+    const zh = ctx.language === 'zh' || ctx.language === 'zh-Hant';
     const msg = ui.msgline();
     let state: PanelState | null = null;
 
@@ -154,6 +155,12 @@ const voicePanel: WebUiPanel = {
       return { pill, detail, acts };
     };
     const tierRow = row(t.tier), runtimeRow = row(t.runtime), weightsRow = row(t.weights), trainedRow = row(t.trained), serverRow = row(t.server);
+    const torchDeviceRow = row(t.inferDevice);
+    const torchDeviceSel = ui.select({ onChange: (v) => { void call('setTorchDevice', [v]); } });
+    torchDeviceRow.acts.append(torchDeviceSel);
+    let torchDeviceKey = '';
+    let gsvDeviceKey = '';
+    let sfDeviceKey = '';
     const statsRow = row(t.statsLabel);
     // 关闭流式输出：只在 PyTorch 本地后端暴露（localBox 只在非 gsv 时显示）。
     const streamRow = row(t.streamOffTitle);
@@ -540,11 +547,6 @@ const voicePanel: WebUiPanel = {
     const gsvStatsRow = row(t.statsLabel, gsvRows);
     const gsvDeviceRow = row(t.gsvDevice, gsvRows);
     const gsvDeviceSel = ui.select({ onChange: (v) => { if (v) void call('setGsvDevice', [v]); } });
-    for (const [value, label] of [['vulkan', t.gsvDeviceVulkan], ['cpu', t.gsvDeviceCpu]] as const) {
-      const option = ui.h('option', null, label);
-      option.value = value;
-      gsvDeviceSel.append(option);
-    }
     gsvDeviceRow.acts.append(gsvDeviceSel);
     const gsvServerRow = row(t.gsvService, gsvRows);
     const gsvStartBtn = ui.button(t.gsvStart, { size: 'sm', onClick: () => void call('start') });
@@ -602,6 +604,9 @@ const voicePanel: WebUiPanel = {
     sfDownloadBox.append(sfDownloadNote, sfDownloadActs, sfJobNote);
 
     const sfRows = ui.h('div');
+    const sfDeviceRow = row(t.inferDevice, sfRows);
+    const sfDeviceSel = ui.select({ onChange: (v) => { void call('softvoiceSetDevice', [v]); } });
+    sfDeviceRow.acts.append(sfDeviceSel);
     const sfServiceRow = row(t.sfStatus, sfRows);
     const sfStartBtn = ui.button(t.sfStart, { size: 'sm', onClick: () => void call('softvoiceStart') });
     const sfStopBtn = ui.button(t.sfStop, { size: 'sm', onClick: () => void call('softvoiceStop') });
@@ -650,11 +655,30 @@ const voicePanel: WebUiPanel = {
 
     // 全局路径提示：放在引擎选择上方，覆盖所有本地引擎/托管目录。
     const pathWarn = makePathWarnBanner(ui);
+    // 诊断包：跨引擎通用，云端/本地都能看到。
+    const diagSec = ui.section(t.diagTitle, t.diagHint);
+    const diagActs = ui.actions();
+    const diagBtn = ui.button(t.diagExport, { size: 'sm', onClick: () => void exportDiag() });
+    const diagNote = ui.h('span', 'gsv-detail');
+    diagActs.append(diagBtn);
+    diagSec.append(diagActs, diagNote);
+    async function exportDiag(): Promise<void> {
+      diagBtn.disabled = true;
+      diagNote.textContent = t.diagExporting;
+      try {
+        const res = await ctx.invoke<{ path: string; bytes: number }>('diagExport');
+        diagNote.textContent = t.diagSaved(res.path, res.bytes);
+      } catch (err) {
+        diagNote.textContent = errText(err);
+      } finally {
+        diagBtn.disabled = false;
+      }
+    }
 
     // 未选引擎时整组本地设置隐藏；msg 留在外面，引擎相关的报错仍能看到。
     const localBox = ui.h('div');
     localBox.append(setup, status, models);
-    ctx.root.append(pathWarn, engineSec, gsvSec, sfSec, localBox, test, restartBar, msg);
+    ctx.root.append(pathWarn, engineSec, diagSec, gsvSec, sfSec, localBox, test, restartBar, msg);
 
     const setPill = (el: HTMLElement, label: string, tone: 'on' | 'off' | 'warn' | 'bad') => {
       el.textContent = label;
@@ -728,6 +752,24 @@ const voicePanel: WebUiPanel = {
       sfServiceRow.detail.textContent = sf.switching
         ? (sf.pendingVoiceKey ? `${t.sfSwitching} (${sf.pendingVoiceKey})` : t.sfSwitching)
         : sv.phase === 'ready' && sv.startMs ? `${t.sfPhaseReady} · ${t.startMs(Math.round(sv.startMs / 1000))}` : sv.detail ?? '';
+      const sfKey = `${sf.deviceSelected}|${sf.devices.map((d) => `${d.index}:${d.name}:${d.kind ?? ''}`).join('|')}`;
+      if (sfKey !== sfDeviceKey) {
+        sfDeviceKey = sfKey;
+        sfDeviceSel.replaceChildren();
+        const add = (value: string, label: string) => {
+          const option = ui.h('option', null, label);
+          option.value = value;
+          sfDeviceSel.append(option);
+        };
+        add('', t.inferDeviceAuto);
+        for (const d of sf.devices) {
+          const suffix = d.kind === 'integrated' ? (zh ? '（核显）' : ' (iGPU)') : d.kind === 'discrete' ? (zh ? '（独显）' : ' (dGPU)') : '';
+          add(d.name, `${d.name}${suffix}`);
+        }
+        if (sf.deviceSelected && !sf.devices.some((d) => d.name === sf.deviceSelected)) add(sf.deviceSelected, sf.deviceSelected);
+      }
+      sfDeviceSel.value = sf.deviceSelected;
+      setPill(sfDeviceRow.pill, sf.deviceActual ?? (sf.deviceSelected || t.inferDeviceAuto), sf.deviceActual ? 'on' : 'off');
       const health = sv.health;
       sfEngineInfo.hidden = !health;
       if (health) {
@@ -814,8 +856,34 @@ const voicePanel: WebUiPanel = {
           gsvJobNote.hidden = true;
           gsvJobNote.classList.remove('gsv-bad');
         }
+        const gsvOptionKey = `${g.device}|${g.devices.map((d) => `${d.index}:${d.name}`).join('|')}`;
+        if (gsvOptionKey !== gsvDeviceKey) {
+          gsvDeviceKey = gsvOptionKey;
+          gsvDeviceSel.replaceChildren();
+          const add = (value: string, label: string) => {
+            const option = ui.h('option', null, label);
+            option.value = value;
+            gsvDeviceSel.append(option);
+          };
+          add('vulkan', t.gsvDeviceVulkan);
+          for (const d of g.devices) add(`vulkan:${d.index}`, `GPU ${d.index} · ${d.name}`);
+          add('cpu', t.gsvDeviceCpu);
+          if (![...gsvDeviceSel.options].some((o) => o.value === g.device)) add(g.device, g.device);
+        }
         gsvDeviceSel.value = g.device;
         const gs = g.server;
+        const gsvDeviceLabel = (value: string): string => {
+          if (value === 'vulkan') return t.gsvDeviceVulkan;
+          if (value === 'cpu') return t.gsvDeviceCpu;
+          const m = /^vulkan:(\d+)$/.exec(value);
+          if (m) {
+            const dev = g.devices.find((d) => String(d.index) === m[1]);
+            return `GPU ${m[1]}${dev ? ` · ${dev.name}` : ''}`;
+          }
+          return value;
+        };
+        const gsvActual = g.deviceActual ?? (gs.external ? t.gsvExternal : null);
+        setPill(gsvDeviceRow.pill, gsvActual ? gsvDeviceLabel(gsvActual) : '', gsvActual ? 'on' : 'off');
         if (gs.phase === 'ready' && gs.warmed) setPill(gsvServerRow.pill, gs.external ? t.gsvExternal : t.gsvRunning, 'on');
         else if (gs.phase === 'starting' || gs.warming) setPill(gsvServerRow.pill, gs.warming ? t.warming : t.starting, 'warn');
         else if (gs.phase === 'error') setPill(gsvServerRow.pill, t.error, 'bad');
@@ -845,10 +913,16 @@ const voicePanel: WebUiPanel = {
       const bad = s.engine === 'cloud' || s.engine === 'none' || gsv || softvoice ? null : s.mismatch;
       engineMismatch.hidden = !bad;
       if (bad) engineMismatch.textContent = t.modelMismatch(modelLabel(bad.want), modelLabel(bad.current));
-      engineLangWarn.hidden = !(softvoice && s.softvoice.languageUnsupported);
-      engineLangWarn.classList.toggle('gsv-bad', !!(softvoice && s.softvoice.languageUnsupported));
-      if (softvoice && s.softvoice.languageUnsupported) {
-        engineLangWarn.textContent = t.sfLangUnsupported(s.softvoice.languageUnsupported === 'yue' ? '粤语 / yue' : '韩语 / ko');
+      const unsupportedLang = softvoice ? s.softvoice.languageUnsupported : s.languageUnsupported;
+      engineLangWarn.hidden = !unsupportedLang;
+      engineLangWarn.classList.toggle('gsv-bad', !!unsupportedLang);
+      if (unsupportedLang) {
+        const labels: Record<string, string> = {
+          yue: '粤语 / yue', ko: '韩语 / ko', de: '德语 / de', fr: '法语 / fr',
+          es: '西班牙语 / es', it: '意大利语 / it', ru: '俄语 / ru', pt: '葡萄牙语 / pt',
+        };
+        const label = labels[unsupportedLang] ?? unsupportedLang;
+        engineLangWarn.textContent = softvoice ? t.sfLangUnsupported(label) : t.langSoftvoiceOnly(label);
       }
       // 推理档
       setPill(tierRow.pill, s.tier === 'cuda' ? t.tierCuda : s.tier === 'rocm' ? t.tierRocm : t.tierCpu, 'on');
@@ -871,6 +945,36 @@ const voicePanel: WebUiPanel = {
             : s.tier === 'rocm' && s.amd.kind !== 'supported' ? t.tierRocmMissing(s.amd.kind === 'unsupported' ? s.amd.name : null)
               : '';
       tierRow.detail.textContent = [explain, t.modelLine(s.version === 'v5turbo' ? 'V5 turbo' : 'V2 Pro Plus')].filter(Boolean).join(' · ');
+      const tdKey = `${s.torchDevice.selected}|${s.torchDevice.devices.map((d) => `${d.index}:${d.name}:${d.arch ?? ''}`).join('|')}`;
+      if (tdKey !== torchDeviceKey) {
+        torchDeviceKey = tdKey;
+        torchDeviceSel.replaceChildren();
+        const add = (value: string, label: string) => {
+          const option = ui.h('option', null, label);
+          option.value = value;
+          torchDeviceSel.append(option);
+        };
+        add('', t.inferDeviceAuto);
+        for (const d of s.torchDevice.devices) {
+          add(String(d.index), `GPU ${d.index} · ${d.name || d.arch || ''}${d.name && d.arch ? ` (${d.arch})` : ''}`);
+        }
+        if (s.torchDevice.selected && !s.torchDevice.devices.some((d) => String(d.index) === s.torchDevice.selected)) {
+          add(s.torchDevice.selected, `GPU ${s.torchDevice.selected}`);
+        }
+      }
+      torchDeviceSel.value = s.torchDevice.selected;
+      if (s.tier === 'cpu') {
+        torchDeviceSel.hidden = true;
+        setPill(torchDeviceRow.pill, 'CPU', 'on');
+      } else {
+        torchDeviceSel.hidden = !s.torchDevice.devices.length;
+        const picked = s.torchDevice.devices.find((d) => String(d.index) === s.torchDevice.selected);
+        const autoDev = s.torchDevice.devices[0];
+        const shown = s.torchDevice.selected
+          ? `GPU ${s.torchDevice.selected}${picked ? ` · ${picked.name || picked.arch || ''}` : ''}`
+          : `${t.inferDeviceAuto}${autoDev ? ` · GPU ${autoDev.index}${autoDev.name || autoDev.arch ? ` · ${autoDev.name || autoDev.arch}` : ''}` : ''}`;
+        setPill(torchDeviceRow.pill, shown, 'on');
+      }
       // 运行时与权重
       const managed = s.backend === 'managed';
       runtimeRow.acts.hidden = !managed;
@@ -2473,12 +2577,12 @@ function configPanel(group: string): WebUiPanel {
         const backend = rawBackend === 'gsv-cpp' ? 'gsv-cpp' : rawBackend === 'softvoice' ? 'softvoice' : 'torch';
         const allowedFor = (): Set<string> | null => {
           if (engine !== 'local') return new Set();
-          if (backend === 'gsv-cpp') return new Set(['gsvCppDir', 'gsvCppUrl', 'gsvCppDevice', 'autoStart', 'idleMinutes']);
+          if (backend === 'gsv-cpp') return new Set(['gsvCppDir', 'gsvCppUrl', 'gsvCppDevice', 'autoStart', 'idleMinutes', 'lowMemorySleepMiB']);
           if (backend === 'softvoice') return new Set([
-            'softvoiceDir', 'softvoiceRefPadFrames', 'softvoiceFlashAttention', 'softvoiceCache',
-            'softvoiceGateMode', 'softvoiceHeadTrimMs', 'autoStart', 'idleMinutes',
+            'softvoiceDir', 'softvoiceDevice', 'softvoiceRefPadFrames', 'softvoiceFlashAttention', 'softvoiceCache',
+            'softvoiceGateMode', 'softvoiceHeadTrimMs', 'autoStart', 'idleMinutes', 'lowMemorySleepMiB',
           ]);
-          return new Set(['tier', 'maxVramGb', 'voiceModel', 'autoStart', 'idleMinutes', 'serverUrl', 'runtimeDir']);
+          return new Set(['tier', 'torchDevice', 'maxVramGb', 'voiceModel', 'autoStart', 'idleMinutes', 'lowMemorySleepMiB', 'serverUrl', 'runtimeDir']);
         };
         const allowed = allowedFor();
         const properties = resp.properties.filter((f) => {

@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.18.2
+
+- **SoftVoice 语音语言扩到 10 种（对齐上游 0.5.9）**：
+  - worker `LANG_MAP` 与 `/v1/audio/speech` 校验扩为 zh/en/ja/ko/de/fr/es/it/ru/pt；`complete_native_piece` 按语言补句末标点（中/日保持既有「。」规则，其余语言补「.」并处理收尾引号/括号）。
+  - TS `SoftvoiceLang` 扩为 10 种；显式 10 种语言原样透传；`auto` 保留假名→ja、汉字→zh、拉丁→en、其余→zh，韩文由拒绝改为 `ko`；`yue` 仍拒绝并提示支持列表。
+  - 分句：中文/日文保持 32/24 字符规则不变；空格分词语言走新增 `splitSoftvoiceWords`（60/40 词边界，不拆单词）。
+  - 配置页 `textLang` 下拉按引擎过滤（SoftVoice 显示 10 种、PyTorch/gsv.cpp 保持原列表、云端取并集）；PyTorch/gsv.cpp 选中 de 等 6 种仅 SoftVoice 语言会在面板告警并在 `sovits_speak` / HTTP `/tts` 合成前明确拒绝。
+  - `sovits_speak` 的 `lang` enum/说明、环境提示词语言词条、i18n 文案与 README 同步；`describe.json` 重新生成。
+  - 单测：保留日语/auto 规则，新增 10 语言透传、韩文 auto、yue 拒绝、60/40 词边界分段与显式德语分片用例。
+- **翻译层扩到 10 语言（仅 SoftVoice 可选新增语言）**：
+  - `translate.ts` 目标语言扩为 en/ja/ko/de/fr/es/it/ru/pt（中文直接照读不翻译），日志措辞去 GPT-SoVITS 限定；`prepareSpeechText` 支持 10 种语音语言对应目标、译文缓存按「目标语言+原文」LRU 最多 200 条、改翻译配置时清空。
+  - 拉丁语系（en/de/fr/es/it/pt）纯拉丁原文默认视为已是目标语言、不重复翻译；西里尔原文识别为 ru；未配置翻译模型或失败时按原文语言回退送入引擎（不支持的源语言用 auto），避免外语嗓音硬读原文；回执与 `lastSpoken` 使用实际朗读语言与翻译状态。
+  - 10 语言仍严格限定 SoftVoice：云端下拉与校验同步收紧，PyTorch / gsv.cpp / 云端选择 de 等 6 种仅 SoftVoice 语言时面板告警并在 `sovits_speak` / HTTP `/tts` 合成前拒绝；`AUTO_TRANSLATE` 提示词、`textLang` 文案与 README 同步。
+  - 新增 `tests/translation.test.ts` 与 SoftVoice 回退/云端拒绝用例。
+- **推理设备显式选择（PyTorch / gsv.cpp / SoftVoice）**：
+  - SoftVoice：worker 新增 `--list-devices`（不加载模型，输出设备 JSON），`/health` 同步返回 `devices` / `deviceType`；TS 新增 `listSoftvoiceDevices(Sync)` 与 `parseSoftvoiceDeviceList`；配置新增 `softvoiceDevice`，传入 worker `--device`（找不到/重名明确报错）；面板新增推理设备下拉并回显实际设备；改设备自动重载 worker。
+  - PyTorch：配置新增 `torchDevice`（留空自动）；CUDA 档设 `CUDA_VISIBLE_DEVICES`，ROCm 档显式索引覆盖按 gfx 自动匹配并设 `HIP_VISIBLE_DEVICES`；新增 `parseNvidiaSmiList` / `listNvidiaDevicesSync` 与 HIP 探针缓存设备表；面板列可选 GPU 并回显当前设备，CPU 档不适用。
+  - gsv.cpp：核实上游 `gsv_server` 支持 `--list-devices` 与 `--device vulkan:N`；`gsvCppDevice` 扩展为 `vulkan`（自动）/ `vulkan:N` / `cpu`，配置页与主面板动态列出设备并回显实际启动设备（外部服务显示「外部服务」）；非法索引由 gsv_server 明确报错不回退。
+  - 配置 schema / i18n / README 同步，新增设备解析、环境变量、面板选择与回显单测。
+- **起声同步升级为设备真实首帧回调（所有本地引擎）**：
+  - 核实随包 audify 1.10.1 / RtAudio：`openStream` 第 8 参数 `frameOutputCallback` 在队列里的音频帧被输出回调消费时触发（空队列静音帧不触发），据此接入。
+  - `player.ts` 新增逐帧等待队列 `frameWaiters` 与 `hasFramePlayback`；`write` / `flush` 支持可选首帧回调（FIFO 对齐，含开流探测帧占位与不足一帧的尾巴）；`close` 清空等待队列。
+  - `world.ts playLine`：RtAudio 路径优先等真实首帧回调再放行 `sovits_speak` 与气泡，保留安全兜底超时；系统播放器、云端与不支持逐帧回调的播放器回退原队列估算；`hush` 立即放行等待。
+  - 新增 Player 伪 RtAudio 首帧时序/尾巴 flush 单测，以及 World 真首帧等待与 hush 打断单测。
+- **低功耗休眠增强（低内存自动休眠）**：
+  - 新增配置 `lowMemorySleepMiB`（MiB，默认 0 关闭）：World 每 15 秒检查可用内存，低于阈值且当前本地服务（PyTorch / gsv.cpp / SoftVoice）已就绪、队列/当前句为空时，复用现有 `sleep()` 停服释放资源，下一句按需拉起。
+  - 休眠原因区分 `idle` / `low-memory`：日志写明可用内存与阈值；环境提示词状态与面板灯提示显示「已休眠（可用内存低）」；唤醒时清除原因；`idleMinutes` 语义不变，云端/未启用/忙碌/安装维护中不触发。
+  - 配置 schema / i18n / README 同步；新增低内存触发、阈值 0/云端/忙碌不触发、PyTorch 本地服务同样生效与唤醒清除原因单测。
+- **统一播放策略（auto / 优先连续 / 优先开口）**：
+  - 新增配置 `playbackMode`（`auto` / `continuous` / `early`，默认 `auto`）及下拉选项：`auto` 沿用各引擎默认（PyTorch 自适应预缓冲、gsv.cpp 800ms、SoftVoice 零预缓冲）；`continuous` 流式引擎先攒缓冲再开播（SoftVoice 约 800ms、gsv.cpp 至少 800ms、PyTorch 按历史时长尽力攒一段，无样本兜底 1000ms）；`early` 三引擎门槛归零、首块即播。
+  - 整句返回场景（云端、PyTorch 关闭流式/ROCm、系统播放器）自动等同整句缓冲，配置项说明已标注策略不生效；保留现有 `playbackLead` / `gsvLeadMs` 作为底层参数；不改变首声等待逻辑。
+  - `configOptions` / `panelOptionsFor` / i18n / README 同步，新增三引擎门槛映射单测。
+- **诊断包导出 + 环境提示词语言说明**：
+  - 面板新增跨引擎「诊断包」区与「导出诊断包」按钮（`diagExport`）：导出脱敏 JSON 到 `dataDir/diagnostics/voice-diagnostics-<时间>.json`，含平台/版本、GPU 与设备、各引擎状态/报告（PyTorch / gsv.cpp / SoftVoice / 云端非敏感项）、SoftVoice 运行时版本与校验缓存状态、RTF 统计及最近日志消息（`tapLogger` 仅记录消息文本）；不含密钥、令牌、聊天原文与音频。
+  - 新增 `languageStatusLine` 与模板变量 `{{sovits.languageStatus}}`（`ENV_PROMPT.md` / `ENV_PROMPT.en.md`），并附加到 `sovits_speak` 工具描述：按当前引擎（SoftVoice 10 种 / PyTorch 与 gsv.cpp base / 云端视厂商 / 未启用）说明实际支持的语音语言、当前目标语言、翻译模型是否就绪及失败回退行为；`describe.json` 重新生成。
+  - 不做自动更新检查、不自动提交 Issue；新增诊断脱敏与语言说明单测。
+
 ## 0.18.1
 
 - **云端 Breeze Blue 支持表演指令（`instructions`）**：

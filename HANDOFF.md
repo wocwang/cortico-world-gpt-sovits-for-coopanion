@@ -1,9 +1,17 @@
 # 任务交接单
 
 > 仓库：`D:\Users\HW W\Documents\pr-gpt-sovits\repo`
-> npm 包：`@wocwang/cortico-world-gpt-sovits-for-coopanion`
+> 当前 npm 包：`@beitawang/cortico-world-voice-allinone`（显示名「大肥鱼语音全能包」；老用户须先卸载 `@wocwang/cortico-world-gpt-sovits-for-coopanion`）
 > **当前状态快照：[docs/STATE.md](docs/STATE.md)（用 `node scripts/handoff.mjs --write` 重新生成，永远是最新的）**
 > 配套清单：[TODO.md](TODO.md)；ROCm 代验清单：[docs/rocm-acceptance.md](docs/rocm-acceptance.md)
+
+## 当前版本（0.18.2，2026-12-27）
+
+- 本轮完成轻核语音上游引擎 0.5.10 / World 0.4.14 对齐与跨引擎增强：10 种语音语言、翻译层扩 10 语言 + 缓存/回退、三引擎推理设备显式选择、RtAudio 真首帧起声同步、低内存自动休眠、统一播放策略（auto/连续/开口）、无密钥诊断包导出、环境提示词语言/翻译状态说明。
+- 验证：`pnpm typecheck`、`pnpm test`（44 文件 687 例）、`pnpm build`、`pnpm check:audio`、Cortico `extension-check` 全部通过；`describe.json` 已重生成。
+- 待真机验收：真实运行时新语言合成、多卡设备选择与回显、真实声卡首帧时序、低内存 15 秒轮询、诊断包面板按钮交互。
+- 已后置/跳过：主面板整句返回场景的播放策略置灰提示；SoftVoice 进程内只卸载模型保留 worker（原生支持未确认）；跨引擎重复语句 PCM 缓存；主语言/语音语言分离（保留单一 `textLang`）；自动更新检查与自动提交 Issue（已确认不做）。
+- 局部已知边界：10 语言（含 de/fr/es/it/ru/pt）仍仅 SoftVoice 可选；PyTorch / gsv.cpp / 云端保持原有语言范围并提前拒绝新增 6 种。
 
 ## 0. 无感交接（开新会话时按这个来）
 

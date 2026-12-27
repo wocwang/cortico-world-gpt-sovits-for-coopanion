@@ -89,7 +89,7 @@ describe('HTTP 语音接口', () => {
     for (const call of [
       () => fetch(`${base}/audio/speech`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ input: '第一句', lang: 'ja' }) }),
       () => fetch(`${base}/tts?lang=auto`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: '第二句' }) }),
-      () => fetch(`${base}/tts`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: '第三句', lang: 'fr' }) }),
+      () => fetch(`${base}/tts`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: '第三句', lang: 'xx' }) }),
     ]) {
       expect((await call()).status).toBe(200);
     }

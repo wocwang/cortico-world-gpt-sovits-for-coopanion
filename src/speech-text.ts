@@ -112,6 +112,7 @@ export function isCantonese(text: string): boolean {
  */
 const SPEECH_LANG_NAME: Record<Exclude<SpeechLang, 'auto' | 'zh'>, string> = {
   en: 'English', ja: 'Japanese', ko: 'Korean', yue: 'Cantonese',
+  de: 'German', fr: 'French', es: 'Spanish', it: 'Italian', ru: 'Russian', pt: 'Portuguese',
 };
 
 /**
@@ -149,7 +150,7 @@ const HAN = /[\u3400-\u4dbf\u4e00-\u9fff]/;
  *
  * 中英混排仍然安全：`zh` 档下运行时会保留英文段按英文读，其余按中文。
  * 代价是纯汉字写成的日语（如「五十」）会被当中文——桌宠以中文为主，这个取舍更划算。
- * 显式选了 zh / en / ja / yue / ko 的照旧，不受影响。
+ * 显式选了 zh / en / ja / yue / ko 或 SoftVoice 的 de/fr/es/it/ru/pt 的照旧，不受影响。
  */
 export function synthLangFor(text: string, setting: SpeechLang): SpeechLang {
   if (setting !== 'auto') return setting;

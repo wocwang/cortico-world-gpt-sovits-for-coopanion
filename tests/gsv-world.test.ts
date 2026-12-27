@@ -196,6 +196,9 @@ describe('gsv.cpp 作为本地后端', () => {
     }
     expect(restarted).toBe(true);
     await w.invoke('voice', 'stop', []);
+    await w.invoke('voice', 'setGsvDevice', ['1']);
+    expect(cfg.gsvCppDevice).toBe('vulkan:1');
+    expect(w.panelState().gsv.device).toBe('vulkan:1');
   });
 
   it('切回 PyTorch 后本地后端恢复 torch', async () => {

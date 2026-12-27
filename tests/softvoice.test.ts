@@ -22,6 +22,7 @@ import {
   softvoiceCanHotSwitch,
   softvoiceLangFor,
   softvoicePackKey,
+  parseSoftvoiceDeviceList,
   softvoicePathProblem,
   softvoicePlatformProblem,
   softvoicePlatformSupported,
@@ -622,6 +623,24 @@ describe('SoftVoice 分句与裸 PCM', () => {
     expect(pieces.map((p) => [...p].length)).toEqual([32, 29]);
   });
 
+  it('空格分词语言按 60/40 词边界分段且不拆单词；中文/日文保持 32/24', () => {
+    const text = 'hello world '.repeat(20).trim();
+    const pieces = splitSoftvoiceText(text, 'en');
+    expect(pieces.length).toBeGreaterThan(1);
+    expect(pieces.every((p) => p.length <= 60 && p.length > 0)).toBe(true);
+    expect(pieces.every((p) => p.split(' ').every((w) => w === 'hello' || w === 'world'))).toBe(true);
+    expect(pieces.join(' ')).toBe(text);
+    const de = 'Donaudampfschifffahrtsgesellschaft '.repeat(5).trim();
+    for (const piece of splitSoftvoiceText(de, 'de')) {
+      expect(piece.length).toBeLessThanOrEqual(60);
+      expect(piece.split(' ').every((w) => w === 'Donaudampfschifffahrtsgesellschaft')).toBe(true);
+    }
+    const ja = `${'あ'.repeat(32)}${'い'.repeat(20)}`;
+    expect(splitSoftvoiceText(ja, 'ja')).toEqual(splitSoftvoiceText(ja));
+    expect(splitSoftvoiceText(ja, 'ja').map((p) => [...p].length)).toEqual([32, 20]);
+    expect(splitSoftvoiceText('こんにちは。', 'ja')).toEqual(['こんにちは。']);
+  });
+
   it('rawPcmChunks 处理跨块的奇数字节', async () => {
     const input = Buffer.from([1, 2, 3, 4, 5, 6, 7]);
     const body = (async function* () {
@@ -637,32 +656,49 @@ describe('SoftVoice 分句与裸 PCM', () => {
   });
 });
 
-describe('SoftVoice 语言（P3 中英日与 auto 规则）', () => {
-  it('显式 zh/en/ja 原样透传（尊重混合文本的显式覆盖）', () => {
-    expect(softvoiceLangFor('你好', 'zh')).toBe('zh');
+describe('SoftVoice 语言（10 种语言与 auto 规则）', () => {
+  it('显式 10 种语言原样透传（尊重混合文本的显式覆盖）', () => {
+    for (const lang of ['zh', 'en', 'ja', 'ko', 'de', 'fr', 'es', 'it', 'ru', 'pt'] as const) {
+      expect(softvoiceLangFor('你好', lang)).toBe(lang);
+    }
     expect(softvoiceLangFor('你好', 'en')).toBe('en');
     expect(softvoiceLangFor('こんにちは世界', 'zh')).toBe('zh');
     expect(softvoiceLangFor('hello', 'ja')).toBe('ja');
   });
 
-  it('auto 按假名/韩文/汉字/拉丁压平，判断不了按中文', () => {
+  it('auto 保留假名/汉字/拉丁规则，韩文改为 ko，判断不了按中文', () => {
     expect(softvoiceLangFor('こんにちは', 'auto')).toBe('ja');
     expect(softvoiceLangFor('今日はいい天気', 'auto')).toBe('ja');
     expect(softvoiceLangFor('你好', 'auto')).toBe('zh');
     expect(softvoiceLangFor('hello world', 'auto')).toBe('en');
     expect(softvoiceLangFor('12345', 'auto')).toBe('zh');
-    expect(() => softvoiceLangFor('안녕하세요', 'auto')).toThrow(SoftvoiceUnsupportedLanguage);
+    expect(softvoiceLangFor('안녕하세요', 'auto')).toBe('ko');
   });
 
-  it('yue / ko 显式覆盖明确拒绝，提示改 zh/en/ja 或切回 PyTorch', () => {
-    for (const lang of ['yue', 'ko']) {
-      expect(() => softvoiceLangFor('你好', lang)).toThrow(SoftvoiceUnsupportedLanguage);
-      expect(() => softvoiceLangFor('你好', lang)).toThrow(/仅支持中文、英语、日语/);
-    }
+  it('yue 等不支持的显式语言明确拒绝，提示支持的语言列表', () => {
+    expect(() => softvoiceLangFor('你好', 'yue')).toThrow(SoftvoiceUnsupportedLanguage);
+    expect(() => softvoiceLangFor('你好', 'yue')).toThrow(/当前支持中文、英语、日语、韩语/);
+    expect(() => softvoiceLangFor('你好', 'yue')).toThrow(/不支持 粤语/);
   });
 });
 
 describe('SoftVoice worker 参数与指纹', () => {
+  it('解析 worker --list-devices 输出（取最后一行 JSON）', () => {
+    const out = [
+      'some log line',
+      JSON.stringify({ devices: [
+        { index: 0, name: 'AMD Radeon(TM) Graphics', kind: 'integrated', vendorId: 4098 },
+        { index: 1, name: 'NVIDIA GeForce RTX 4060', kind: 'discrete', vendorId: 4318 },
+      ] }),
+    ].join('\n');
+    expect(parseSoftvoiceDeviceList(out)).toEqual([
+      { index: 0, name: 'AMD Radeon(TM) Graphics', kind: 'integrated', vendorId: 4098 },
+      { index: 1, name: 'NVIDIA GeForce RTX 4060', kind: 'discrete', vendorId: 4318 },
+    ]);
+    expect(parseSoftvoiceDeviceList('no json')).toEqual([]);
+    expect(parseSoftvoiceDeviceList('{"devices":[{"index":"bad","name":""}]}')).toEqual([]);
+  });
+
   it('按契约生成参数，可选 device 与 verify-cache', () => {
     const args = softvoiceWorkerArgs({
       dir: 'D:/rt', voiceKey: 'builtin', voicePackDir: 'D:/pack', refPadFrames: 0, flashAttention: false,
@@ -959,6 +995,28 @@ describe('SoftvoiceServer（伪 worker）', () => {
     const stats = await (await fetch(`${base}/stats`, { headers: { authorization: `Bearer ${token}` } })).json() as { inputs: Array<{ input: string; language: string }> };
     expect(stats.inputs.map((i) => i.language)).toEqual(['ja', 'zh']);
     expect(stats.inputs.map((i) => [...i.input].length)).toEqual([32, 32]);
+    await server.stop();
+  });
+
+  it('显式空格语言按 60/40 词边界分片发送对应语言标记（de）', async () => {
+    const runtime = runtimeDir();
+    const fake = fakeWorkerDir({ pcmHex: '01000200' });
+    let token = '';
+    let base = '';
+    const server = new SoftvoiceServer(log, () => {}, {
+      launch: launchFrom(fake.script, (t, u) => { token = t; base = u; }),
+      pollMs: 10,
+      readyTimeoutMs: 3000,
+    });
+    await server.start({ dir: runtime, workerEntry: fake.script });
+    const text = 'Guten Morgen, wie geht es dir heute? '.repeat(6).trim();
+    const result = await collect(server.synthesize(text, 'de'));
+    expect(result.pcm.length).toBeGreaterThan(0);
+    const stats = await (await fetch(`${base}/stats`, { headers: { authorization: `Bearer ${token}` } })).json() as { inputs: Array<{ input: string; language: string }> };
+    expect(stats.inputs.length).toBeGreaterThan(1);
+    expect(stats.inputs.every((i) => i.language === 'de')).toBe(true);
+    expect(stats.inputs.every((i) => i.input.length <= 60)).toBe(true);
+    expect(stats.inputs.map((i) => i.input).join(' ')).toBe(text);
     await server.stop();
   });
 

@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""SoftVoice 配套 sidecar worker（完整运行时，支持 zh/en/ja；Windows Vulkan / macOS Apple Silicon Metal）。
+"""SoftVoice 配套 sidecar worker（完整运行时，支持 10 种语音语言；Windows Vulkan / macOS Apple Silicon Metal）。
 
 独立进程，只监听 127.0.0.1 的随机端口：
   GET  /health              健康检查（Host + Bearer token）
-  POST /v1/audio/speech     单段 ≤60 字合成（zh/en/ja），返回裸 s16le / 24 kHz / mono PCM
+  POST /v1/audio/speech     单段 ≤60 字合成（zh/en/ja/ko/de/fr/es/it/ru/pt），返回裸 s16le / 24 kHz / mono PCM
 
 用完整运行时加载完整 Q8 模型，支持内置音色与自建音色包（自建包的特征缓存写入
 音色包目录的 features.json）；P2 起启用参考尾垫 / Flash Attention / 8 MiB 整句缓存 /
-起播 gate 与开头静音裁剪，P3 起支持英语/日语标记、混合语言
-段落补句号、低于普通优先级与校验回执缓存；音色包 language 元数据支持中/英/日（上游 0.5.8
-校验只认 Chinese 时由 worker 兼容加载，参考语言不参与推理）。macOS 上通过 ctypes.CDLL 加载
-运行时目录里的 libqwen.dylib（Metal 后端），并使用随包分发的 mac_compat/coopanion_soft_voice。
+起播 gate 与开头静音裁剪，P3 起支持 10 种目标语言标记、按语言补句末标点、低于普通优先级
+与校验回执缓存；音色包 language 元数据支持中/英/日（上游 0.5.8 校验只认 Chinese 时
+由 worker 兼容加载，参考语言不参与推理）。macOS 上通过 ctypes.CDLL 加载运行时目录里的
+libqwen.dylib（Metal 后端），并使用随包分发的 mac_compat/coopanion_soft_voice。
 
 改编/参考自 Asryto 的 coopanion-soft-voice v0.5.8（MIT, Copyright (c) 2026
 Asryto）与 Kpect10086 的 softvoice-stream（MIT）；上游许可证见仓库 LICENSES/ 与
@@ -46,7 +46,19 @@ MAX_BODY = 16 * 1024
 MAX_CHARS = 60
 MAX_NEW_TOKENS = 360
 HOP = 1920  # 与上游 NativeEngine 的生成上限单位一致（MAX_NEW_TOKENS * 1920 samples）
-LANG_MAP = {"zh": "Chinese", "en": "English", "ja": "Japanese"}  # P3 支持中/英/日
+# 10 种目标语音语言（对齐上游 0.5.9 languages.py 的原生语言名，同一固定参考音色可读）
+LANG_MAP = {
+    "zh": "Chinese",
+    "en": "English",
+    "ja": "Japanese",
+    "ko": "Korean",
+    "de": "German",
+    "fr": "French",
+    "es": "Spanish",
+    "it": "Italian",
+    "ru": "Russian",
+    "pt": "Portuguese",
+}
 VOICE_KEY_BUILTIN = "builtin"
 VOICE_NAME_BUILTIN = "soft-child-design-2"
 RETRY_SEEDS = (21, 22, 23, 29, 56, 77)
@@ -228,21 +240,39 @@ def validate_input(value: object) -> str:
     return text
 
 
-def complete_native_piece(text: str) -> str:
-    """混合语言片段以悬空逗号/冒号/分号结尾时补句号（移植自上游 speech_text）。
+def complete_native_piece(text: str, language: str = "zh") -> str:
+    """按语言补齐句末标点（对齐上游 0.5.9 speech_text.complete_native_piece）。
 
-    固定参考模型在文本耗尽后可能继续生成；只处理含拉丁字母的片段，纯中文片段
-    与已完成句子逐字节不变。
+    固定参考模型在文本耗尽后可能继续生成：
+    - 中文/日文保持既有规则：只处理含拉丁字母的片段，悬空逗号/冒号/分号补「。」，
+      已完成的句子与纯中文片段逐字节不变（不改变已有日语判定与断句结果）；
+    - 其余空格分词语言统一用「.」补齐，并处理收尾引号/括号（如 `He said "hi,"`）。
     """
-    if not re.search(r"[A-Za-z]", text):
-        return text
+    code = str(language or "zh").strip().lower()
+    if code in ("zh", "ja", "chinese", "japanese"):
+        if not re.search(r"[A-Za-z]", text):
+            return text
+        value = text.rstrip()
+        if not value:
+            return value
+        if value[-1] in "，,：:；;":
+            return value[:-1] + "。"
+        if value[-1] not in "。！？!?.…—":
+            return value + "。"
+        return value
     value = text.rstrip()
     if not value:
         return value
-    if value[-1] in "，,：:；;":
-        return value[:-1] + "。"
-    if value[-1] not in "。！？!?.…—":
-        return value + "。"
+    closing = "，,：:；;"
+    stop = "。！？!?.…—"
+    core = value.rstrip("\"')]}」』”’»")
+    end = core[-1] if core else value[-1]
+    if end in closing:
+        if core:
+            return core[:-1] + "." + value[len(core):]
+        return value[:-1] + "."
+    if end not in stop:
+        return value + "."
     return value
 
 
@@ -367,6 +397,9 @@ class SoftvoiceEngine:
         self.runtime = runtime.resolve()
         self.voice_pack_dir = Path(voice_pack_dir).resolve() if voice_pack_dir else None
         self.requested_device = (device or "").strip() or None
+        self.devices: list[dict] = []
+        self.device_name = ""
+        self.device_type = None
         self.verify_cache_dir = Path(verify_cache_dir).resolve() if verify_cache_dir else None
         self.emotions_manifest = Path(emotions_manifest).resolve() if emotions_manifest else None
         self._voice_states: dict[str, dict] = {}
@@ -408,6 +441,7 @@ class SoftvoiceEngine:
 
     def _choose_device(self, native_engine, raw_config: dict) -> dict:
         devices = native_engine.vulkan_devices()
+        self.devices = list(devices)
         if not devices:
             raise RuntimeError("没有检测到可用的推理设备（Windows 需 Vulkan 显卡，macOS 需 Apple Silicon Metal）")
         if self.requested_device:
@@ -992,7 +1026,7 @@ class SoftvoiceEngine:
         dll = self.dll
         p = abi.Params()
         dll.qt_tts_default_params(C.byref(p))
-        native_text = complete_native_piece(text)
+        native_text = complete_native_piece(text, language)
         token_limit = 9 if warming else max_new_tokens_for_text(native_text)
         p.text = native_text.encode("utf-8")
         p.lang = LANG_MAP[language].encode("utf-8")
@@ -1486,6 +1520,10 @@ class SoftvoiceHTTPServer:
             payload["problem"] = st["problem"]
         if self.engine.device_name:
             payload["device"] = self.engine.device_name
+        if self.engine.device_type:
+            payload["deviceType"] = self.engine.device_type
+        if self.engine.devices:
+            payload["devices"] = self.engine.devices
         if self.engine._engine_version:
             payload["engineVersion"] = self.engine._engine_version
         return payload
@@ -1495,8 +1533,9 @@ def parse_args(argv=None):
     ap = argparse.ArgumentParser(description="SoftVoice worker (P2 fast preset)")
     ap.add_argument("--runtime", required=True)
     ap.add_argument("--voice-pack", default="")
-    ap.add_argument("--port", type=int, required=True)
-    ap.add_argument("--token", required=True)
+    ap.add_argument("--port", type=int, default=0)
+    ap.add_argument("--token", default="")
+    ap.add_argument("--list-devices", action="store_true")
     ap.add_argument("--device", default="")
     ap.add_argument("--ref-pad-frames", type=int, default=8)
     ap.add_argument("--flash-attention", type=int, choices=[0, 1], default=1)
@@ -1506,10 +1545,11 @@ def parse_args(argv=None):
     ap.add_argument("--verify-cache", default="")
     ap.add_argument("--emotions-manifest", default="")
     args = ap.parse_args(argv)
-    if not (1 <= args.port <= 65535):
-        ap.error("--port 必须在 1..65535")
-    if not args.token:
-        ap.error("--token 不能为空")
+    if not args.list_devices:
+        if not (1 <= args.port <= 65535):
+            ap.error("--port 必须在 1..65535")
+        if not args.token:
+            ap.error("--token 不能为空")
     if args.ref_pad_frames < 0 or args.ref_pad_frames > 16:
         ap.error("--ref-pad-frames 必须在 0..16")
     if args.head_trim_ms < 0 or args.head_trim_ms > 40:
@@ -1520,6 +1560,16 @@ def parse_args(argv=None):
 def main(argv=None) -> int:
     args = parse_args(argv)
     runtime = Path(args.runtime).resolve()
+    if args.list_devices:
+        # 供插件面板枚举可选推理设备（不加载模型）；输出单行 JSON 到 stdout。
+        try:
+            _, native_engine, *_ = _import_runtime_package(runtime)
+            devices = native_engine.vulkan_devices()
+            print(json.dumps({"devices": devices}, ensure_ascii=False), flush=True)
+            return 0
+        except Exception as exc:  # noqa: BLE001
+            print(json.dumps({"devices": [], "problem": str(exc)}, ensure_ascii=False), flush=True)
+            return 1
     status = {"ready": False, "phase": "starting", "problem": None}
 
     def stage(phase: str, detail: str):

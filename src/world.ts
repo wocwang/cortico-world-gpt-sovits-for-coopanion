@@ -13,6 +13,7 @@
  * 随下一批事件送达(piggyback),不单独唤醒 bot。
  */
 import { createHash } from 'node:crypto';
+import { freemem, release } from 'node:os';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,30 +25,30 @@ import { GSV_EXTRACT_BYTES, GSV_VERSION, normalizeVoiceModel, officialVoice, OUT
 import { synthCloud } from './cloud.ts';
 import { cloudProvider, hiddenCloudProviderId, isVolcengineV3Cluster, providerIdForStore, resolveCloudProvider } from './cloud-providers.ts';
 import { findFolders, inspectFolder, isLocalService, probeService } from './gptsovits-folder.ts';
-import { GsvCppServer, gsvSynthesize, inspectGsvDir, type GsvReport, type GsvServerState } from './gsv-cpp.ts';
+import { GsvCppServer, gsvSynthesize, inspectGsvDir, listGsvDevices, listGsvDevicesSync, normalizeGsvDevice, type GsvDeviceInfo, type GsvReport, type GsvServerState } from './gsv-cpp.ts';
 import { GsvJob } from './gsv-install.ts';
-import { SoftvoiceServer, RETIRED_SOFTVOICE_PRESET_KEYS, createSoftvoicePack, importSoftvoiceZip, inspectSoftvoiceRuntime, isRetiredSoftvoicePresetKey, listSoftvoicePacks, listSoftvoicePresets, normalizeSoftvoiceRefWav, readSoftvoicePack, removeSoftvoicePack, softvoiceCanHotSwitch, softvoiceLangFor, softvoicePlatformProblem, softvoicePlatformSupported, softvoiceSpecFingerprint, splitSoftvoiceText, validateSoftvoiceWav, type SoftvoicePackMeta, type SoftvoiceRuntimeReport, type SoftvoiceSnapshot, type SoftvoiceStartSpec } from './softvoice.ts';
+import { SoftvoiceServer, RETIRED_SOFTVOICE_PRESET_KEYS, SOFTVOICE_LANGS, SOFTVOICE_ONLY_LANGS, SPEECH_LANG_LABELS, createSoftvoicePack, importSoftvoiceZip, inspectSoftvoiceRuntime, isRetiredSoftvoicePresetKey, listSoftvoiceDevices, listSoftvoiceDevicesSync, listSoftvoicePacks, listSoftvoicePresets, normalizeSoftvoiceRefWav, readSoftvoicePack, removeSoftvoicePack, softvoiceCanHotSwitch, softvoiceLangFor, softvoicePlatformProblem, softvoicePlatformSupported, softvoiceSpecFingerprint, splitSoftvoiceText, validateSoftvoiceWav, type SoftvoiceDeviceInfo, type SoftvoicePackMeta, type SoftvoiceRuntimeReport, type SoftvoiceSnapshot, type SoftvoiceStartSpec } from './softvoice.ts';
 import { SoftvoiceJob } from './softvoice-install.ts';
 import { defaultCloudVoices, effectiveCloudVoiceId, effectiveCloudVoices, fetchCloudVoices, isOpenAiBase, OPENAI_VOICES, personalVoicesFirst, type CloudVoice } from './cloud-voices.ts';
 import { CloudKeyStore } from './secret-store.ts';
 import { dirBytes, topLevelBytes } from './disk.ts';
-import { detectGpus, fallbackToCpu, pickTier, type AmdProbe, type GpuVendor } from './gpu.ts';
-import { AUDIO_BACKEND_OPTIONS, configGroups, DEVICE_OPTIONS, GPT_SOVITS_ID, GSV_LEAD_DEFAULT_MS, GSV_LEAD_MAX_MS, LOCAL_BACKEND_OPTIONS, VRAM_CAP_DEFAULT_GB, MODEL_VERSION_OPTIONS, PROMPT_LANGUAGE_OPTIONS, REF_MAX_SECONDS, REF_MIN_SECONDS, RVC_INDEX_MAX, RVC_INDEX_MIN, RVC_PROTECT_MAX, RVC_PROTECT_MIN, RVC_TIMEOUT_MAX, RVC_TIMEOUT_MIN, TEXT_LANGUAGE_OPTIONS, TIER_OPTIONS, VOICE_OPTIONS, audioBackendOptions, localBackendOptions, modelVersionOptions, normalizeLocalBackend, normalizeSoftvoiceGate, normalizeSoftvoiceHeadTrim, normalizeSoftvoicePad, promptLanguageOptions, systemDeviceLabel, textLanguageOptions, tierOptions, type GptSovitsConfigSection, type Tier } from './config.ts';
+import { cachedHipDevices, detectGpus, fallbackToCpu, listNvidiaDevicesSync, pickTier, type AmdProbe, type GpuVendor, type HipDevice, type NvidiaDevice } from './gpu.ts';
+import { AUDIO_BACKEND_OPTIONS, configGroups, DEVICE_OPTIONS, GSV_DEVICE_OPTIONS, GPT_SOVITS_ID, GSV_LEAD_DEFAULT_MS, GSV_LEAD_MAX_MS, LOCAL_BACKEND_OPTIONS, VRAM_CAP_DEFAULT_GB, MODEL_VERSION_OPTIONS, PLAYBACK_MODE_OPTIONS, PROMPT_LANGUAGE_OPTIONS, REF_MAX_SECONDS, REF_MIN_SECONDS, RVC_INDEX_MAX, RVC_INDEX_MIN, RVC_PROTECT_MAX, RVC_PROTECT_MIN, RVC_TIMEOUT_MAX, RVC_TIMEOUT_MIN, SOFTVOICE_DEVICE_OPTIONS, TEXT_LANGUAGE_OPTIONS, TIER_OPTIONS, TORCH_DEVICE_OPTIONS, VOICE_OPTIONS, audioBackendOptions, localBackendOptions, modelVersionOptions, normalizeLocalBackend, normalizePlaybackMode, normalizeSoftvoiceGate, normalizeSoftvoiceHeadTrim, normalizeSoftvoicePad, playbackModeOptions, promptLanguageOptions, systemDeviceLabel, textLanguageOptions, tierOptions, type GptSovitsConfigSection, type TextLanguageScope, type Tier } from './config.ts';
 import { effectiveWeights, emotionsOf, emptyWeights, MAX_EMOTIONS_PER_VOICE, NEW_VOICE_PRESET, newCustomVoiceId, newEmotionId, selectedCustomVoice, UNNAMED_VOICE, validateCustomVoice, validateEmotion, type CustomVoice, type VoiceEmotion } from './custom-voice.ts';
 import { startHttpTts, SING_MARK, type HttpTtsHandle, type SynthResult, type TtsJob } from './http-tts.ts';
 import { channelWords, languageWords, panelText, qqbotWords, shareWords, shutdownWords, stateWords } from './i18n.ts';
 import { isLinkEntry, isRuntimeDir, removeTreeSafely, RuntimeJob, WeightsJob, type JobState } from './install.ts';
-import { Player, applyGain, effectivePlaybackLead, listOutputDevices, playbackLeadMs } from './player.ts';
+import { LEAD_CAP_MS, PLAYBACK_LEAD_CPU_DEFAULT, Player, applyGain, effectivePlaybackLead, listOutputDevices, playbackLeadMs } from './player.ts';
 import { RecommendationState, priorRecommendation, type RecommendChoice } from './recommend.ts';
 import { RtfWindow, RTF_MIN_LINES, shouldRecordRtf } from './rtf-stats.ts';
 import { RvcLink, type RvcProbe } from './rvc-link.ts';
-import { SovitsServer, miopenFallbackMode, savedMiopenMode, type MiopenFindMode, type ServerState } from './server.ts';
+import { HIP_CACHE_FILE, SovitsServer, miopenFallbackMode, savedMiopenMode, type MiopenFindMode, type ServerState } from './server.ts';
 import { customVoiceOptions, registerCustomVoiceOptions } from './voice-options.ts';
 import { promptLanguageOf, spokenReceipt, speechText, synthLangFor, ttsNoKaomoji, ttsPlain, ttsSafe } from './speech-text.ts';
 import { isConnectionDrop, parseSpeechLang, parseWavHeader, streamingModeFor, synthesize, switchWeights, type PcmChunk, type SpeechLang, type SynthRequest } from './synth.ts';
 import { SOVITS_TOOL_DECLS } from './tools.ts';
 import { TrainerManager } from './trainer.ts';
-import { translateTo } from './translate.ts';
+import { isTranslateLang, translateTo } from './translate.ts';
 import { DEFAULT_PRESET, isPreset, presetEmotions, presetFileLabel, presetLabel, presetRefId, VOICE_PRESETS, type VoicePreset } from './voices.ts';
 import { installedBaseWeights, officialWeights, checkWeights, resolveTrained, sovitsVersion, type TrainedResult, type TrainedWeights } from './weights.ts';
 import { readSeconds, staleSavedLine, wavBytes } from './wav.ts';
@@ -62,6 +63,50 @@ const ENV_PROMPT_FILES = {
  */
 const ENV_PROMPT_TEMPLATE = fileURLToPath(new URL('./ENV_PROMPT.tpl.md', import.meta.url));
 
+/** 当前引擎可用语音语言、目标语言与翻译/回退状态说明（环境提示词与工具描述共用；跨引擎通用）。 */
+export function languageStatusLine(input: {
+  promptLang: 'zh' | 'en';
+  engine: 'local' | 'cloud' | 'none';
+  softvoice: boolean;
+  cloudProvider?: string;
+  textLang: SpeechLang;
+  autoTranslate: boolean;
+  translateModel?: string;
+}): string {
+  const zh = input.promptLang === 'zh';
+  let summary: string;
+  if (input.engine === 'none') {
+    summary = zh ? '当前语音引擎未启用（没有可用的目标语音语言）。' : 'The voice engine is currently disabled (no target speech language available).';
+  } else if (input.engine === 'cloud') {
+    const provider = input.cloudProvider && input.cloudProvider !== 'custom' ? input.cloudProvider : (zh ? '自定义' : 'custom');
+    summary = zh
+      ? `当前云端引擎（${provider}）的可用语音语言取决于所选厂商与音色，插件不限制目标语言。`
+      : `The active cloud engine (${provider}) speaks whatever its provider and chosen voice support; this plugin does not restrict the target language.`;
+  } else if (input.softvoice) {
+    summary = zh
+      ? '当前引擎 SoftVoice（轻核语音）支持 10 种目标语音语言：中文、英语、日语、韩语、德语、法语、西班牙语、意大利语、俄语、葡萄牙语（zh/en/ja/ko/de/fr/es/it/ru/pt）；不支持粤语（yue）。'
+      : 'The active engine is SoftVoice, supporting 10 target speech languages: zh/en/ja/ko/de/fr/es/it/ru/pt (Cantonese / yue is not supported).';
+  } else {
+    summary = zh
+      ? '当前本地引擎（PyTorch / gsv.cpp）支持 auto/zh/yue/en/ja，以及单句 lang 覆盖的 ko；de/fr/es/it/ru/pt 仅 SoftVoice 可用。'
+      : 'The active local engine (PyTorch / gsv.cpp) supports auto/zh/yue/en/ja plus per-line ko overrides; de/fr/es/it/ru/pt are SoftVoice-only.';
+  }
+  const target = input.textLang;
+  const label = SPEECH_LANG_LABELS[target] ?? target;
+  if (!isTranslateLang(target)) {
+    return `${summary} ${zh ? `当前目标语言：${label}（直接照读 / 自动识别，不翻译）。` : `Current target language: ${target} (read as-is / auto-detected, no translation).`}`;
+  }
+  if (input.autoTranslate) {
+    const model = (input.translateModel ?? '').trim() || 'OpenAI-compatible';
+    return `${summary} ${zh
+      ? `当前目标语言：${label}；翻译模型已就绪（${model}）：合成前先翻译（气泡文字不变），失败时回退按原文语言朗读。`
+      : `Current target language: ${target}; a translation model is ready (${model}): lines are translated before synthesis (bubble text unchanged), and failures fall back to the original text in its source language.`}`;
+  }
+  return `${summary} ${zh
+    ? `当前目标语言：${label}；翻译模型未配置：需要翻译时请直接按目标语言写 sovits_speak 的 text，否则按原文语言朗读。`
+    : `Current target language: ${target}; no translation model is configured: write the sovits_speak text directly in the target language, or the original line is spoken in its detected source language.`}`;
+}
+
 /** `sovits_speak` 的完整工具描述：静态声明 + 当前配置/情绪规则；默认配置也与 describe.json 一致。 */
 export function speakToolDescription(input: {
   textLang: SpeechLang;
@@ -72,11 +117,13 @@ export function speakToolDescription(input: {
   emotionNames: readonly string[];
   /** true = 当前云端引擎生效的是 Breeze Blue，可用 instruction 逐句覆盖表演指令。 */
   breezeCloud?: boolean;
+  /** 当前引擎可用语言、目标语言与翻译/回退状态（languageStatusLine 生成；默认配置下也应传入以对齐 describe）。 */
+  languageStatus?: string;
 }): string {
   const speak = SOVITS_TOOL_DECLS[0]!;
   const lang = languageWords('en', input.textLang, input.autoTranslate);
   const softvoiceLimit = input.softvoice
-    ? ' SoftVoice only speaks Chinese, English or Japanese (zh/en/ja): Cantonese (yue) and Korean (ko) are rejected — switch back to PyTorch for those. Under auto, each clause chooses kana→Japanese, Han→Chinese, Latin→English.'
+    ? ' SoftVoice speaks 10 languages: zh, en, ja, ko, de, fr, es, it, ru and pt (Cantonese / yue is rejected — switch back to PyTorch for it). Under auto, each clause chooses kana→Japanese, Hangul→Korean, Han→Chinese, Latin→English; de/fr/es/it/ru/pt are explicit-only.'
     : '';
   // 补一句附件用法：模型才知道把回执里的 [blob …] 句柄填给别的发送工具。
   // 开了「交给其他插件」时整句都回附件；没开时 silent: true 也回，够旧 QQ 插件取语音条。
@@ -95,7 +142,8 @@ export function speakToolDescription(input: {
   const instructionPart = input.breezeCloud
     ? ' Breeze Blue (cloud) is speaking: you may pass instruction with a short performance direction (tone, emotion, delivery) written in the same language as the line, up to 1000 characters. It overrides the panel default for this line only; omit it to use the panel default.'
     : '';
-  return `${speak.description} Speech language: ${lang.name} — ${lang.rule}${softvoiceLimit}${share}${channel}${emotionPart}${instructionPart}`;
+  const statusPart = input.languageStatus ? ` ${input.languageStatus}` : '';
+  return `${speak.description} Speech language: ${lang.name} — ${lang.rule}${softvoiceLimit}${share}${channel}${emotionPart}${instructionPart}${statusPart}`;
 }
 
 /** 与框架一致的模板替换：只替换已声明变量；空值取 `{{name | 缺省文案}}` 或空串。 */
@@ -153,6 +201,9 @@ export interface EmotionView {
 /** 当前音色解析后的参考：`preset` 是预设 id 或自定义音色 id；手填路径时为 null。 */
 interface VoiceRef { audio: string; text: string; preset: string | null; emotion: string | null }
 
+/** 翻译/回退后的实际朗读计划：真正念的文本、实际送入引擎的语言、是否发生了翻译。 */
+interface SpeechPlan { text: string; lang: SpeechLang; translated: boolean }
+
 /** SoftVoice 请求只保留文本、解析后的语言与情绪参考 id，不带 GPT-SoVITS 参考/采样字段。 */
 interface SoftvoiceLineRequest { text: string; textLang: SpeechLang; softvoice: true; emotion?: string }
 type LineRequest = SynthRequest | SoftvoiceLineRequest;
@@ -164,6 +215,7 @@ type LineChunk = PcmChunk & { retried?: boolean; cacheHit?: boolean };
  */
 const WARMUP_TEXT: Record<SpeechLang, string> = {
   zh: '你好。', yue: '你好，唔該晒。', en: 'Hello.', ja: 'こんにちは。', ko: '안녕하세요.', auto: '你好，Hello。',
+  de: 'Hallo.', fr: 'Bonjour.', es: 'Hola.', it: 'Ciao.', ru: 'Привет.', pt: 'Olá.',
 };
 
 /** 气泡比上一声还新时说明模型把顺序倒过来了，气泡已经在台上；再老就不算这句的气泡。 */
@@ -182,6 +234,9 @@ const SING_PLAY_TIMEOUT_MS = 180_000;
 /** 一句合成失败后的总尝试上限：原句 + 连接重试 + 去颜文字 + 去标点。 */
 const MAX_TTS_ATTEMPTS = 4;
 
+/** 低内存自动休眠的检查间隔：不要太频繁，避免内存瞬时波动误触发。 */
+const LOW_MEMORY_POLL_MS = 15_000;
+
 /** 等 `ms` 毫秒后给出 `null`，给一段等待加个上限。 */
 const delayed = (ms: number): Promise<null> => new Promise((resolve) => {
   setTimeout(() => resolve(null), ms).unref();
@@ -191,7 +246,7 @@ const delayed = (ms: number): Promise<null> => new Promise((resolve) => {
 interface QueuedLine {
   /** 去掉标记后的台词，也就是气泡里该出现的那一段。 */
   text: string;
-  /** 真正送进合成器的文字：语音语言是 en/ja/ko 时可能是译文。 */
+  /** 真正送进合成器的文字：语音语言是可翻译目标语言（en/ja/ko 及 SoftVoice 的 de/fr/es/it/ru/pt）时可能是译文。 */
   spoken: string;
   at: number;
   /** true = 只合成不本机外放（这一句是发给别的渠道的）。 */
@@ -319,7 +374,7 @@ function playbackLeadWasSet(cfg: GptSovitsConfigSection, botDir: string, checkFi
  * 配置字段的 `x-options` 解析。definition.ts 的 `configOptions` 与自定义配置页共用这一份，
  * 少一个 case 就会退化成手填输入框（模型版本与音频后端就踩过这个坑）。
  */
-export function panelOptionsFor(kind: unknown, language: Language): Array<{ value: string; label: string }> | undefined {
+export function panelOptionsFor(kind: unknown, language: Language, langScope: TextLanguageScope = 'base'): Array<{ value: string; label: string }> | undefined {
   switch (kind) {
     case VOICE_OPTIONS:
       return [
@@ -327,7 +382,9 @@ export function panelOptionsFor(kind: unknown, language: Language): Array<{ valu
         ...customVoiceOptions(),
       ];
     case TEXT_LANGUAGE_OPTIONS:
-      return textLanguageOptions(language);
+      return textLanguageOptions(language, langScope);
+    case PLAYBACK_MODE_OPTIONS:
+      return playbackModeOptions(language);
     case PROMPT_LANGUAGE_OPTIONS:
       return promptLanguageOptions();
     case TIER_OPTIONS:
@@ -352,6 +409,8 @@ export function panelOptionsFor(kind: unknown, language: Language): Array<{ valu
 export class GptSovitsWorld implements World {
   readonly id = GPT_SOVITS_ID;
   private log: Logger = console as unknown as Logger;
+  /** 最近日志消息（仅消息文本，不含参数里的文本/密钥；诊断包用）。 */
+  private recentLogs: string[] = [];
   private readonly runtime: RuntimeJob;
   private readonly weights: WeightsJob;
   private server: SovitsServer;
@@ -382,6 +441,12 @@ export class GptSovitsWorld implements World {
   private gsvAllowedDirs = new Set<string>();
   /** gsv.cpp 目录探测结果缓存；面板每秒轮询，没必要每次都 readdir。 */
   private gsvReportCache: { root: string; at: number; report: GsvReport } | null = null;
+  /** 推理设备列表缓存（面板每秒轮询；异步后台刷新，不阻塞读取）。 */
+  private softvoiceDevicesCache: { root: string; at: number; devices: SoftvoiceDeviceInfo[]; problem: string | null } | null = null;
+  private softvoiceDevicesPending = false;
+  private gsvDevicesCache: { root: string; at: number; devices: GsvDeviceInfo[] } | null = null;
+  private gsvDevicesPending = false;
+  private nvidiaDevicesCache: { at: number; devices: NvidiaDevice[] } | null = null;
   private readonly player: Player;
   private readonly queue: QueuedLine[] = [];
   private pumping = false;
@@ -395,8 +460,10 @@ export class GptSovitsWorld implements World {
   /** 最近一次真正写进声卡的时刻；气泡比它新，说明这句的气泡已经先显示了。 */
   private lastSoundAt = 0;
   private lastError: string | null = null;
-  /** 最近一句真正送进合成器的文字：语音语言是 en/ja/ko 时这里是译文，和气泡本来就不同。 */
+  /** 最近一句真正送进合成器的文字：翻译模式下这里是译文，和气泡本来就不同。 */
   private lastSpoken: { text: string; translated: boolean; at: string } | null = null;
+  /** 译文缓存：key = 目标语言 + 原文；最多 200 条（FIFO/LRU），改翻译配置时清空。 */
+  private readonly translationCache = new Map<string, string>();
   private cuda: boolean | null = null;
   /** AMD 显卡的探测结果：只有在官方 ROCm 支持矩阵里才走 ROCm 档。 */
   private amd: AmdProbe = { kind: 'none' };
@@ -448,6 +515,9 @@ export class GptSovitsWorld implements World {
   /** 闲置停服的定时器，以及服务是否已因闲置停下（下一句自动唤醒）。 */
   private idleTimer: NodeJS.Timeout | undefined;
   private sleeping = false;
+  private sleepReason: 'idle' | 'low-memory' | null = null;
+  /** 低内存自动休眠的定时检查器。 */
+  private memoryTimer: NodeJS.Timeout | undefined;
   /** 用户在面板手动点了「停止」：桌宠 / 对话页的调用默认不覆盖这个意图。 */
   private serviceHeld = false;
   /** 正在替换运行时：先停服，替换期间禁止任何自动/按需拉起。 */
@@ -666,7 +736,19 @@ export class GptSovitsWorld implements World {
   /** 按 §6.2 规则逐段早校验语言：speak/API 在入队或拉起 worker 前就拒绝不支持的 yue/ko。 */
   private validateSoftvoiceLanguages(text: string, lineLang: SpeechLang): void {
     const setting = synthLangFor(text, lineLang);
+    softvoiceLangFor(text, setting);
     for (const piece of splitSoftvoiceText(text)) softvoiceLangFor(piece, setting);
+  }
+
+  /** 非 SoftVoice 引擎（PyTorch / gsv.cpp / 云端）不接受仅 SoftVoice 支持的 6 种显式语言。 */
+  private assertEngineLanguage(text: string, lineLang: SpeechLang): void {
+    if (this.softvoiceActive()) return;
+    const engine = this.engine();
+    if (engine !== 'local' && engine !== 'cloud') return;
+    const setting = synthLangFor(text, lineLang);
+    if (!(SOFTVOICE_ONLY_LANGS as readonly string[]).includes(setting)) return;
+    const label = SPEECH_LANG_LABELS[setting] ?? setting;
+    throw new Error(`当前引擎不支持 ${label}；该语言仅在 SoftVoice（轻核语音）下可用，请切换引擎或改回 auto/zh/yue/en/ja/ko。`);
   }
 
   /**
@@ -811,6 +893,155 @@ export class GptSovitsWorld implements World {
     const report = inspectGsvDir(root);
     this.gsvReportCache = { root, at: now, report };
     return report;
+  }
+
+  /** 面板用 SoftVoice 设备列表：运行中优先取 worker health；否则读缓存并后台刷新。 */
+  private softvoiceDevicesForPanel(): SoftvoiceDeviceInfo[] {
+    const root = this.softvoiceRuntimeDir();
+    if (!root) return [];
+    const live = this.softvoice.snapshot().health?.devices;
+    if (Array.isArray(live) && live.length) {
+      this.softvoiceDevicesCache = { root, at: Date.now(), devices: live, problem: null };
+      return live;
+    }
+    const cached = this.softvoiceDevicesCache;
+    if (cached && cached.root === root) {
+      if (Date.now() - cached.at > 60_000 && !this.softvoiceDevicesPending) this.refreshSoftvoiceDevices(root);
+      return cached.devices;
+    }
+    if (!this.softvoiceDevicesPending) this.refreshSoftvoiceDevices(root);
+    return [];
+  }
+
+  private refreshSoftvoiceDevices(root: string): void {
+    this.softvoiceDevicesPending = true;
+    void listSoftvoiceDevices(root).then((res) => {
+      this.softvoiceDevicesPending = false;
+      if (this.softvoiceRuntimeDir() !== root) return;
+      this.softvoiceDevicesCache = { root, at: Date.now(), devices: res.devices, problem: res.problem };
+    }).catch(() => { this.softvoiceDevicesPending = false; });
+  }
+
+  /** SoftVoice 设备下拉选项（配置页用；带缓存，同步探测一次）。 */
+  private softvoiceDeviceOptions(language: Language): Array<{ value: string; label: string }> {
+    const zh = language === 'zh' || language === 'zh-Hant';
+    const root = this.softvoiceRuntimeDir();
+    let devices: SoftvoiceDeviceInfo[] = [];
+    if (root) {
+      const cached = this.softvoiceDevicesCache;
+      if (cached && cached.root === root) devices = cached.devices;
+      else {
+        const res = listSoftvoiceDevicesSync(root);
+        this.softvoiceDevicesCache = { root, at: Date.now(), devices: res.devices, problem: res.problem };
+        devices = res.devices;
+      }
+      const live = this.softvoice.snapshot().health?.devices;
+      if (Array.isArray(live) && live.length) devices = live;
+    }
+    const options = [{ value: '', label: zh ? '自动（优先核显）' : 'Auto (prefer iGPU)' }];
+    for (const d of devices) {
+      const suffix = d.kind === 'integrated' ? (zh ? '（核显）' : ' (iGPU)') : d.kind === 'discrete' ? (zh ? '（独显）' : ' (dGPU)') : '';
+      options.push({ value: d.name, label: `${d.name}${suffix}` });
+    }
+    const selected = (this.cfg.softvoiceDevice ?? '').trim();
+    if (selected && !options.some((o) => o.value === selected)) {
+      options.push({ value: selected, label: `${selected}${zh ? '（当前配置，未检测到）' : ' (configured, not detected)'}` });
+    }
+    return options;
+  }
+
+  /** 面板用 gsv.cpp 设备列表（异步后台刷新）。 */
+  private gsvDevicesForPanel(): GsvDeviceInfo[] {
+    const root = this.gsvDir();
+    const exe = this.gsvReport()?.exe;
+    if (!root || !exe) return [];
+    const cached = this.gsvDevicesCache;
+    if (cached && cached.root === root) {
+      if (Date.now() - cached.at > 60_000 && !this.gsvDevicesPending) this.refreshGsvDevices(root, exe);
+      return cached.devices;
+    }
+    if (!this.gsvDevicesPending) this.refreshGsvDevices(root, exe);
+    return [];
+  }
+
+  private refreshGsvDevices(root: string, exe: string): void {
+    this.gsvDevicesPending = true;
+    void listGsvDevices(exe).then((devices) => {
+      this.gsvDevicesPending = false;
+      if (this.gsvDir() !== root) return;
+      this.gsvDevicesCache = { root, at: Date.now(), devices };
+    }).catch(() => { this.gsvDevicesPending = false; });
+  }
+
+  /** gsv.cpp 设备下拉选项（配置页用；同步调用 --list-devices 并缓存）。 */
+  private gsvDeviceOptions(language: Language): Array<{ value: string; label: string }> {
+    const zh = language === 'zh' || language === 'zh-Hant';
+    const root = this.gsvDir();
+    const exe = this.gsvReport()?.exe;
+    let devices: GsvDeviceInfo[] = [];
+    if (root && exe) {
+      const cached = this.gsvDevicesCache;
+      if (cached && cached.root === root) devices = cached.devices;
+      else {
+        devices = listGsvDevicesSync(exe);
+        this.gsvDevicesCache = { root, at: Date.now(), devices };
+      }
+    }
+    const options = [
+      { value: 'vulkan', label: zh ? 'Vulkan（自动）' : 'Vulkan (auto)' },
+      ...devices.map((d) => ({ value: `vulkan:${d.index}`, label: `GPU ${d.index} · ${d.name}` })),
+      { value: 'cpu', label: zh ? 'CPU（很慢）' : 'CPU (very slow)' },
+    ];
+    const selected = normalizeGsvDevice(this.cfg.gsvCppDevice);
+    if (!options.some((o) => o.value === selected)) {
+      options.splice(options.length - 1, 0, { value: selected, label: `${selected}${zh ? '（未检测到）' : ' (not detected)'}` });
+    }
+    return options;
+  }
+
+  /** PyTorch 显式选择的 GPU 索引；空/非数字 = 自动。 */
+  private torchDeviceIndex(): number | null {
+    const raw = String(this.cfg.torchDevice ?? '').trim();
+    if (!/^\d+$/.test(raw)) return null;
+    const n = Number(raw);
+    return Number.isInteger(n) && n >= 0 ? n : null;
+  }
+
+  /** 缓存 30 秒的 NVIDIA 设备列表（nvidia-smi -L）。 */
+  private nvidiaDevices(): NvidiaDevice[] {
+    const now = Date.now();
+    if (!this.nvidiaDevicesCache || now - this.nvidiaDevicesCache.at > 30_000) {
+      this.nvidiaDevicesCache = { at: now, devices: listNvidiaDevicesSync() };
+    }
+    return this.nvidiaDevicesCache.devices;
+  }
+
+  /** 从 ROCm 探针缓存读取设备表（只有缓存命中且 gfx 一致才有）。 */
+  private rocmDevices(): HipDevice[] {
+    if (this.amd.kind !== 'supported') return [];
+    try {
+      return cachedHipDevices(readFileSync(join(this.opts.dataDir, HIP_CACHE_FILE), 'utf8'), this.amd.gpu.gfx) ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  /** PyTorch 设备下拉选项（配置页用；按当前档位给 CUDA / ROCm 设备）。 */
+  private torchDeviceOptions(language: Language): Array<{ value: string; label: string }> {
+    const zh = language === 'zh' || language === 'zh-Hant';
+    const options = [{ value: '', label: zh ? '自动（默认显卡）' : 'Auto (default GPU)' }];
+    if (this.tier() === 'cuda') {
+      for (const d of this.nvidiaDevices()) options.push({ value: String(d.index), label: `GPU ${d.index} · ${d.name}` });
+    } else if (this.tier() === 'rocm') {
+      for (const d of this.rocmDevices()) {
+        options.push({ value: String(d.index), label: `GPU ${d.index} · ${d.name || d.arch}${d.name ? ` (${d.arch})` : ''}` });
+      }
+    }
+    const selected = this.torchDeviceIndex();
+    if (selected !== null && !options.some((o) => o.value === String(selected))) {
+      options.push({ value: String(selected), label: `GPU ${selected}${zh ? '（当前配置，未检测到）' : ' (configured, not detected)'}` });
+    }
+    return options;
   }
 
   /** 生效的云端服务商：显式选的优先；空串按地址推断（老配置升级后行为不变）。 */
@@ -1403,6 +1634,10 @@ export class GptSovitsWorld implements World {
     const base: Record<string, string> = {
       'sovits.state': this.stateFor(w),
       'sovits.language': `${lang.name}——${lang.rule}`,
+      'sovits.languageStatus': languageStatusLine({
+        promptLang: this.cfg.promptLanguage === 'en' ? 'en' : 'zh', engine: this.engine(), softvoice: this.softvoiceActive(),
+        cloudProvider: this.cloudSpec().id, textLang: this.cfg.textLang, autoTranslate: this.autoTranslate(), translateModel: this.cfg.translateModel,
+      }),
       'sovits.share': shareWords(this.cfg.promptLanguage, this.cfg.shareAudio),
       'sovits.emotions': emotionRule,
       'sovits.channel': channelWords(this.cfg.promptLanguage, this.cfg.channelVoice),
@@ -1448,7 +1683,7 @@ export class GptSovitsWorld implements World {
       const packIssue = this.softvoicePackIssue();
       if (packIssue) return w.error(packIssue);
       if (this.url()) return w.available;
-      if (this.sleeping) return w.asleep;
+      if (this.sleeping) return this.sleepReason === 'low-memory' ? w.asleepLowMemory : w.asleep;
       const st = this.softvoice.state();
       if (st.phase === 'error') return w.error(st.detail ?? '');
       if (this.softvoiceLastSwitchError && !this.url()) return w.error(this.softvoiceLastSwitchError);
@@ -1457,7 +1692,7 @@ export class GptSovitsWorld implements World {
     }
     if (!this.voice()) return this.voiceIssue ?? w.noVoice;
     if (this.url()) return w.available;
-    if (this.sleeping) return w.asleep;
+    if (this.sleeping) return this.sleepReason === 'low-memory' ? w.asleepLowMemory : w.asleep;
     const st = this.gsvActive() ? this.gsv.state() : this.server.state();
     if (st.phase === 'error') return w.error(st.detail ?? '');
     if (st.phase === 'starting' || this.warming || this.launching) return w.starting;
@@ -1490,6 +1725,10 @@ export class GptSovitsWorld implements World {
           channelVoice: this.cfg.channelVoice,
           emotionNames,
           breezeCloud: this.engine() === 'cloud' && this.cloudSpec().id === 'breeze',
+          languageStatus: languageStatusLine({
+            promptLang: 'en', engine: this.engine(), softvoice: this.softvoiceActive(), cloudProvider: this.cloudSpec().id,
+            textLang: this.cfg.textLang, autoTranslate: this.autoTranslate(), translateModel: this.cfg.translateModel,
+          }),
         }),
         parameters: { ...speak!.parameters, properties },
         handler: async (args) => {
@@ -1508,7 +1747,7 @@ export class GptSovitsWorld implements World {
           if (rawLang === undefined || rawLang === null || String(rawLang).trim() === '' || lineLang) return outcome;
           return {
             ...outcome,
-            text: `${outcome.text} (lang "${String(rawLang)}" is invalid; expected zh, ja, en, yue, ko or auto, so the configured speech language was used.)`,
+            text: `${outcome.text} (lang "${String(rawLang)}" is invalid; expected zh, ja, en, yue, ko, de, fr, es, it, ru, pt or auto, so the configured speech language was used.)`,
           };
         },
       },
@@ -1579,6 +1818,13 @@ export class GptSovitsWorld implements World {
       return { text: 'Nothing to say: the text has only markup.' };
     }
     const cloud = this.engine() === 'cloud';
+    if (!this.softvoiceActive()) {
+      try {
+        this.assertEngineLanguage(text, lineLang);
+      } catch (err) {
+        return { text: `Voice unavailable: ${err instanceof Error ? err.message : String(err)}`, failed: true };
+      }
+    }
     if (cloud) {
       if (!this.cloudReady()) {
         return { text: `Voice unavailable: cloud mode is on but ${this.cloudIssue()}.`, failed: true };
@@ -1602,8 +1848,9 @@ export class GptSovitsWorld implements World {
     const ready = cloud || !!this.url();
     if (!ready) return { text: `Voice unavailable: ${this.stateFor(stateWords('en'))}.`, failed: true };
     // 翻译放在排队之前：回执要写清真正念出去的是哪句；放进 pump 里做的话，模型永远看不到译文。
-    const spoken = await this.prepareSpeechText(text, lineLang);
-    this.lastSpoken = { text: spoken, translated: spoken !== text, at: nowIso(this.opts.timezone) };
+    const plan = await this.prepareSpeechText(text, lineLang);
+    const spoken = plan.text;
+    this.lastSpoken = { text: spoken, translated: plan.translated, at: nowIso(this.opts.timezone) };
     const ahead = this.queue.length + (this.current ? 1 : 0);
     // 开启「交给其他插件」或这一句本来就不外放（silent）时收下整句 PCM：
     // 后者让旧 QQ 插件（qq_draft 的 voice 只认 log:/mem: 句柄）拿到可发送的附件。
@@ -1636,7 +1883,7 @@ export class GptSovitsWorld implements World {
         ...(emotionToken ? { emotion: emotionToken } : {}),
         ...(forceEmotion ? { forceEmotion: true } : {}),
         ...(ref ? { ref } : {}),
-        ...(langOverride ? { lang: langOverride } : {}),
+        lang: plan.lang,
         ...(lineInstruction ? { instruction: lineInstruction } : {}),
         ...(finish ? { finish } : {}),
       });
@@ -1646,7 +1893,7 @@ export class GptSovitsWorld implements World {
     // 气泡才会在声音响起时出现（多句排队时等轮到这一句）。silent / 不外放没有声音要对齐；
     // silent / shareAudio 要交付整句 PCM，下面等 finished。
     if (!silent && this.cfg.playLocally) await started;
-    const said = spokenReceipt(spoken, { ahead, lang: lineLang, translated: spoken !== text });
+    const said = spokenReceipt(spoken, { ahead, lang: plan.lang, translated: plan.translated });
     if (!finished) return { text: said };
     const wav = await Promise.race([finished, delayed(SHARE_WAIT_MAX_MS)]);
     if (!wav) return { text: `${said} No audio attachment this time: the line did not finish within ${SHARE_WAIT_MAX_MS / 1000} s.` };
@@ -1767,11 +2014,47 @@ export class GptSovitsWorld implements World {
     let released = leadMs <= 0;
     let queued = false;
     let announced = false;
+    let cancelFrameFallback: (() => void) | undefined;
     const noteQueued = (): void => { if (queued) return; queued = true; onQueued(); };
+    const announceNow = (): void => {
+      if (announced) return;
+      announced = true;
+      cancelFrameFallback?.();
+      first = Date.now();
+      onFirst();
+    };
     const announce = (startsIn: number): void => {
       if (announced) return;
       announced = true;
       first = this.startWhenAudible(startsIn, onFirst);
+    };
+    /** RtAudio 真首帧回调路径：等设备消费到这一句第一帧再放行；挂一个安全超时防设备异常卡死。 */
+    const waitFrame = (startsIn: number): void => {
+      if (announced || cancelFrameFallback) return;
+      // 先给一个估算值，防止 pump 在 playLine 返回时误判「没有出过声」立刻放行；真首帧到达后由 announceNow 覆盖。
+      first = Date.now() + Math.max(0, startsIn);
+      const delay = Math.max(1200, startsIn + 1500);
+      const fire = (): void => {
+        clearTimeout(timer);
+        this.pendingStarts.delete(fire);
+        cancelFrameFallback = undefined;
+        announceNow();
+      };
+      const timer = setTimeout(fire, delay);
+      timer.unref();
+      cancelFrameFallback = () => {
+        clearTimeout(timer);
+        this.pendingStarts.delete(fire);
+        cancelFrameFallback = undefined;
+      };
+      this.pendingStarts.add(fire);
+    };
+    const onFrame = (): void => { announceNow(); };
+    /** 能拿到 RtAudio 逐帧回调就等真首帧；系统播放器 / 旧路径仍用队列时长估算。 */
+    const scheduleAudible = (startsIn: number): void => {
+      if (announced) return;
+      if (this.player.hasFramePlayback === true) waitFrame(startsIn);
+      else announce(startsIn);
     };
     const release = async (): Promise<void> => {
       if (released) return;
@@ -1783,11 +2066,11 @@ export class GptSovitsWorld implements World {
       let startsIn = 0;
       for (let i = 0; i < parts.length; i++) {
         const part = parts[i]!;
-        const written = await this.player.write(part.rate, part.pcm, gain);
+        const written = await this.player.write(part.rate, part.pcm, gain, !system && i === 0 && !announced ? onFrame : undefined);
         if (i === 0 && typeof written === 'number' && written > 0) startsIn = written;
       }
       noteQueued();
-      if (!system) announce(startsIn);
+      if (!system) scheduleAudible(startsIn);
     };
     let softRetried = false;
     let softCacheHit = false;
@@ -1803,9 +2086,9 @@ export class GptSovitsWorld implements World {
         continue;
       }
       if (released) {
-        const written = await this.player.write(c.sampleRate, c.pcm, gain);
+        const written = await this.player.write(c.sampleRate, c.pcm, gain, !system && !announced ? onFrame : undefined);
         noteQueued();
-        if (!system && !announced) announce(typeof written === 'number' && written > 0 ? written : 0);
+        if (!system && !announced) scheduleAudible(typeof written === 'number' && written > 0 ? written : 0);
       } else {
         held.push({ rate: c.sampleRate, pcm: c.pcm });
         heldMs += ms;
@@ -1853,10 +2136,27 @@ export class GptSovitsWorld implements World {
     });
   }
 
-  /** 本句的预缓冲门槛；没有样本、生成快于播放、系统播放器或本句不落声卡时都给 0。 */
+  /**
+   * 本句的预缓冲门槛（毫秒）：统一播放策略 `auto` 沿用各引擎默认，`continuous` 优先连续、
+   * `early` 优先开口；系统播放器/静默/整句返回场景不适用。没有样本、生成快于播放时 auto 给 0。
+   */
   private leadTargetMs(spoken: string, silent: boolean): number {
     if (silent || this.player.usesSystemPlayer) return 0;
-    // SoftVoice 自带 gate（P2）与首包流式；不能用 gsv 的 800ms 提前量把它拖慢。
+    const mode = normalizePlaybackMode(this.cfg.playbackMode);
+    if (mode === 'early') return 0;
+    if (mode === 'continuous') {
+      if (this.gsvActive()) {
+        return Math.max(0, Math.min(GSV_LEAD_MAX_MS, Math.max(GSV_LEAD_DEFAULT_MS, this.cfg.gsvLeadMs ?? GSV_LEAD_DEFAULT_MS)));
+      }
+      if (this.softvoiceActive()) return 800;
+      const s = this.rtfWindows.torch.summary();
+      if (s && s.secondsPerChar > 0) {
+        const ratio = (this.cfg.playbackLead ?? 0) > 0 ? this.cfg.playbackLead : PLAYBACK_LEAD_CPU_DEFAULT;
+        return Math.min(LEAD_CAP_MS, Math.max(800, Math.round(ratio * s.secondsPerChar * spoken.length * 1000)));
+      }
+      return 1000;
+    }
+    // auto：SoftVoice 自带 gate（P2）与首包流式；不能用 gsv 的 800ms 提前量把它拖慢。
     if (this.softvoiceActive()) return 0;
     // gsv 的流按片段成块到达，和 RTF 无关：固定再攒一点，抹平段间空档。老配置没这个键时用默认值。
     const gsvLead = this.gsvActive()
@@ -2180,16 +2480,24 @@ export class GptSovitsWorld implements World {
     this.idleTimer.unref();
   }
 
-  /** 闲置到点：停掉本机服务并把状态记为休眠，下一句 `sovits_speak` 会重新拉起。 */
-  private async sleep(): Promise<void> {
-    this.idleTimer = undefined;
+  /** 停掉本机服务并把状态记为休眠（原因：闲置到点 / 可用内存低于阈值）；下一句 `sovits_speak` 会重新拉起。 */
+  private async sleep(reason: 'idle' | 'low-memory' = 'idle', memory?: { availableMiB: number; thresholdMiB: number }): Promise<void> {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = undefined;
+    }
     if (this.stopped || this.sleeping) return;
     if (this.queue.length || this.current || this.pumping) return this.armIdle();
+    const low = reason === 'low-memory';
+    const detail = low
+      ? { availableMiB: memory?.availableMiB, thresholdMiB: memory?.thresholdMiB }
+      : { minutes: this.cfg.idleMinutes };
     if (this.softvoiceActive()) {
       if (this.softvoice.state().phase !== 'ready') return;
       this.sleeping = true;
+      this.sleepReason = reason;
       this.warmed = false;
-      this.log.info('SoftVoice 服务闲置，停掉以释放显存', { minutes: this.cfg.idleMinutes });
+      this.log.info(low ? '系统可用内存低于阈值，停掉 SoftVoice 服务以释放资源' : 'SoftVoice 服务闲置，停掉以释放显存', detail);
       await this.softvoice.stop();
       this.refreshPrefix();
       return;
@@ -2197,18 +2505,46 @@ export class GptSovitsWorld implements World {
     if (this.gsvActive()) {
       if (this.gsv.state().phase !== 'ready') return;
       this.sleeping = true;
+      this.sleepReason = reason;
       this.warmed = false;
-      this.log.info('gsv.cpp 服务闲置，停掉以释放显存', { minutes: this.cfg.idleMinutes });
+      this.log.info(low ? '系统可用内存低于阈值，停掉 gsv.cpp 服务以释放资源' : 'gsv.cpp 服务闲置，停掉以释放显存', detail);
       await this.gsv.stop();
       this.refreshPrefix();
       return;
     }
     if (this.backend().kind === 'remote' || this.server.state().phase !== 'ready') return;
     this.sleeping = true;
+    this.sleepReason = reason;
     this.warmed = false;
-    this.log.info('推理服务闲置，停掉以释放显存', { minutes: this.cfg.idleMinutes });
+    this.log.info(low ? '系统可用内存低于阈值，停掉推理服务以释放资源' : '推理服务闲置，停掉以释放显存', detail);
     await this.server.stop();
     this.refreshPrefix();
+  }
+
+  /**
+   * 检查系统可用内存：低于 `lowMemorySleepMiB` 且没有在播/排队的句子、本地服务已就绪时停服休眠。
+   * `availableBytes` 可显式传入（单测用）；不传则读系统可用内存。返回是否触发了休眠。
+   */
+  private async maybeSleepForLowMemory(availableBytes?: number): Promise<boolean> {
+    const thresholdMiB = Math.max(0, Number(this.cfg.lowMemorySleepMiB) || 0);
+    if (thresholdMiB <= 0) return false;
+    if (this.stopped || this.sleeping || this.maintaining || this.engine() !== 'local') return false;
+    if (this.queue.length || this.current || this.pumping) return false;
+    const ready = this.softvoiceActive()
+      ? this.softvoice.state().phase === 'ready'
+      : this.gsvActive()
+        ? this.gsv.state().phase === 'ready'
+        : this.backend().kind !== 'remote' && this.server.state().phase === 'ready';
+    if (!ready) return false;
+    const available = typeof availableBytes === 'number' && Number.isFinite(availableBytes) ? availableBytes : freemem();
+    if (!Number.isFinite(available)) return false;
+    const thresholdBytes = thresholdMiB * 1024 * 1024;
+    if (available >= thresholdBytes) return false;
+    await this.sleep('low-memory', {
+      availableMiB: Math.round(available / (1024 * 1024)),
+      thresholdMiB,
+    });
+    return this.sleeping && this.sleepReason === 'low-memory';
   }
 
   /** 合成一句要用的请求参数；预热时可指定语言。SoftVoice 只产出 text 与解析后的 textLang。 */
@@ -2254,26 +2590,70 @@ export class GptSovitsWorld implements World {
   }
 
   /**
-   * 合成前的文本准备：`textLang` 选 en/ja/ko 且文字还不是该语言时，先用配置的翻译模型把整段文字
-   * 翻成目标语言再送合成（切句由服务端的 `cut5` 在译文上做）。没配翻译模型或翻译失败时按原文合成。
+   * 翻译前判断原文语言/脚本（仅用于选择翻译与回退语言，不影响参考台本的 promptLang）：
+   * 假名→ja、谚文→ko、粤语特征→yue、汉字→zh、西里尔字母→ru、其余拉丁→en。
+   * 拉丁语系共用拉丁脚本，无法仅凭字符区分 en/de/fr/es/it/pt，统一归为 en。
    */
-  private async prepareSpeechText(text: string, textLang: SpeechLang): Promise<string> {
-    if (textLang !== 'en' && textLang !== 'ja' && textLang !== 'ko') return text;
+  private translationSourceOf(text: string): SpeechLang {
+    const value = String(text ?? '');
+    const cjk = /[\u3041-\u3096\u3099\u309a\u30a1-\u30fa\u30fc\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]/;
+    if (/[\u0400-\u04ff]/.test(value) && !cjk.test(value)) return 'ru';
+    return promptLanguageOf(value);
+  }
+
+  /** 翻译未配置或失败时，按原文语言回退送给引擎（不支持的源语言用 auto）。 */
+  private fallbackSpeechLang(source: SpeechLang, requested: SpeechLang): SpeechLang {
+    if (this.softvoiceActive()) {
+      return source === 'auto' || (SOFTVOICE_LANGS as readonly string[]).includes(source) ? source : 'auto';
+    }
+    if (this.engine() === 'cloud') {
+      return source === 'zh' || source === 'en' || source === 'ja' || source === 'ko' ? source : requested;
+    }
+    return source === 'zh' || source === 'yue' || source === 'en' || source === 'ja' || source === 'ko' ? source : 'auto';
+  }
+
+  /**
+   * 合成前的文本准备：目标语言属于可翻译集合（en/ja/ko 及 SoftVoice 的 de/fr/es/it/ru/pt）且原文
+   * 不是该语言时，先用配置的翻译模型整段翻译再送合成；译文按「目标语言+原文」缓存（≤200 条 LRU）。
+   * 拉丁语系共用拉丁脚本：纯拉丁原文遇拉丁目标语言（en/de/fr/es/it/pt）默认视为已是目标语言，不重复翻译。
+   * 未配置翻译模型或翻译失败时按原文合成，并回退为原文语言（不支持的源语言用 auto），避免用外语嗓音硬读原文。
+   */
+  private async prepareSpeechText(text: string, textLang: SpeechLang): Promise<SpeechPlan> {
+    const asIs = (): SpeechPlan => ({ text, lang: textLang, translated: false });
+    if (!isTranslateLang(textLang)) return asIs();
     const src = text.trim();
-    if (!src || promptLanguageOf(src) === textLang) return text;
+    if (!src) return asIs();
+    const source = this.translationSourceOf(src);
+    const latinTarget = textLang === 'en' || textLang === 'de' || textLang === 'fr' || textLang === 'es' || textLang === 'it' || textLang === 'pt';
+    if (source === textLang || (latinTarget && source === 'en')) return asIs();
     const endpoint = (this.cfg.translateEndpoint ?? '').trim();
     const model = (this.cfg.translateModel ?? '').trim();
-    if (!endpoint || !model) return text;
+    const fallbackLang = this.fallbackSpeechLang(source, textLang);
+    if (!endpoint || !model) return { text, lang: fallbackLang, translated: false };
+    const key = `${textLang}\n${src}`;
+    const cached = this.translationCache.get(key);
+    if (cached) {
+      // LRU：命中后挪到末尾
+      this.translationCache.delete(key);
+      this.translationCache.set(key, cached);
+      this.log.info('语音译文缓存命中', { to: textLang, inChars: [...src].length });
+      return { text: cached, lang: textLang, translated: true };
+    }
     const keyName = (this.cfg.translateApiKeySecret ?? '').trim();
     const apiKey = keyName ? this.readHostSecret(keyName) : '';
     const out = await translateTo(src, textLang, { endpoint, apiKey, model }, this.log);
-    if (!out) return text;
-    this.log.info('GPT-SoVITS 语音先翻译再合成', { to: textLang, inChars: [...src].length, outChars: [...out].length });
-    return out;
+    if (!out) return { text, lang: fallbackLang, translated: false };
+    this.translationCache.set(key, out);
+    if (this.translationCache.size > 200) {
+      const oldest = this.translationCache.keys().next().value;
+      if (oldest !== undefined) this.translationCache.delete(oldest);
+    }
+    this.log.info('语音先翻译再合成', { to: textLang, inChars: [...src].length, outChars: [...out].length });
+    return { text: out, lang: textLang, translated: true };
   }
 
   async start(host: WorldHost): Promise<void> {
-    this.log = host.log;
+    this.log = this.tapLogger(host.log);
     this.host = host;
     this.server = new SovitsServer(this.log, (detail) => this.onServerExit(detail));
     this.gsv = new GsvCppServer(this.log, (detail) => this.onServerExit(detail));
@@ -2287,7 +2667,7 @@ export class GptSovitsWorld implements World {
     this.stopped = false;
     this.shutdownSnapshot = null;
     this.announced = null;
-    this.sleeping = false;
+    this.sleeping = false; this.sleepReason = null;
     this.serviceHeld = false;
     this.appliedWeights = '';
     this.appliedVersion = null;
@@ -2326,6 +2706,9 @@ export class GptSovitsWorld implements World {
     // 前缀是在 start 之后才组装的，这里记录当前配置基线；只有之后的变化才请求重建。
     this.appliedPrefixSig = this.prefixConfigSignature();
     this.langTimer = setInterval(() => { this.syncLanguage(); this.syncEmotionContext(); this.syncPrefix(); }, 1000);
+    if (this.memoryTimer) clearInterval(this.memoryTimer);
+    this.memoryTimer = setInterval(() => { void this.maybeSleepForLowMemory(); }, LOW_MEMORY_POLL_MS);
+    this.memoryTimer.unref();
     if (this.launching && this.canStart()) void this.startServer().finally(() => { this.launching = false; });
     else this.launching = false;
     void this.startHttpApi();
@@ -2544,6 +2927,8 @@ export class GptSovitsWorld implements World {
     this.shutdownSnapshot = null;
     if (this.langTimer) clearInterval(this.langTimer);
     this.langTimer = undefined;
+    if (this.memoryTimer) clearInterval(this.memoryTimer);
+    this.memoryTimer = undefined;
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = undefined;
     if (this.emotionWarmTimer) clearTimeout(this.emotionWarmTimer);
@@ -2552,7 +2937,7 @@ export class GptSovitsWorld implements World {
     this.softvoiceReconcileTimer = undefined;
     this.softvoiceRunningSpec = null;
     this.softvoiceFailedSpec = null;
-    this.sleeping = false;
+    this.sleeping = false; this.sleepReason = null;
     this.hush();
     this.player.close();
     this.runtime.cancel();
@@ -2711,12 +3096,13 @@ export class GptSovitsWorld implements World {
     const lineLang = job.lang ?? this.cfg.textLang;
     if (this.engine() === 'none') throw new Error(`voice unavailable: ${this.stateFor(stateWords('en'))}`);
     if (this.softvoiceActive()) this.validateSoftvoiceLanguages(job.text, lineLang);
+    else this.assertEngineLanguage(job.text, lineLang);
     // 云端：音色由 cloudVoiceId 决定，调用方点名的本地音色/参考音频不参与。
     if (this.engine() === 'cloud') {
       if (!this.cloudReady()) throw new Error(`cloud not ready: ${this.cloudIssue()}`);
       const t0 = Date.now();
-      const spoken = await this.prepareSpeechText(job.text, lineLang);
-      const audio = await this.synthCloudLine(spoken, signal, lineLang);
+      const plan = await this.prepareSpeechText(job.text, lineLang);
+      const audio = await this.synthCloudLine(plan.text, signal, plan.lang);
       return { wav: audio.wav, firstMs: Date.now() - t0, totalMs: Date.now() - t0 };
     }
     if (this.softvoiceActive()) return this.synthesizeForApiSoftvoice(job, signal, lineLang);
@@ -2736,15 +3122,16 @@ export class GptSovitsWorld implements World {
     // 「其他插件来取音频」不该挑时间：没起就起，睡着就叫醒。以前只在休眠时唤醒，
     // 进程刚起来、引擎还没起过的冷启动场景（autoStart 关着）会一直回 503。
     if (!this.url() && this.canStart()) {
-      this.sleeping = false;
+      this.sleeping = false; this.sleepReason = null;
       this.log.info('语音接口来人取音频，这就把推理服务拉起来');
       await this.startServer();
     }
     const url = this.url();
     if (!url) throw new Error(`voice not ready: ${this.stateFor(stateWords('en'))}`);
     const gain = this.backend().kind === 'remote' || this.gsvActive() || this.softvoiceActive() ? 1 : OUTPUT_GAIN[this.version()];
-    const spoken = await this.prepareSpeechText(job.text, lineLang);
-    const req = this.request(spoken, voice, lineLang) as SynthRequest;
+    const plan = await this.prepareSpeechText(job.text, lineLang);
+    const spoken = plan.text;
+    const req = this.request(spoken, voice, plan.lang) as SynthRequest;
     const chunks: Buffer[] = [];
     let rate = 0;
     let audioMs = 0;
@@ -2801,13 +3188,14 @@ export class GptSovitsWorld implements World {
       this.log.warn('SoftVoice 下 HTTP 接口的 seed 参数不生效，已忽略', { seed: job.seed });
     }
     if (!this.url() && this.canStart()) {
-      this.sleeping = false;
+      this.sleeping = false; this.sleepReason = null;
       this.log.info('语音接口来人取音频，这就把 SoftVoice 推理服务拉起来');
       await this.startServer();
     }
     if (!this.url()) throw new Error(`voice not ready: ${this.stateFor(stateWords('en'))}`);
-    const spoken = await this.prepareSpeechText(job.text, lineLang);
-    const setting = synthLangFor(spoken, lineLang);
+    const plan = await this.prepareSpeechText(job.text, lineLang);
+    const spoken = plan.text;
+    const setting = synthLangFor(spoken, plan.lang);
     const explicitEmotion = (job.emotion ?? '').trim();
     let softEmotion: string | undefined;
     if (explicitEmotion) {
@@ -2976,7 +3364,7 @@ export class GptSovitsWorld implements World {
       return;
     }
     if (this.gsvActive()) {
-      this.sleeping = false;
+      this.sleeping = false; this.sleepReason = null;
       this.warmed = false;
       // 预设参考音频随包发在 assets/voices；自定义音色可能在任何目录。都要放行给 gsv_server。
       const voice = this.voice();
@@ -2988,7 +3376,7 @@ export class GptSovitsWorld implements World {
       this.gsvAllowedDirs = new Set(allow);
       await this.gsv.start({
         dir: this.gsvDir(),
-        device: this.cfg.gsvCppDevice === 'cpu' ? 'cpu' : 'vulkan',
+        device: normalizeGsvDevice(this.cfg.gsvCppDevice),
         dataDir: this.opts.dataDir,
         allowPaths: allow,
         externalUrl: this.cfg.gsvCppUrl.trim(),
@@ -2999,7 +3387,7 @@ export class GptSovitsWorld implements World {
     }
     const b = this.backend();
     if (b.kind === 'remote') return;
-    this.sleeping = false;
+    this.sleeping = false; this.sleepReason = null;
     this.warmed = false;
     const trained = this.trained().weights;
     const gfx = this.amd.kind === 'supported' ? this.amd.gpu.gfx : null;
@@ -3014,6 +3402,7 @@ export class GptSovitsWorld implements World {
       patchRuntime: b.kind === 'managed',
       maxVramGb: this.cfg.maxVramGb ?? VRAM_CAP_DEFAULT_GB,
       gfx,
+      deviceIndex: this.torchDeviceIndex(),
       miopenFindMode: miopenMode,
     };
     await this.server.start(spec);
@@ -3058,6 +3447,7 @@ export class GptSovitsWorld implements World {
       dir: root,
       voiceKey,
       voicePackDir,
+      device: (this.cfg.softvoiceDevice ?? '').trim() || undefined,
       refPadFrames: normalizeSoftvoicePad(this.cfg.softvoiceRefPadFrames),
       flashAttention: this.cfg.softvoiceFlashAttention === true,
       cache: this.cfg.softvoiceCache === true,
@@ -3072,7 +3462,7 @@ export class GptSovitsWorld implements World {
   /** 启动 SoftVoice worker；失败时状态留在 SoftvoiceServer 里，不自动切回其他引擎。 */
   private async launchSoftvoice(): Promise<void> {
     if (this.stopped) return;
-    this.sleeping = false;
+    this.sleeping = false; this.sleepReason = null;
     this.warmed = false;
     const issue = this.softvoiceIssue();
     if (issue) {
@@ -3128,7 +3518,7 @@ export class GptSovitsWorld implements World {
     this.softvoicePendingVoiceKey = nextSpec.voiceKey ?? 'builtin';
     this.softvoiceLastSwitchError = null;
     this.hush();
-    this.sleeping = false;
+    this.sleeping = false; this.sleepReason = null;
     this.warmed = false;
     try {
       // 先停旧 worker（同时中止当前 HTTP 请求），再启候选。
@@ -3257,7 +3647,7 @@ export class GptSovitsWorld implements World {
     this.softvoicePendingVoiceKey = nextSpec.voiceKey || 'builtin';
     this.softvoiceLastSwitchError = null;
     this.hush();
-    this.sleeping = false;
+    this.sleeping = false; this.sleepReason = null;
     try {
       this.writeSoftvoiceEmotionManifest(nextSpec.voiceKey || 'builtin');
       await this.softvoice.switchVoice({
@@ -3379,7 +3769,7 @@ export class GptSovitsWorld implements World {
     this.warming = true;
     let failure: string | null = null;
     try {
-      const lang = this.cfg.textLang;
+      const lang = (SOFTVOICE_ONLY_LANGS as readonly string[]).includes(this.cfg.textLang) ? 'auto' : this.cfg.textLang;
       const refs = this.warmRefs(voice);
       for (const [i, ref] of refs.entries()) {
         try {
@@ -3435,7 +3825,7 @@ export class GptSovitsWorld implements World {
     if (refs.length < 2) return;
     this.warming = true;
     try {
-      const lang = this.cfg.textLang;
+      const lang = (SOFTVOICE_ONLY_LANGS as readonly string[]).includes(this.cfg.textLang) ? 'auto' : this.cfg.textLang;
       for (const ref of refs) {
         try {
           for await (const _ of this.synthStream(st.url, this.request(WARMUP_TEXT[lang], ref, lang))) { /* 丢掉音频 */ }
@@ -3449,7 +3839,7 @@ export class GptSovitsWorld implements World {
 
   private async restartServer(): Promise<void> {
     this.hush();
-    this.sleeping = false;
+    this.sleeping = false; this.sleepReason = null;
     await Promise.all([this.server.stop(), this.gsv.stop(), this.softvoice.stop()]);
     if (this.canStart()) await this.startServer();
   }
@@ -3882,7 +4272,7 @@ export class GptSovitsWorld implements World {
       : {
         label: t.lamp,
         state: st.phase === 'ready' && this.warmed ? 'online' : st.phase === 'starting' || this.warming ? 'loading' : st.phase === 'error' ? 'error' : 'offline',
-        hint: none ? t.engineDisabled : bad ? t.modelMismatchHint : this.sleeping ? t.asleep : st.detail ?? undefined,
+        hint: none ? t.engineDisabled : bad ? t.modelMismatchHint : this.sleeping ? (this.sleepReason === 'low-memory' ? t.asleepLowMemory : t.asleep) : st.detail ?? undefined,
       };
     return {
       label: t.label,
@@ -3907,6 +4297,7 @@ export class GptSovitsWorld implements World {
           { name: 'sovits.state', description: language === 'zh' || language === 'zh-Hant' ? '语音此刻的状态。' : 'The voice state at this moment.' },
           { name: 'sovits.share', description: language === 'zh' || language === 'zh-Hant' ? '开着「交给其他插件」时告诉 bot 怎么把同一句发出去；没开时为空。' : 'How to hand the same line to another plugin while the attachment mode is on; empty when it is off.' },
           { name: 'sovits.emotions', description: language === 'zh' || language === 'zh-Hant' ? '开着「模型自主判断情绪」且当前音色有情绪时，列出可选情绪与选择规则；否则为空。' : 'Lists the available emotions and the choosing rule while model-chosen emotions are on with a voice that has them; empty otherwise.' },
+          { name: 'sovits.languageStatus', description: language === 'zh' || language === 'zh-Hant' ? '当前引擎实际支持的语音语言、当前目标语言与翻译模型是否就绪/失败回退说明。' : 'Speech languages supported by the active engine, the current target language, and whether translation is ready or falls back.' },
           { name: 'sovits.channel', description: language === 'zh' || language === 'zh-Hant' ? '开着「其他渠道的语音交给对方插件」时提醒 bot 那些渠道不要自己念；没开时为空。' : 'Reminds the bot not to speak for channels whose plugin handles voice itself; empty when that option is off.' },
           { name: 'sovits.qqbot', description: language === 'zh' || language === 'zh-Hant' ? '开着「QQ 机器人语音条」时规定 qqbot_send_message 先静音合成再传音频句柄；没开时为空。' : 'How to send a QQ voice bar through qqbot_send_message (silent synthesis, then the audio handle) while QQ Bot voice is on; empty when it is off.' },
         ],
@@ -3921,7 +4312,13 @@ export class GptSovitsWorld implements World {
     if (!group?.schema) return { error: `unknown group ${groupId}` };
     const props = (group.schema as { properties?: Record<string, any> }).properties ?? {};
     const valuePrefix = `worlds.${GPT_SOVITS_ID}.`;
-    const optionsFor = (kind: unknown): Array<{ value: string; label: string }> | undefined => panelOptionsFor(kind, language);
+    const langScope: TextLanguageScope = this.softvoiceActive() ? 'softvoice' : 'base';
+    const optionsFor = (key: string, kind: unknown): Array<{ value: string; label: string }> | undefined => {
+      if (kind === SOFTVOICE_DEVICE_OPTIONS) return this.softvoiceDeviceOptions(language);
+      if (kind === GSV_DEVICE_OPTIONS) return this.gsvDeviceOptions(language);
+      if (kind === TORCH_DEVICE_OPTIONS) return this.torchDeviceOptions(language);
+      return panelOptionsFor(kind, language, langScope);
+    };
     const resolve = (key: string): unknown => {
       if (!key.startsWith(valuePrefix)) return undefined;
       let cur: any = this.cfg;
@@ -3941,7 +4338,7 @@ export class GptSovitsWorld implements World {
         type: def.type || 'string',
         title: def.title || key.split('.').pop(),
         description: def.description,
-        options: optionsFor(def['x-options']),
+        options: optionsFor(key, def['x-options']),
         path: def['x-path'],
         minimum: def.minimum,
         maximum: def.maximum,
@@ -4146,9 +4543,16 @@ export class GptSovitsWorld implements World {
     // 记录「用户显式设过」：3.0 宿主不再让 World 读 Core 的 config.json，用这个标记判断是否尊重 0。
     if (key === `${prefix}playbackLead`) patch.playbackLeadSet = true;
     this.opts.persist(patch as DeepPartial<GptSovitsConfigSection>);
+    if (key === `${prefix}translateEndpoint` || key === `${prefix}translateApiKeySecret` || key === `${prefix}translateModel`) {
+      this.translationCache.clear();
+    }
     // 接口开关、端口与令牌即时生效：关掉就停、改端口/令牌就重绑（端口被占时由面板说原因）。
     if (key === `${prefix}httpApi` || key === `${prefix}httpPort` || key === `${prefix}httpToken`) void this.reconcileHttpApi();
     if (key === `${prefix}gsvCppDir` || key === `${prefix}gsvCppUrl` || key === `${prefix}gsvCppDevice`) this.restartGsvIfRunning();
+    if (key === `${prefix}torchDevice`) {
+      const running = this.server.state().phase === 'ready' || this.server.state().phase === 'starting';
+      if (this.localBackend() === 'torch' && running) void this.restartServer();
+    }
     this.maybeAutoStartSoftvoice();
     this.syncPrefix();
     return { ok: true, key, value };
@@ -4157,6 +4561,7 @@ export class GptSovitsWorld implements World {
   /** 面板数据面。 */
   async invoke(panel: string, method: string, args: unknown[]): Promise<unknown> {
     if (method === 'setConfigValue') return this.setConfigValue(String(args[0] ?? ''), args[1]);
+    if (method === 'diagExport') return this.exportDiagnostics();
     if (method === 'qqGuide') return this.qqGuide();
     if (method === 'writeQqVoice') return this.writeQqVoice();
     if (method === 'rvcProbe') return this.rvcProbe();
@@ -4246,7 +4651,7 @@ export class GptSovitsWorld implements World {
       case 'start':
         if (this.engine() === 'none') return this.panelState();
         this.serviceHeld = false;
-        this.sleeping = false;
+        this.sleeping = false; this.sleepReason = null;
         void this.startServer();
         return this.panelState();
       case 'stop':
@@ -4320,6 +4725,15 @@ export class GptSovitsWorld implements World {
         this.maybeAutoStartSoftvoice();
         return this.panelState();
       }
+      case 'softvoiceSetDevice': {
+        const device = String(args[0] ?? '').trim();
+        this.softvoiceFailedSpec = null;
+        this.softvoiceLastSwitchError = null;
+        this.opts.persist({ softvoiceDevice: device });
+        this.reconcileSoftvoiceConfig();
+        this.maybeAutoStartSoftvoice();
+        return this.panelState();
+      }
       case 'softvoiceInstall': {
         if (this.softvoiceActive() && this.softvoiceSwitching) throw new Error('正在切换 SoftVoice 音色，请稍后');
         void this.softvoiceJob.install().then(() => {
@@ -4371,7 +4785,7 @@ export class GptSovitsWorld implements World {
         const platformIssue = softvoicePlatformProblem();
         if (platformIssue) throw new Error(platformIssue);
         this.serviceHeld = false;
-        this.sleeping = false;
+        this.sleeping = false; this.sleepReason = null;
         this.softvoiceFailedSpec = null;
         this.softvoiceLastSwitchError = null;
         void this.startServer();
@@ -4386,7 +4800,7 @@ export class GptSovitsWorld implements World {
       case 'softvoiceRestart': {
         if (this.softvoiceSwitching) throw new Error('正在切换 SoftVoice 音色，请稍后');
         this.serviceHeld = false;
-        this.sleeping = false;
+        this.sleeping = false; this.sleepReason = null;
         this.softvoiceRunningSpec = null;
         this.softvoiceFailedSpec = null;
         this.softvoiceLastSwitchError = null;
@@ -4445,9 +4859,17 @@ export class GptSovitsWorld implements World {
         return this.panelState();
       }
       case 'setGsvDevice': {
-        const device = args[0] === 'cpu' ? 'cpu' : 'vulkan';
+        const device = normalizeGsvDevice(args[0]);
         this.opts.persist({ gsvCppDevice: device });
         this.restartGsvIfRunning();
+        return this.panelState();
+      }
+      case 'setTorchDevice': {
+        const raw = String(args[0] ?? '').trim();
+        const device = /^\d+$/.test(raw) ? raw : '';
+        this.opts.persist({ torchDevice: device });
+        const running = this.server.state().phase === 'ready' || this.server.state().phase === 'starting';
+        if (this.localBackend() === 'torch' && running) void this.restartServer();
         return this.panelState();
       }
       case 'gsvInstall': {
@@ -4599,6 +5021,127 @@ export class GptSovitsWorld implements World {
     return out;
   }
 
+  /** 包一层日志器，记录最近消息文本（不记录附加参数，避免文本/密钥进入诊断包）。 */
+  private tapLogger(base: Logger): Logger {
+    return new Proxy(base, {
+      get: (target, prop, receiver) => {
+        const value = Reflect.get(target, prop, receiver);
+        if (typeof value !== 'function') return value;
+        if (prop === 'info' || prop === 'warn' || prop === 'error' || prop === 'debug') {
+          return (...args: unknown[]) => {
+            const first = args[0];
+            const message = typeof first === 'string'
+              ? first
+              : (() => { try { return JSON.stringify(first ?? ''); } catch { return String(first); } })();
+            this.recentLogs.push(`[${nowIso(this.opts.timezone)}] ${String(prop)} ${message}`.slice(0, 500));
+            if (this.recentLogs.length > 120) this.recentLogs.shift();
+            return (value as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        }
+        return (value as (...a: unknown[]) => unknown).bind(target);
+      },
+    }) as Logger;
+  }
+
+  /** 导出脱敏诊断包到 dataDir/diagnostics（JSON）：不含密钥、聊天原文与音频。 */
+  private exportDiagnostics(): { path: string; bytes: number; generatedAt: string } {
+    const now = new Date();
+    const generatedAt = now.toISOString();
+    const stamp = generatedAt.replace(/[:.]/g, '-');
+    let pkg = { name: '', version: '' };
+    try {
+      const raw = JSON.parse(readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8')) as { name?: string; version?: string };
+      pkg = { name: String(raw.name ?? ''), version: String(raw.version ?? '') };
+    } catch { /* 版本读不到不影响诊断 */ }
+    const cfg = this.cfg;
+    const sfReport = this.softvoiceReport();
+    const sfHealth = this.softvoice.snapshot().health;
+    const gsvReport = this.gsvReport();
+    const verifyDir = join(this.opts.dataDir, 'softvoice', 'verify-cache');
+    let verifyFiles = 0;
+    try { if (existsSync(verifyDir)) verifyFiles = readdirSync(verifyDir).length; } catch { /* ignore */ }
+    const healthSubset = sfHealth ? {
+      ready: sfHealth.ready === true,
+      phase: typeof sfHealth.phase === 'string' ? sfHealth.phase : undefined,
+      sampleRate: sfHealth.sampleRate,
+      language: sfHealth.language,
+      backend: sfHealth.backend,
+      device: sfHealth.device,
+      deviceType: sfHealth.deviceType,
+      devices: sfHealth.devices,
+      gate: sfHealth.gate,
+      fast: sfHealth.fast,
+      cache: sfHealth.cache,
+      engineVersion: typeof sfHealth.engineVersion === 'string' ? sfHealth.engineVersion : undefined,
+      voice: sfHealth.voice ? { key: sfHealth.voice.key, name: sfHealth.voice.name, frames: sfHealth.voice.frames } : undefined,
+    } : null;
+    const payload = {
+      format: 1,
+      generatedAt,
+      plugin: pkg,
+      platform: { platform: process.platform, arch: process.arch, release: release(), node: process.version },
+      config: {
+        ttsEngine: this.engineSelected(), localBackend: this.localBackend(), tierSetting: cfg.tier, tier: this.tier(),
+        voiceModel: this.version(), textLang: cfg.textLang, promptLanguage: cfg.promptLanguage,
+        playbackMode: normalizePlaybackMode(cfg.playbackMode), playbackLead: cfg.playbackLead ?? 0, gsvLeadMs: cfg.gsvLeadMs,
+        idleMinutes: cfg.idleMinutes, lowMemorySleepMiB: cfg.lowMemorySleepMiB ?? 0, autoStart: cfg.autoStart, streamingOff: cfg.streamingOff === true,
+        maxVramGb: cfg.maxVramGb, saveAudio: cfg.saveAudio, saveKeepHours: cfg.saveKeepHours, shareAudio: cfg.shareAudio, playLocally: cfg.playLocally,
+        httpApi: cfg.httpApi, httpPort: cfg.httpPort, channelVoice: cfg.channelVoice, qqbotVoice: cfg.qqbotVoice,
+        rvcEnabled: cfg.rvc?.enabled === true, emotionAuto: cfg.emotionAuto === true,
+        gsvCppDevice: normalizeGsvDevice(cfg.gsvCppDevice), softvoiceDevice: cfg.softvoiceDevice ?? '', torchDevice: cfg.torchDevice ?? '',
+        translate: {
+          endpoint: cfg.translateEndpoint ?? '', model: cfg.translateModel ?? '',
+          keyNameSet: !!String(cfg.translateApiKeySecret ?? '').trim(), ready: this.autoTranslate(),
+        },
+        cloud: {
+          provider: this.cloudSpec().id, baseUrl: cfg.cloudBaseUrl, model: cfg.cloudModel, voiceId: this.cloudVoiceId(),
+          ready: this.cloudReady(), timeoutMs: cfg.cloudTimeoutMs, keySet: this.cloudKeys.has(),
+        },
+      },
+      state: {
+        sleeping: this.sleeping, sleepReason: this.sleepReason, lastError: this.lastError ?? null,
+        softvoiceLastSwitchError: this.softvoiceLastSwitchError ?? null, backendKind: this.backend().kind,
+      },
+      gpu: { vendor: this.gpu, cudaFound: this.cuda === true, amd: this.amd, probe: { status: this.gpuProbe, error: this.gpuProbeError } },
+      engine: {
+        server: { ...this.server.state() },
+        gsv: {
+          device: normalizeGsvDevice(cfg.gsvCppDevice),
+          deviceActual: this.gsv.state().device ?? null,
+          devices: this.gsvActive() ? this.gsvDevicesForPanel() : [],
+          report: gsvReport ? { ok: gsvReport.ok, problem: gsvReport.problem, root: gsvReport.root } : null,
+          server: { ...this.gsv.state() },
+        },
+        softvoice: {
+          configuredDir: cfg.softvoiceDir ?? '',
+          dir: this.softvoiceRuntimeDir(),
+          runtime: sfReport ? { ok: sfReport.ok, version: sfReport.version, full: sfReport.full, speechOnly: sfReport.speechOnly, problem: sfReport.problem } : null,
+          deviceSelected: (cfg.softvoiceDevice ?? '').trim(),
+          deviceActual: this.softvoiceActive() ? ((sfHealth?.device as string | undefined) ?? null) : null,
+          devices: this.softvoiceActive() ? this.softvoiceDevicesForPanel() : [],
+          server: { ...this.softvoice.state() },
+          health: healthSubset,
+          verifyCache: { present: existsSync(verifyDir), files: verifyFiles },
+        },
+      },
+      stats: { current: this.statsState(), windows: {
+        torch: this.rtfWindows.torch.summary(),
+        'gsv-cpp': this.rtfWindows['gsv-cpp'].summary(),
+        softvoice: this.rtfWindows.softvoice.summary(),
+      } },
+      logs: { recent: [...this.recentLogs] },
+      redacted: ['secrets/keys/tokens', 'chat text', 'audio'],
+    };
+    const dir = join(this.opts.dataDir, 'diagnostics');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, `voice-diagnostics-${stamp}.json`);
+    const json = `${JSON.stringify(payload, null, 2)}\n`;
+    writeFileSync(file, json, 'utf8');
+    const bytes = Buffer.byteLength(json);
+    this.log.info('已导出脱敏诊断包', { file, bytes });
+    return { path: file, bytes, generatedAt };
+  }
+
   panelState(): PanelState {
     this.syncLanguage();
     this.settlePreset();
@@ -4633,7 +5176,9 @@ export class GptSovitsWorld implements World {
       gsv: {
         dir: this.gsvDir(),
         url: this.cfg.gsvCppUrl ?? '',
-        device: this.cfg.gsvCppDevice === 'cpu' ? 'cpu' : 'vulkan',
+        device: normalizeGsvDevice(this.cfg.gsvCppDevice),
+        deviceActual: this.gsvActive() ? this.gsv.state().device ?? null : null,
+        devices: this.gsvActive() ? this.gsvDevicesForPanel() : [],
         report: this.gsvReport(),
         job: { ...this.gsvJob.status(), dir: this.gsvJob.dir(), bytes: this.gsvJob.bytes() },
         server: { ...this.gsv.state(), warming: this.warming, warmed: this.warmed },
@@ -4665,10 +5210,16 @@ export class GptSovitsWorld implements World {
         lastSwitchError: this.softvoiceLastSwitchError,
         platformSupported: softvoicePlatformSupported(),
         downloadPublished: process.platform === 'win32' || (process.platform === 'darwin' && softvoiceMacRuntimePublished()),
-        languageUnsupported: this.softvoiceActive() && (this.cfg.textLang === 'yue' || this.cfg.textLang === 'ko')
-          ? this.cfg.textLang
-          : null,
+        deviceSelected: (this.cfg.softvoiceDevice ?? '').trim(),
+        deviceActual: this.softvoiceActive() ? ((this.softvoice.snapshot().health?.device as string | undefined) ?? null) : null,
+        devices: this.softvoiceActive() ? this.softvoiceDevicesForPanel() : [],
+        languageUnsupported: this.softvoiceActive() && this.cfg.textLang === 'yue' ? 'yue' : null,
       },
+      languageUnsupported: !this.softvoiceActive() && (this.engine() === 'local' || this.engine() === 'cloud')
+        && (SOFTVOICE_ONLY_LANGS as readonly string[]).includes(this.cfg.textLang)
+        ? this.cfg.textLang
+        : null,
+      sleepReason: this.sleepReason,
       mismatch: this.modelMismatch() ?? undefined,
       cloud: {
         baseUrl: this.cfg.cloudBaseUrl,
@@ -4693,6 +5244,14 @@ export class GptSovitsWorld implements World {
       platform: process.platform,
       tierSetting: this.cfg.tier,
       tier: this.tier(),
+      torchDevice: {
+        selected: this.torchDeviceIndex() === null ? '' : String(this.torchDeviceIndex()),
+        devices: this.tier() === 'cuda'
+          ? this.nvidiaDevices().map((d) => ({ index: d.index, name: d.name }))
+          : this.tier() === 'rocm'
+            ? this.rocmDevices().map((d) => ({ index: d.index, name: d.name, arch: d.arch }))
+            : [],
+      },
       cudaFound: this.cuda === true,
       amd: this.amd,
       gpu: this.gpu,
@@ -4879,7 +5438,12 @@ export interface PanelState {
   gsv: {
     dir: string;
     url: string;
-    device: 'vulkan' | 'cpu';
+    /** 配置里选中的设备值：vulkan（自动）/ vulkan:N / cpu。 */
+    device: string;
+    /** 本插件启动时实际传给 gsv_server 的设备值；外部服务或未运行时为 null。 */
+    deviceActual: string | null;
+    /** `gsv_server --list-devices` 枚举到的 Vulkan 设备（异步缓存）。 */
+    devices: GsvDeviceInfo[];
     report: GsvReport | null;
     /** 一键包的下载/安装进度。 */
     job: JobState & { dir: string; bytes: number };
@@ -4919,9 +5483,19 @@ export interface PanelState {
     platformSupported: boolean;
     /** 当前平台的托管运行时下载是否可用（macOS 需 catalog 回填 macOS 整包后才为 true）。 */
     downloadPublished: boolean;
-    /** 配置的语音语言是 SoftVoice 不支持的显式语言（yue/ko）时给出；面板引擎区警告。 */
-    languageUnsupported: 'yue' | 'ko' | null;
+    /** 配置里选中的推理设备名（'' = 自动）。 */
+    deviceSelected: string;
+    /** worker 就绪后上报的实际推理设备名；未就绪为 null。 */
+    deviceActual: string | null;
+    /** 运行时枚举到的 Vulkan/Metal 设备（运行中来自 health，否则来自缓存/后台探测）。 */
+    devices: SoftvoiceDeviceInfo[];
+    /** 配置的语音语言是 SoftVoice 不支持的显式语言（yue）时给出；面板引擎区警告。 */
+    languageUnsupported: SpeechLang | null;
   };
+  /** 配置的语音语言仅在 SoftVoice 可用、当前本地引擎（PyTorch / gsv.cpp）不支持时给出；面板引擎区警告。 */
+  languageUnsupported: SpeechLang | null;
+  /** 当前休眠原因：闲置停服（idle）/ 可用内存低（low-memory）；未休眠为 null。 */
+  sleepReason: 'idle' | 'low-memory' | null;
   /** 当前推理模型与所选音色权重需要的版本不一致；启动兜底与面板提示共用。 */
   mismatch?: { want: ModelVersion; current: ModelVersion };
   /** 一次操作回执（换音色自动对齐、保存了版本不一致的权重等）。 */
@@ -4961,6 +5535,11 @@ export interface PanelState {
   platform: NodeJS.Platform;
   tierSetting: GptSovitsConfigSection['tier'];
   tier: Tier;
+  /** PyTorch 推理显卡显式选择与可选设备（按当前档位给 CUDA / ROCm 列表；CPU 档设备为空）。 */
+  torchDevice: {
+    selected: string;
+    devices: Array<{ index: number; name: string; arch?: string }>;
+  };
   cudaFound: boolean;
   /** AMD 显卡的探测结果；`supported` 时 `auto` 会走 ROCm 档。 */
   amd: AmdProbe;

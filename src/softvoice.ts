@@ -4,11 +4,11 @@
  * - `inspectSoftvoiceRuntime` 只读检查完整运行时目录（不启动进程、不下载、不写目录）；
  * - 音色包按上游 `voice_pack.py` 的格式校验、存储、导入与创建；
  * - `SoftvoiceServer` 管理独立 Python worker 的生命周期、健康检查、裸 PCM HTTP 流、
- *   单并发队列与 429 重试，并负责 ≤60 字分句。
+ *   单并发队列与 429 重试，并负责按语言分句（中文/日文 32/24 字符，空格语言 60/40 词边界）。
  *
  * 这里不依赖 `world.ts`，方便单测；不接触 GPT-SoVITS 链路。
  */
-import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -90,18 +90,46 @@ export interface SoftvoicePackManifest {
   duration: number;
 }
 
-export type SoftvoiceLang = 'zh' | 'en' | 'ja';
+/** SoftVoice 目标语音语言（与上游 0.5.9 的 10 种原生语言名一一对应）。 */
+export const SOFTVOICE_LANGS = ['zh', 'en', 'ja', 'ko', 'de', 'fr', 'es', 'it', 'ru', 'pt'] as const;
+export type SoftvoiceLang = (typeof SOFTVOICE_LANGS)[number];
 
-/** SoftVoice 不支持的显式语言（粤语/韩语等）；抛出带用户可读原因的错误。 */
+/** 仅 SoftVoice 支持、PyTorch / gsv.cpp 尚不支持的显式目标语言。 */
+export const SOFTVOICE_ONLY_LANGS: readonly SpeechLang[] = ['de', 'fr', 'es', 'it', 'ru', 'pt'];
+
+/** 语言代码的中文/英文名，用于提示与警告。 */
+export const SPEECH_LANG_LABELS: Record<string, string> = {
+  auto: '自动 / auto', zh: '中文 / zh', yue: '粤语 / yue', en: '英语 / en', ja: '日语 / ja', ko: '韩语 / ko',
+  de: '德语 / de', fr: '法语 / fr', es: '西班牙语 / es', it: '意大利语 / it', ru: '俄语 / ru', pt: '葡萄牙语 / pt',
+};
+
+/** SoftVoice 不支持的显式语言（粤语等）；抛出带用户可读原因的错误。 */
 export class SoftvoiceUnsupportedLanguage extends Error {
   constructor(setting: string) {
     const label = setting === 'yue' ? '粤语（yue）'
-      : setting === 'ko' ? '韩语（ko）'
-        : setting;
-    super(`SoftVoice 当前仅支持中文、英语、日语（zh/en/ja）；不支持 ${label}。请把本句语言改为 zh/en/ja，或切回 PyTorch / 云端。`);
+      : softvoiceName(setting) ?? setting;
+    super(`SoftVoice 当前支持中文、英语、日语、韩语、德语、法语、西班牙语、意大利语、俄语、葡萄牙语（zh/en/ja/ko/de/fr/es/it/ru/pt）；不支持 ${label}。请把本句语言改为支持的语言，或切回 PyTorch / 云端。`);
     this.name = 'SoftvoiceUnsupportedLanguage';
   }
 }
+
+/** 把语言代码或原生名映射成 worker 用的代码；不认识返回 null。 */
+export function normalizeSoftvoiceLang(value: unknown): SoftvoiceLang | null {
+  if (typeof value !== 'string') return null;
+  const lowered = value.trim().toLowerCase();
+  for (const code of SOFTVOICE_LANGS) {
+    if (lowered === code || lowered === SOFTVOICE_NATIVE_NAMES[code].toLowerCase()) return code;
+  }
+  return null;
+}
+
+const softvoiceName = (setting: string): string | null => normalizeSoftvoiceLang(setting);
+
+/** 10 种目标语言与上游 worker / 原生库语言名的对应关系。 */
+export const SOFTVOICE_NATIVE_NAMES: Record<SoftvoiceLang, string> = {
+  zh: 'Chinese', en: 'English', ja: 'Japanese', ko: 'Korean', de: 'German',
+  fr: 'French', es: 'Spanish', it: 'Italian', ru: 'Russian', pt: 'Portuguese',
+};
 
 const SF_KANA = /[\u3041-\u3096\u3099\u309a\u30a1-\u30fa\u30fc]/;
 const SF_HANGUL = /[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]/;
@@ -120,16 +148,17 @@ export function detectSoftvoiceRefLang(text: string): SoftvoiceRefLang {
 }
 
 /**
- * 把一片 ≤32 字片段与设置压平成 worker 能接受的 zh/en/ja（§6.2）：
- * - 显式 zh/en/ja 原样透传（尊重显式覆盖，即使混排）；
- * - `auto`：假名→ja；否则韩文→拒绝；否则汉字→zh；否则拉丁→en；否则 zh；
- * - `yue` / `ko` 等显式覆盖：明确拒绝，不静默用中文冒充。
+ * 把一片片段与设置压平成 worker 能接受的语言代码（10 种）：
+ * - 显式 zh/en/ja/ko/de/fr/es/it/ru/pt 原样透传（尊重显式覆盖，即使混排）；
+ * - `auto`：假名→ja；否则韩文→ko；否则汉字→zh；否则拉丁→en；否则 zh；
+ * - `yue` 等不支持的显式覆盖：明确拒绝，不静默用中文冒充。
  */
 export function softvoiceLangFor(piece: string, setting: SpeechLang | string): SoftvoiceLang {
-  if (setting === 'zh' || setting === 'en' || setting === 'ja') return setting;
+  const explicit = normalizeSoftvoiceLang(setting);
+  if (explicit) return explicit;
   if (setting === 'auto') {
     if (SF_KANA.test(piece)) return 'ja';
-    if (SF_HANGUL.test(piece)) throw new SoftvoiceUnsupportedLanguage('ko');
+    if (SF_HANGUL.test(piece)) return 'ko';
     if (SF_HAN.test(piece)) return 'zh';
     if (/[a-z]/i.test(piece)) return 'en';
     return 'zh';
@@ -909,16 +938,65 @@ export function removeSoftvoicePack(dataDir: string, key: string, activeKey = ''
 
 // ---------------------------------------------------------------- 分句与裸 PCM 流
 
+const WORD_SENTENCE = /(?<=[.!?…])\s+|(?<=[.!?…]["'”’»)\]])\s+/g;
+const WORD_SPACE = /\s+/g;
+const WORD_CLAUSE = /[,;:，；：、—…]+/g;
+
 /**
- * 按 Unicode 码点切成约 ≤32 字片段（P3 起采用上游稳定分段：长句目标约 24 字、
- * 上限 32 字，减少长回复后半段音色漂移；短句不拆）。
- * 优先后在自然标点/空白切开，长句优先选离 24 字最近的边界，最后硬切；
- * 连续句末标点/收尾引号并入前句，若硬切后剩余尾片只有标点，会并入最后一片
- * （不单独发一个纯标点片段、也不拆开单词），合并后以 worker 的 60 字上限封顶。
- * 纯标点输入返回空数组；除 emoji 等符号外，每个片段都保证可念且 ≤60 字。
- * 不改写正常原文，返回非空片段。
+ * 空格分词语言（英/韩/德/法/西/意/俄/葡）的分段（对齐上游 0.5.9 的 split_words_text）：
+ * 按句末标点、逗号、空格切开，单段 ≤60 字符且目标约 40 字符，不切断单词。
  */
-export function splitSoftvoiceText(text: string): string[] {
+export function splitSoftvoiceWords(text: string, maxChars = 60, targetChars = 40): string[] {
+  if (!Number.isInteger(maxChars) || maxChars < 1) throw new Error('maxChars must be a positive integer');
+  if (!Number.isInteger(targetChars) || targetChars < 1 || targetChars > maxChars) throw new Error('targetChars must be within the piece limit');
+  const normalized = String(text ?? '').replace(WORD_SPACE, ' ').trim();
+  if (!normalized) return [];
+  const pieces: string[] = [];
+  let current = '';
+  const pick = (candidates: number[]): number => candidates.reduce((best, n) => (
+    Math.abs(n - targetChars) * 100 - n < Math.abs(best - targetChars) * 100 - best ? n : best
+  ));
+  for (const raw of normalized.split(WORD_SENTENCE)) {
+    let sentence = raw.trim();
+    if (!sentence) continue;
+    if (current && current.length + 1 + sentence.length > maxChars) {
+      pieces.push(current);
+      current = '';
+    }
+    while (sentence.length > maxChars) {
+      const window = sentence.slice(0, maxChars);
+      const floor = Math.min(12, targetChars);
+      const punct: number[] = [];
+      for (const m of window.matchAll(WORD_CLAUSE)) {
+        const end = (m.index ?? 0) + m[0].length;
+        if (end >= floor) punct.push(end);
+      }
+      const spaces: number[] = [];
+      for (const m of window.matchAll(WORD_SPACE)) {
+        const at = m.index ?? 0;
+        if (at >= floor) spaces.push(at);
+      }
+      const cut = punct.length ? pick(punct) : spaces.length ? pick(spaces) : maxChars;
+      const head = sentence.slice(0, cut).trim();
+      if (head) pieces.push(head);
+      sentence = sentence.slice(cut).trim();
+    }
+    if (sentence) current = current ? `${current} ${sentence}`.trim() : sentence;
+  }
+  if (current) pieces.push(current);
+  return pieces.filter((piece) => piece.trim());
+}
+
+/**
+ * 按语言分段：中文/日文（及 auto 逐片判定）沿用既有规则——按 Unicode 码点切成约 ≤32 字
+ * 片段（长句目标约 24 字、上限 32 字；优先自然标点/空白，最后硬切；连续句末标点/收尾引号
+ * 并入前句，合并后以 worker 的 60 字上限封顶；纯标点返回空数组）；
+ * 其余空格分词语言走 `splitSoftvoiceWords`（60/40 词边界，不拆单词）。
+ */
+export function splitSoftvoiceText(text: string, language?: SoftvoiceLang | 'auto'): string[] {
+  if (language && language !== 'auto' && language !== 'zh' && language !== 'ja') {
+    return splitSoftvoiceWords(text, 60, 40);
+  }
   const chars = [...String(text ?? '')];
   if (!chars.length) return [];
   const MAX = 32;
@@ -1035,6 +1113,95 @@ export async function* rawPcmChunks(
 
 // ---------------------------------------------------------------- worker 参数与进程管理
 
+/** SoftVoice 运行时枚举到的推理设备（Windows 为 Vulkan 设备，macOS 为单一 Metal 设备）。 */
+export interface SoftvoiceDeviceInfo {
+  index: number;
+  name: string;
+  kind?: string;
+  vendorId?: number;
+}
+
+export interface SoftvoiceDeviceList {
+  devices: SoftvoiceDeviceInfo[];
+  problem: string | null;
+}
+
+const SOFTVOICE_WORKER_ENTRY = fileURLToPath(new URL('../vendor/softvoice/worker.py', import.meta.url));
+
+/** 解析 worker --list-devices 的单行 JSON 输出；格式不对时返回空数组。 */
+export function parseSoftvoiceDeviceList(output: string): SoftvoiceDeviceInfo[] {
+  const lines = String(output ?? '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!;
+    if (!line.startsWith('{')) continue;
+    try {
+      const parsed = JSON.parse(line) as { devices?: unknown };
+      if (!Array.isArray(parsed.devices)) continue;
+      return parsed.devices.flatMap((raw) => {
+        if (!raw || typeof raw !== 'object') return [];
+        const d = raw as { index?: unknown; name?: unknown; kind?: unknown; vendorId?: unknown };
+        const index = typeof d.index === 'number' ? d.index : Number(d.index);
+        if (!Number.isInteger(index) || typeof d.name !== 'string' || !d.name.trim()) return [];
+        return [{
+          index,
+          name: d.name.trim(),
+          ...(typeof d.kind === 'string' ? { kind: d.kind } : {}),
+          ...(typeof d.vendorId === 'number' ? { vendorId: d.vendorId } : {}),
+        }];
+      });
+    } catch { /* 继续往上找 JSON 行 */ }
+  }
+  return [];
+}
+
+function softvoiceListArgs(root: string, workerEntry: string): string[] {
+  return ['-I', '-X', 'utf8', workerEntry, '--list-devices', '--runtime', root];
+}
+
+const softvoiceListEnv = (): NodeJS.ProcessEnv => ({ ...process.env, PYTHONIOENCODING: 'utf-8' });
+
+/** 同步枚举 SoftVoice 可用推理设备（面板配置下拉用；运行时不可用时返回空列表与原因）。 */
+export function listSoftvoiceDevicesSync(root: string, opts: { workerEntry?: string; timeoutMs?: number } = {}): SoftvoiceDeviceList {
+  const dir = String(root ?? '').trim();
+  if (!dir) return { devices: [], problem: null };
+  const report = inspectSoftvoiceRuntime(dir);
+  if (!report.ok || !report.python) return { devices: [], problem: report.problem ?? 'SoftVoice 运行时不可用' };
+  try {
+    const out = execFileSync(report.python, softvoiceListArgs(dir, opts.workerEntry ?? SOFTVOICE_WORKER_ENTRY), {
+      windowsHide: true, timeout: opts.timeoutMs ?? 15_000, encoding: 'utf8', env: softvoiceListEnv(),
+    });
+    const devices = parseSoftvoiceDeviceList(out);
+    return { devices, problem: devices.length ? null : '没有检测到可用的推理设备' };
+  } catch (err) {
+    const stdout = (err as { stdout?: unknown }).stdout;
+    if (typeof stdout === 'string') {
+      const devices = parseSoftvoiceDeviceList(stdout);
+      if (devices.length) return { devices, problem: null };
+    }
+    return { devices: [], problem: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** 异步枚举 SoftVoice 可用推理设备（面板后台刷新用）。 */
+export function listSoftvoiceDevices(root: string, opts: { workerEntry?: string; timeoutMs?: number } = {}): Promise<SoftvoiceDeviceList> {
+  const dir = String(root ?? '').trim();
+  if (!dir) return Promise.resolve({ devices: [], problem: null });
+  const report = inspectSoftvoiceRuntime(dir);
+  if (!report.ok || !report.python) return Promise.resolve({ devices: [], problem: report.problem ?? 'SoftVoice 运行时不可用' });
+  return new Promise((resolve) => {
+    execFile(
+      report.python!,
+      softvoiceListArgs(dir, opts.workerEntry ?? SOFTVOICE_WORKER_ENTRY),
+      { windowsHide: true, timeout: opts.timeoutMs ?? 15_000, encoding: 'utf8', env: softvoiceListEnv() },
+      (err, stdout) => {
+        const devices = parseSoftvoiceDeviceList(String(stdout ?? ''));
+        if (devices.length) { resolve({ devices, problem: null }); return; }
+        resolve({ devices: [], problem: err ? err.message : '没有检测到可用的推理设备' });
+      },
+    );
+  });
+}
+
 export interface SoftvoiceStartSpec {
   dir: string;
   /** 面板/世界层记录的音色 key；空 = 内置。 */
@@ -1072,6 +1239,9 @@ export interface SoftvoiceHealth {
   cache?: { enabled?: boolean; bytes?: number; maxBytes?: number };
   gate?: string;
   problem?: string;
+  device?: string;
+  deviceType?: string;
+  devices?: SoftvoiceDeviceInfo[];
   [key: string]: unknown;
 }
 
@@ -1656,7 +1826,8 @@ export class SoftvoiceServer {
    * 同一时间整个 server 只发一个 `/v1/audio/speech`；429 自动重试并标记。
    */
   async *synthesize(text: string, setting: SpeechLang | string = 'zh', signal?: AbortSignal, emotion?: string): AsyncGenerator<SoftvoiceChunk> {
-    const pieces = splitSoftvoiceText(text);
+    const explicit = normalizeSoftvoiceLang(setting);
+    const pieces = splitSoftvoiceText(text, explicit ?? (setting === 'auto' ? 'auto' : undefined));
     if (!pieces.length) throw new Error('没有可念的文字');
     for (const piece of pieces) {
       const lang = softvoiceLangFor(piece, setting);

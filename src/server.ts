@@ -47,6 +47,8 @@ export interface LaunchSpec {
   maxVramGb?: number;
   /** ROCm 档要用的架构；用来把核显排除在 HIP 可见列表外。 */
   gfx?: AmdGfx | null;
+  /** 用户显式选择的 GPU 索引（CUDA 设 CUDA_VISIBLE_DEVICES；ROCm 直接设 HIP_VISIBLE_DEVICES）；null/未填 = 自动。 */
+  deviceIndex?: number | null;
   /** ROCm 档的 MIOpen 搜索策略；缺省 fast。 */
   miopenFindMode?: MiopenFindMode;
 }
@@ -137,10 +139,14 @@ export function infererYaml(tier: Tier, version: ModelVersion, trained: TrainedW
  * 子进程环境：ROCm 档要把 MIOpen 的 solver 搜索压到快速启发式，并指定一个确定可写的缓存目录。
  * 原生库直接读进程环境，`python -I` 只隔离 `PYTHON*`，不影响这些变量。
  */
-export function runtimeEnv(tier: Tier, opts: { miopenDir: string; deviceIndex: number | null; nltkDir?: string | null; findMode?: MiopenFindMode }): NodeJS.ProcessEnv {
+export function runtimeEnv(tier: Tier, opts: { miopenDir: string; deviceIndex: number | null; cudaDeviceIndex?: number | null; nltkDir?: string | null; findMode?: MiopenFindMode }): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   // 运行时自带 nltk_data 时不需要；缺了就把补齐目录告诉 NLTK，所有档位都适用。
   if (opts.nltkDir) env.NLTK_DATA = opts.nltkDir;
+  if (tier === 'cuda') {
+    if (typeof opts.cudaDeviceIndex === 'number') env.CUDA_VISIBLE_DEVICES = String(opts.cudaDeviceIndex);
+    return env;
+  }
   if (tier !== 'rocm') return env;
   env.MIOPEN_FIND_MODE = opts.findMode === 'hybrid' ? 'HYBRID' : 'FAST';
   env.MIOPEN_USER_DB_PATH = opts.miopenDir;
@@ -182,7 +188,7 @@ interface HipCache {
 }
 
 /** 探针一次 3–5 秒，缓存 7 天；换卡或换运行时会因为架构不同而失效。 */
-const HIP_CACHE_FILE = 'hip-device.json';
+export const HIP_CACHE_FILE = 'hip-device.json';
 const HIP_CACHE_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** 纯函数：缓存文件内容是否还能用。 */
@@ -229,7 +235,7 @@ async function probeHipDevice(runtimeDir: string, gfx: AmdGfx, dataDir: string, 
   if (index === null) return null;
   try {
     mkdirSync(dataDir, { recursive: true });
-    writeFileSync(file, JSON.stringify({ gfx, index, at: Date.now() }));
+    writeFileSync(file, JSON.stringify({ gfx, index, at: Date.now(), devices }));
   } catch { /* 缓存写不了不影响启动 */ }
   return index;
 }
@@ -326,8 +332,15 @@ export class SovitsServer {
     let deviceIndex: number | null = null;
     if (spec.tier === 'rocm') {
       mkdirSync(miopenDir, { recursive: true });
-      if (spec.gfx) deviceIndex = await probeHipDevice(spec.runtimeDir, spec.gfx, spec.dataDir, this.log);
+      if (typeof spec.deviceIndex === 'number' && Number.isInteger(spec.deviceIndex) && spec.deviceIndex >= 0) {
+        deviceIndex = spec.deviceIndex;
+      } else if (spec.gfx) {
+        deviceIndex = await probeHipDevice(spec.runtimeDir, spec.gfx, spec.dataDir, this.log);
+      }
     }
+    const cudaDeviceIndex = spec.tier === 'cuda' && typeof spec.deviceIndex === 'number' && Number.isInteger(spec.deviceIndex) && spec.deviceIndex >= 0
+      ? spec.deviceIndex
+      : null;
     const port = await freePort();
     const url = `http://127.0.0.1:${port}`;
     // 用 `-s` 而不是 `-I`：上游 api_v2.py 在调整 sys.path 之前就 `from tools.portable_runtime import …`，
@@ -348,7 +361,7 @@ export class SovitsServer {
         // 用户不必去改运行时里的 api_v2.py。
         PYTHONPATH: [spec.runtimeDir, process.env.PYTHONPATH].filter(Boolean).join(process.platform === 'win32' ? ';' : ':'),
         ...(spec.maxVramGb && spec.maxVramGb > 0 ? { COOPANION_MAX_VRAM_GB: String(spec.maxVramGb) } : {}),
-        ...runtimeEnv(spec.tier, { miopenDir, deviceIndex, nltkDir, findMode: spec.miopenFindMode }),
+        ...runtimeEnv(spec.tier, { miopenDir, deviceIndex, cudaDeviceIndex, nltkDir, findMode: spec.miopenFindMode }),
       },
     });
     this.child = child;

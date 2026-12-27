@@ -1,10 +1,25 @@
 # TODO — 更好的GPTSovits 语音（Coopanion 插件）
 
-> 最后更新：2026-12-22（Asia/Shanghai）
-> 工作区版本：**0.17.3（未发布）**；本机 `data\extensions` 已安装 **0.17.3**（SoftVoice macOS Apple Silicon + Metal 方案 B 代码适配 + 本机构建脚本 + GitHub Actions 自建整包已发布 + ModelScope 国内源 + 下载来源并行测速择优；待 Mac 真机验证）
+> 最后更新：2026-12-27（Asia/Shanghai）
+> 工作区版本：**0.18.2**；本机 `data\extensions` 已安装 **0.18.2**（轻核语音 0.5.10 对齐 + 跨引擎增强；待真机验收）
 > 详细交接见 [HANDOFF.md](HANDOFF.md)；机器可读的状态见 [docs/STATE.md](docs/STATE.md)（`node scripts/handoff.mjs --write` 重新生成）；
 > 开新会话的提示词见 [docs/handoff-prompt.md](docs/handoff-prompt.md)；ROCm 代验清单见 [docs/rocm-acceptance.md](docs/rocm-acceptance.md)。
 > 本机训练产物（「祀」音色）在 `D:/Program Files/Coopanion/data/home/companion/data/trainers/shi`，训练记录 `D:/Program Files/Coopanion/data/shi-training.md`。
+
+## 0.18.2 — 轻核语音 0.5.10 对齐与跨引擎增强（已完成代码与单测，已装待真机验收）
+
+> 对齐上游 `coopanion-soft-voice` 引擎 0.5.10 / World 0.4.14，并补齐跨引擎能力（2026-12-27）。
+
+- [x] **SoftVoice 10 语言**：目标语音语言扩为 zh/en/ja/ko/de/fr/es/it/ru/pt；新增 6 种仅显式可选、不参与 auto；保留假名→ja、汉字→zh、拉丁→en，韩文 auto 由拒绝改为 ko；yue 仍拒绝。空格语言 60/40 词边界分句（CJK 仍 32/24），worker 按语言补句末标点。
+- [x] **翻译层扩 10 语言**：翻译目标覆盖 en/ja/ko/de/fr/es/it/ru/pt；译文按「目标语言+原文」LRU 缓存 ≤200 条、改翻译配置时清空；拉丁目标遇拉丁原文不重复翻译、西里尔原文识别为 ru；未配置/失败按原文语言回退（不支持的源语言用 auto）。10 语言仍仅 SoftVoice 可选，PyTorch / gsv.cpp / 云端拒绝并告警。
+- [x] **推理设备显式选择**：SoftVoice `softvoiceDevice`（worker `--list-devices` / `--device`，找不到/重名报错）；PyTorch `torchDevice`（CUDA `CUDA_VISIBLE_DEVICES`、ROCm `HIP_VISIBLE_DEVICES`，ROCm 探针缓存设备表）；gsv.cpp `gsvCppDevice` 扩展 `vulkan` / `vulkan:N` / `cpu`（解析 `gsv_server --list-devices`）；面板与配置页动态下拉并回显实际设备。
+- [x] **起声同步真实首帧**：Player 接入 RtAudio `frameOutputCallback` 逐帧等待队列（含开流探测帧占位与尾巴 flush）；`playLine` 等真实首帧再放行 `sovits_speak` 与气泡（安全兜底超时）；系统播放器/云端回退队列估算；`hush` 立即放行。
+- [x] **低功耗休眠增强**：新增 `lowMemorySleepMiB`（默认 0 关闭），每 15 秒检查可用内存，低于阈值且空闲时复用 `sleep()` 停服；日志/状态/提示词区分 idle 与 low-memory；唤醒清除原因。
+- [x] **统一播放策略**：新增 `playbackMode` = `auto` / `continuous` / `early`，映射 PyTorch / gsv.cpp / SoftVoice 开播门槛；整句返回场景不生效（配置说明与 README 已标注）。
+- [x] **诊断包 + 环境提示词语言说明**：面板跨引擎「导出诊断包」→ `dataDir/diagnostics/voice-diagnostics-<时间>.json` 脱敏 JSON（平台/版本、GPU 与设备、引擎状态/报告、SoftVoice 运行时与校验缓存状态、RTF 统计、最近日志消息）；不含密钥、聊天原文与音频。新增 `{{sovits.languageStatus}}` 与 `sovits_speak` 语言/翻译状态说明，`describe.json` 已重生成。
+- [x] **验证**：`pnpm typecheck`、`pnpm test`（44 文件 687 例）、`pnpm build`、`pnpm check:audio`、Cortico `extension-check` 全通过。
+- [ ] **真机验收（需重启宿主后验证）**：真实运行时新语言合成、多卡设备选择与回显、真实声卡首帧时序、低内存 15 秒轮询、诊断包面板按钮交互。
+- [ ] **后续可选 / 已后置**：主面板对整句返回场景的播放策略置灰提示；SoftVoice 进程内只卸载模型保留 worker（原生支持未确认）；跨引擎重复语句 PCM 缓存；主语言 / 语音语言分离（已决定保留单一 `textLang`）；自动更新检查与自动提交 Issue（已确认不做）。
 
 ## 后续规划 — SoftVoice macOS（Apple Silicon + Metal）
 

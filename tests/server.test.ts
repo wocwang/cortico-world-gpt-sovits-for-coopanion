@@ -42,6 +42,11 @@ describe('ROCm 子进程环境', () => {
     expect(runtimeEnv('rocm', { miopenDir, deviceIndex: null })).not.toHaveProperty('HIP_VISIBLE_DEVICES');
   });
 
+  it('CUDA 显式选卡写入 CUDA_VISIBLE_DEVICES；未选不设', () => {
+    expect(runtimeEnv('cuda', { miopenDir, deviceIndex: null, cudaDeviceIndex: 2 })).toEqual({ CUDA_VISIBLE_DEVICES: '2' });
+    expect(runtimeEnv('cuda', { miopenDir, deviceIndex: 1, cudaDeviceIndex: null })).toEqual({});
+  });
+
   it('缺 NLTK 语料时把补齐目录传给每个档位（英文单词要用 cmudict）', () => {
     const nltkDir = 'D:\\data\\gpt-sovits\\nltk_data';
     expect(runtimeEnv('cuda', { miopenDir, deviceIndex: null, nltkDir })).toEqual({ NLTK_DATA: nltkDir });

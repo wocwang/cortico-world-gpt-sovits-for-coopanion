@@ -6,7 +6,7 @@
  *
  * 该引擎只支持 V5（v5turbo / v5dev），没有训练、ASR、降噪；本模块不碰 PyTorch 链路。
  */
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
@@ -32,6 +32,36 @@ export interface GsvReport {
 export interface GsvServerState extends ServerState {
   /** true = 连的是用户自己启动的服务，插件没起进程。 */
   external: boolean;
+  /** 本插件启动时传给 gsv_server 的 --device（vulkan / vulkan:N / cpu）；外部服务为 null。 */
+  device?: string | null;
+}
+
+export interface GsvDeviceInfo {
+  index: number;
+  name: string;
+}
+
+/** 解析 `gsv_server --list-devices` 输出中的 GPU 行（`#0 GPU Vulkan0 NVIDIA ... (7.2/7.9 GiB free)`）；忽略 CPU 行。 */
+export function parseGsvDevices(output: string): GsvDeviceInfo[] {
+  const out: GsvDeviceInfo[] = [];
+  for (const raw of String(output ?? '').split(/\r?\n/)) {
+    const line = raw.trim().replace(/^#\s+/, '');
+    const m = /^#(\d+)\s+GPU\s+\S+\s+(.+)$/.exec(line);
+    if (!m) continue;
+    const index = Number(m[1]);
+    const name = m[2]!.replace(/\s*\([^()]*\bGiB\b[^()]*\)\s*$/i, '').trim();
+    if (Number.isInteger(index) && name && !out.some((d) => d.index === index)) out.push({ index, name });
+  }
+  return out;
+}
+
+/** 把配置里的 gsv 设备值归一：cpu / vulkan / vulkan:N（允许数字或 vulkan:N）。 */
+export function normalizeGsvDevice(value: unknown): string {
+  const raw = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (raw === 'cpu') return 'cpu';
+  const m = /^(?:vulkan:)?(\d+)$/.exec(raw);
+  if (m) return `vulkan:${m[1]}`;
+  return 'vulkan';
 }
 
 const isFile = (path: string): boolean => {
@@ -182,6 +212,27 @@ export function probeGsvHelp(exe: string): Promise<string> {
   });
 }
 
+/** 同步列出 gsv.cpp 可用 Vulkan 设备（`gsv_server --list-devices`）；失败返回空数组。 */
+export function listGsvDevicesSync(exe: string, timeoutMs = 8000): GsvDeviceInfo[] {
+  try {
+    const out = execFileSync(exe, ['--list-devices'], { windowsHide: true, timeout: timeoutMs, encoding: 'utf8' });
+    return parseGsvDevices(String(out ?? ''));
+  } catch (err) {
+    const stdout = (err as { stdout?: unknown }).stdout;
+    return typeof stdout === 'string' ? parseGsvDevices(stdout) : [];
+  }
+}
+
+/** 异步列出 gsv.cpp 可用 Vulkan 设备；失败返回空数组。 */
+export function listGsvDevices(exe: string, timeoutMs = 8000): Promise<GsvDeviceInfo[]> {
+  return new Promise((resolve) => {
+    execFile(exe, ['--list-devices'], { windowsHide: true, timeout: timeoutMs, encoding: 'utf8' }, (err, stdout) => {
+      if (err && !stdout) { resolve([]); return; }
+      resolve(parseGsvDevices(String(stdout ?? '')));
+    });
+  });
+}
+
 /** 从 `--help` 里挑一个可用的参数名；没有就返回默认值。 */
 export function pickFlag(help: string, flags: readonly string[], fallback: string): string {
   return flags.find((flag) => help.includes(flag)) ?? fallback;
@@ -243,7 +294,8 @@ export function gsvFailureHint(text: string): string | null {
 export interface GsvStartSpec {
   /** 一键包目录；externalUrl 非空时可留空。 */
   dir: string;
-  device: 'vulkan' | 'cpu';
+  /** vulkan（自动）/ vulkan:N（指定 GPU 索引）/ cpu。 */
+  device: string;
   dataDir: string;
   /** 参考音频所在目录（会作为 `--allow-path` 传给 gsv_server）。 */
   allowPaths: readonly string[];
@@ -495,7 +547,7 @@ export class GsvCppServer {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     this.engine = engine;
-    this.st = { phase: 'starting', url, pid: engine.pid ?? null, detail: null, startMs: null, external: false };
+    this.st = { phase: 'starting', url, pid: engine.pid ?? null, detail: null, startMs: null, external: false, device: spec.device };
     engine.stdout!.on('data', (chunk: Buffer) => this.line(chunk));
     engine.stderr!.on('data', (chunk: Buffer) => this.line(chunk));
     engine.on('exit', (code) => {
@@ -524,7 +576,7 @@ export class GsvCppServer {
     while (this.engine === engine && !stale() && Date.now() - started < READY_TIMEOUT_MS) {
       if (await answers(url)) {
         if (stale()) return;
-        this.st = { phase: 'ready', url, pid: engine.pid ?? null, detail: null, startMs: Date.now() - started, external: false };
+        this.st = { phase: 'ready', url, pid: engine.pid ?? null, detail: null, startMs: Date.now() - started, external: false, device: spec.device };
         this.log.info('gsv.cpp 服务就绪', { url, device: spec.device, ms: this.st.startMs });
         return;
       }

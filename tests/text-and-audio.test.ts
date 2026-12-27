@@ -229,7 +229,9 @@ describe('parseSpeechLang', () => {
     expect(parseSpeechLang('zh')).toBe('zh');
     expect(parseSpeechLang(' JA ')).toBe('ja');
     expect(parseSpeechLang('auto')).toBe('auto');
-    expect(parseSpeechLang('fr')).toBeUndefined();
+    expect(parseSpeechLang('fr')).toBe('fr');
+    expect(parseSpeechLang('de')).toBe('de');
+    expect(parseSpeechLang('xx')).toBeUndefined();
     expect(parseSpeechLang('')).toBeUndefined();
     expect(parseSpeechLang(1)).toBeUndefined();
     expect(parseSpeechLang(undefined)).toBeUndefined();
@@ -388,7 +390,7 @@ describe('sovits_speak 声明', () => {
     const params = speak.parameters as { properties: Record<string, { type: string; enum?: string[] }>; required: string[]; additionalProperties: boolean };
     expect(params.properties.silent?.type).toBe('boolean');
     expect(params.properties.lang?.type).toBe('string');
-    expect(params.properties.lang?.enum).toEqual(['zh', 'ja', 'en', 'yue', 'ko', 'auto']);
+    expect(params.properties.lang?.enum).toEqual(['zh', 'ja', 'en', 'yue', 'ko', 'de', 'fr', 'es', 'it', 'ru', 'pt', 'auto']);
     expect(params.additionalProperties).toBe(false);
     expect(params.required).toEqual(['text']);
   });

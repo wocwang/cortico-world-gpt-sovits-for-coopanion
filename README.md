@@ -306,6 +306,8 @@ id 为空时按钮是灰的。
 **排错**：401/403 是密钥问题、402 是额度不足、429 是限流，DNS 与连接失败单独归类；
 错误文本里出现的密钥会自动抹成 `[redacted]`。
 
+**诊断包**：「语音」页面新增跨引擎通用的「诊断包」区（云端/本地都能看到「导出诊断包」按钮）。点击后把**脱敏 JSON** 保存到插件数据目录的 `diagnostics/voice-diagnostics-<时间>.json`，包含平台/版本、GPU 与设备信息、各引擎状态/报告、RTF 统计和最近日志消息；不包含密钥、聊天原文与音频。环境提示词（`{{sovits.languageStatus}}`）与 `sovits_speak` 工具说明也会写明当前引擎实际支持的语音语言、目标语言，以及翻译模型是否就绪/失败回退行为（所有引擎通用）。
+
 ---
 
 ## 进阶配置（可选）
@@ -319,7 +321,7 @@ id 为空时按钮是灰的。
 | `voice.preset` | `xll`（大肥鱼_星落落版本） | 预设音色：`xll` / `dfy` / `female` / `male` |
 | `voice.audio`、`voice.text` | 空 | 自定义参考音频（3–10 秒 WAV）与它的台本；填了就优先于预设音色 |
 | `weights.gpt`、`weights.sovits` | 空 | 自备训练权重：自己训的 s1（`.ckpt`）与 s2（`.pth`），两个都填才生效 |
-| `textLang` | `zh` | 语音语言，与界面语言无关：`zh` / `yue` 直接照读聊天文字（粤语需要模型把台词写成粤语口语）；`en` / `ja` 先把聊天文字翻译成该语言再念（气泡不变）；`auto` 不翻译，按每行字符判断语言（粤语特征字→粤语、其余汉字→中文、假名→日语、韩文→韩语、纯英文→英文） |
+| `textLang` | `zh` | 语音语言，与界面语言无关：`zh` / `yue` 直接照读聊天文字（粤语需要模型把台词写成粤语口语）；`en` / `ja` / `ko` 及 SoftVoice 的 `de` / `fr` / `es` / `it` / `ru` / `pt` 先把聊天文字翻译成该语言再念（气泡不变；译文按目标语言+原文缓存 ≤200 条，未配置翻译模型或失败时按原文语言回退朗读）；`auto` 不翻译，按每行字符判断语言（粤语特征字→粤语、其余汉字→中文、假名→日语、韩文→韩语、纯英文→英文） |
 | `speed` | 1 | 语速 |
 | `seed` | -1 | 采样种子：`-1` 每次随机（同一句每次听起来都不同）；填 0 或正整数则固定，同一句逐字节一致 |
 | `promptLanguage` | `zh` | 发给模型的那段环境提示词用中文还是英文 |
@@ -334,6 +336,7 @@ id 为空时按钮是灰的。
 | `saveAudio` | false | 每句合成完另存一个 WAV，方便交给其他程序查看或归档 |
 | `saveDir` | 空 | 语音保存目录，空为插件数据目录下的 `gpt-sovits\out` |
 | `saveKeepHours` | 0 | 保存的语音保留多少小时，过期的在下次保存时清掉；只清理本插件写出的 `line-*.wav`。0 为一直留着 |
+| `playbackMode` | `auto` | 统一播放策略：`auto` 沿用各引擎默认（PyTorch 自适应预缓冲、gsv.cpp 800ms、SoftVoice 零预缓冲）；`continuous` 优先连续（先攒缓冲再开播：SoftVoice 约 800ms、gsv.cpp 至少 800ms、PyTorch 按历史时长尽力攒，无样本兜底 1000ms）；`early` 优先开口（三引擎门槛归零、首块即播）。整句返回场景（云端、PyTorch 关闭流式/ROCm、系统播放器）自动等同整句缓冲，策略不生效 |
 | `playbackLead` | 0（CPU / 核显自动 0.4） | 播放预缓冲比例（0–0.62）。只在本机生成慢于播放（RTF>1.05）时生效：先攒够本句预计时长的这个比例再开播，减少 CPU / 核显档的断续；首句无实测样本不缓冲，门槛封顶 2.4 秒。**没手动调过时，PyTorch 的 CPU / 核显档默认用 0.4；GPU 档保持 0**；手动设置过的值（包括显式 0）一律不覆盖。缓冲只吸收爬坡与抖动，消不掉整句平均慢于播放的尾段缺口 |
 | `streamingOff` | false | 关闭 PyTorch 的流式输出：开启后 `streaming_mode` 用 0，整句合成完才开播，首音会推迟。只在「本地（PyTorch）」的语音页暴露，gsv.cpp 档不显示这个开关 |
 | `recommendHints` | true | 是否在语音页引擎下拉旁显示推荐行；点推荐行旁的「不再提醒」会写 false 并隐藏，想恢复时在配置页重新打开 |
@@ -361,6 +364,7 @@ id 为空时按钮是灰的。
 | `tier` | `auto` | 推理档：`auto` / `cuda` / `cpu` |
 | `autoStart` | true | 启动时自动拉起本机推理服务 |
 | `idleMinutes` | 0 | 本机推理服务空闲这么多分钟就停掉，释放显存与内存；下一句自动重新拉起（会先排队等加载）。0 为不停 |
+| `lowMemorySleepMiB` | 0 | 系统可用内存低于此值（MiB）时自动停掉本机推理服务（PyTorch / gsv.cpp / SoftVoice），下一句按需拉起；正在说话或排队时不会打断；0 为关闭（默认） |
 | `maxVramGb` | 10 | 托管 PyTorch 运行时的进程显存上限（GB，0 为不限）。V5 turbo 在显存充裕时会申请十几 GB 的卷积临时工作区；10 GB 及以下的卡等于不限，大显存卡留出余量、不会把整卡顶满；4090 实测 10 GB 与 12 GB 速度几乎一样但更保守，长句或 V2 Pro Plus OOM 时再往上加。改完重启推理服务生效 |
 | `serverUrl` | 空 | 填了就连这个已有的 api_v2 服务，不在本机启动、不下载运行时 |
 | `runtimeDir` | 空 | 自备运行时目录（含 `runtime/` 与 `api_v2.py`；Windows 的 Python 在 `runtime/python.exe`，macOS 在 `runtime/bin/python3`），填了不下载运行时 |
@@ -561,7 +565,7 @@ worlds.qqbot.voice.tts       = true
 - **局限**：默认 AR Q8，音质略低于 PyTorch；项目较新，接口可能变化。
   随时可在同一位置切回「本地（PyTorch）」。
 
-### SoftVoice 轻核语音后端（实验，Windows + Vulkan / macOS Apple Silicon + Metal，支持中/英/日）
+### SoftVoice 轻核语音后端（实验，Windows + Vulkan / macOS Apple Silicon + Metal，支持 10 种语音语言）
 
 「语音」页的语音引擎选「本地 · SoftVoice（轻核语音，实验）」后，本地推理改走
 [SoftVoice / coopanion-soft-voice v0.5.8](https://github.com/scarlet20252025-cloud/coopanion-soft-voice/tree/v0.5.8)
@@ -580,20 +584,24 @@ worlds.qqbot.voice.tts       = true
   **参考音频与台本支持中文 / 英语 / 日语**（`voice.json.language` 为 `Chinese` / `English` / `Japanese`）；创建表单不再手选参考语言，由台本自动判断元数据，目标合成语言仍按当前语音语言或 `auto` 逐段判断。上游 0.5.8 的 `voice_pack.validate` 只接受 `Chinese`，worker 加载非中文语言元数据时做了兼容处理（参考语言不参与推理）；对应的 ZIP 与上游工具仍保持单向兼容。
   预设与自建音色包、特征缓存只写插件数据目录的 `<dataDir>/softvoice/voices/<key>/`，不写运行时目录；预设音色不可删除，且同一参考在 Qwen3-TTS 下的音色与 GPT-SoVITS 不会完全一致，请自行试听。
 - **播放链路**：复用现有 `sovits_speak` / 面板试听 / 本机 HTTP `/tts` 与 `playLine` 播放、保存、附件链路；
-  固定增益 1.0，不套用 gsv 的 800 ms 提前量，也不使用 GPT-SoVITS 权重/参考校验。
+  固定增益 1.0，不套用 gsv 的 800 ms 提前量，也不使用 GPT-SoVITS 权重/参考校验。所有本地引擎（PyTorch / gsv.cpp / SoftVoice）的 `sovits_speak` 与气泡起声同步已升级为优先等 RtAudio 输出帧回调确认首帧真正写入设备后再返回（带 1.2–2.4s 兜底超时），不再只靠队列时长估算；系统播放器与云端保持原估算/整句路径。
 - **平台与兼容**：Windows 10/11 x64 + Vulkan，或 macOS Apple Silicon（M1+）+ Metal（需自备运行时，见上方「macOS 上的 SoftVoice」）；Intel Mac 与其它平台不提供该选项。HTTP `/tts` 的 `voice` / `speed` / `seed` 会被忽略并记录日志；`job.speed` / `seed` 同理。
-- **语言（P3）**：目标合成支持中文 / 英语 / 日语（`zh/en/ja`）；参考音频与台本同样支持中/英/日，参考语言元数据由台本自动判断（无需手选），且可与目标语言不同（跨语种克隆效果请自行试听）。显式 `zh/en/ja` 直接生效；`auto` 按分段压平（假名→日语、汉字→中文、拉丁→英语、其余中文，韩文拒绝）；显式粤语 `yue` / 韩语 `ko` 会明确拒绝并提示改用 zh/en/ja 或切回 PyTorch，不静默用中文冒充。配置页语音语言为 yue/ko 且选中 SoftVoice 时引擎区显示警告；翻译模式产生的英/日文本可正常送入 SoftVoice。
+- **推理设备显式选择（跨引擎）**：
+  - SoftVoice：`softvoiceDevice` 留空 = 自动（核显优先，否则第一个 Vulkan/Metal 设备）；可选运行时枚举出的设备名（worker `--list-devices` / `/health` 的 `devices`），传给 worker `--device`，找不到或重名会明确报错不回退；面板与配置页列出可选设备并回显实际设备；改设备自动重载 worker（不重启模型以外的逻辑）。
+  - PyTorch：`torchDevice` 留空 = 自动（CUDA 默认卡 / ROCm 按架构匹配）；也可显式选 GPU 索引（CUDA 设 `CUDA_VISIBLE_DEVICES`，ROCm 设 `HIP_VISIBLE_DEVICES`）；CPU 档不使用；运行时修改重启推理服务生效。
+  - gsv.cpp：`gsvCppDevice` 支持 `vulkan`（自动）、`vulkan:N`（指定 GPU 索引，传给 `gsv_server --device`）与 `cpu`；候选列表来自 `gsv_server --list-devices`；不存在的索引由 gsv_server 明确报错（`GPU N not found`），不回退；面板回显实际启动设备，外部已有服务显示「外部服务」。
+- **语言（10 种，对齐上游 0.5.9）**：目标合成支持 10 种语音语言——`zh` 中文、`en` 英语、`ja` 日语、`ko` 韩语、`de` 德语、`fr` 法语、`es` 西班牙语、`it` 意大利语、`ru` 俄语、`pt` 葡萄牙语（同一固定参考音色，不换模型/种子/采样参数；上游在 0.5.8 原生运行时上验证通过）。新增 6 种（de/fr/es/it/ru/pt）仅在显式选择时生效，不参与 `auto`；`auto` 保留既有规则（假名→日语、汉字→中文、拉丁→英语、其余中文），韩文由原来的拒绝改为 `ko`；粤语 `yue` 仍明确拒绝并提示切回 PyTorch，不静默用中文冒充。参考音频与台本的 `voice.json.language` 元数据仍只支持中/英/日（由台本自动判断，可与目标语言不同，跨语种克隆效果请自行试听）。PyTorch / gsv.cpp 仍只支持 auto/zh/yue/en/ja（及单句 ko），配置页下拉按当前引擎过滤语言选项；在 PyTorch / gsv.cpp 下选中 de 等 6 种语言会在引擎区告警并在合成前明确拒绝。翻译模式产生的英/日/韩/德/法/西/意/俄/葡文本可正常送入 SoftVoice：译文按「目标语言+原文」缓存（≤200 条，改翻译配置时清空）；拉丁语系原文遇拉丁目标语言默认视为已是目标语言、不重复翻译；未配置翻译模型或翻译失败时按原文语言回退朗读（不支持的源语言用 `auto`），不用外语嗓音硬读原文。
 - **短句与长句退化保护（0.16.8 / 0.16.9）**：单句生成长度按字数动态收紧（短句约 3.5 秒、60 字封顶 360 帧）；`<=16` 字短句先整段缓冲并在触发截断时按 `seed 21→22→23→29→56→77` 重试，成功后只输出最终音频，避免固定 seed 偶发不收敛时跑满 28.8 秒或把半截音频播出去；`>16` 字保持流式低延迟，使用 seed 23（0.16.9 起；实测可避开 `xll`/`dfy` 在个别长英文片段上的 seed 21 退化）。
 - **低延迟（P2 fast 预设）**：默认参考尾垫 8 帧（内置 55→63 帧，超过 187 帧自动降级并写日志）+ Flash Attention 开启；
   固定 fast 采样（temperature 0.81 / subtalker 0.68；短句重试从 seed 21 起，`>16` 字流式 seed 23）；8 MiB 整句内存缓存（响应头 `X-Softvoice-Cache: hit|miss`，命中不重算、不计 RTF）；
   起播 gate（`fast` / `stable`，默认 `fast`）+ 开头静音裁剪（阈值 0.0005，保留 `8 ms` 预卷）。关闭尾垫/FA 或关闭缓存即可回到 baseline；FA 不兼容会明确启动失败，不静默降级。
-- **长回复与上游细节（P3）**：分句上限 32 字、长句优先在自然标点处靠近 24 字切开（短句不拆），减少长回复后半段音色漂移；连续句末标点/收尾引号并入前句，32 字硬切时若尾片只剩标点会并入最后一片并以 60 字封顶，不单独发纯标点片段也不拆开单词（0.16.10 / 0.16.11）；
-  混合语言片段以悬空逗号/冒号/分号结尾时补句号；worker 使用低于普通优先级；模型/DLL 的 SHA256 校验回执缓存在插件数据目录 `softvoice/verify-cache`（不写只读运行时目录）。
+- **长回复与上游细节（P3 / 0.5.9）**：中文/日文分句上限 32 字、长句优先在自然标点处靠近 24 字切开（短句不拆），减少长回复后半段音色漂移；连续句末标点/收尾引号并入前句，32 字硬切时若尾片只剩标点会并入最后一片并以 60 字封顶，不单独发纯标点片段也不拆开单词（0.16.10 / 0.16.11）；
+  空格分词语言（英/韩/德/法/西/意/俄/葡）改按句末标点、逗号、空格切分，单段 ≤60 字符、目标约 40 字符且不拆单词（对齐上游 `split_words_text`）。中文/日文片段以悬空逗号/冒号/分号结尾时补「。」；其余语言补「.」并处理收尾引号/括号；worker 使用低于普通优先级；模型/DLL 的 SHA256 校验回执缓存在插件数据目录 `softvoice/verify-cache`（不写只读运行时目录）。
 - **启动预热与常驻**：worker 加载模型后先跑一次短句预热再报告 ready，避免第一句台词才触发 Vulkan/Metal 内核编译；
   配置好目录或托管安装完成且 `autoStart` 开启时会提前拉起常驻 worker。配置页「推理服务」只显示「语音」页当前引擎对应的设置项。
 - **推荐与统计（P3）**：SoftVoice 装好且运行时/音色可用时，引擎推荐先验优先 SoftVoice；实测 RTF 高于 0.95 时建议降级到 gsv.cpp（无则云端），其他本地引擎偏慢且 SoftVoice 可用时建议 SoftVoice；切换引擎/本地后端/SoftVoice 可用性/音色时重建推荐，**始终只是建议、不会自动切换**。统计卡显示 SoftVoice 首包/RTF，缓存命中与冷启动不计入 RTF。
-- **同机 A/B 基准**：`pnpm bench:softvoice -- --runtime <完整运行时目录> [--voice-pack <音色包目录>] [--lang zh|en|ja] [--count 12] [--rounds 1]` 可对比 baseline 与 fast 的 firstMs/onsetMs 中位数及缓存命中；`--rounds 2` 第二轮倒序执行抵消顺序偏差（运行时需先空闲，避免与宿主同时占用 GPU）。
-- **暂未启用**：低功耗休眠只卸载模型（现有停进程休眠释放更彻底，保留为兜底）与自适应播放缓冲（默认 gate fast / 零预缓冲，`stable` 可按需抗欠载）已评估，暂不默认开启。
+- **同机 A/B 基准**：`pnpm bench:softvoice -- --runtime <完整运行时目录> [--voice-pack <音色包目录>] [--lang zh|en|ja|ko|de|fr|es|it|ru|pt] [--count 12] [--rounds 1]` 可对比 baseline 与 fast 的 firstMs/onsetMs 中位数及缓存命中；`--rounds 2` 第二轮倒序执行抵消顺序偏差（运行时需先空闲，避免与宿主同时占用 GPU）。
+- **低功耗休眠**：已提供低内存自动休眠（配置 `lowMemorySleepMiB`，默认 0 关闭；低于阈值且空闲时停掉当前本地服务并标记休眠原因，下一句按需拉起，跨 PyTorch / gsv.cpp / SoftVoice）。仅卸载模型但保留 worker 的模式（上游 lowPowerMode）与自适应播放缓冲（默认 gate fast / 零预缓冲，`stable` 可按需抗欠载）已评估，暂不默认开启。
 - **许可**：worker 为独立 MIT 适配层，上游 `coopanion-soft-voice` / `softvoice-stream` MIT 声明见
   `LICENSES/` 与 `THIRD_PARTY_NOTICES.md`；运行时模型权重遵循 Qwen3-TTS Apache-2.0，不随 npm 包分发。
 
