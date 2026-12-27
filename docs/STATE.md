@@ -1,6 +1,6 @@
 # 当前状态快照
 
-生成时间：2026-12-27T03:14:45.404Z
+生成时间：2026-12-27T06:28:28.895Z
 仓库：D:\Users\HW W\Documents\pr-gpt-sovits\repo
 
 ## 版本
@@ -11,14 +11,14 @@
 ## 提交
 
 ```
+8ab01fa fix(voice): show the auto-selected gsv.cpp device in the panel
+d7a4542 docs: refresh STATE snapshot after 0.19.0 debug fixes
 2f0bf5b fix(voice): make word splitting surrogate-safe and correct cloud language status
 27eeea6 docs: refresh STATE snapshot for 0.19.0
 fbc9c85 chore(release): bump version to 0.19.0
 443cea4 feat(voice): align SoftVoice 0.5.10 and add cross-engine enhancements (0.18.2)
 44a0673 feat(voice): support Breeze Blue delivery instructions (0.18.1)
 a81b564 feat(voice): align with Cortico 0.3.0 host and CooLink (0.18.0)
-23a6a31 fix(voice): improve cloud voice pull and RVC toggle saving
-5686214 chore: refine marketplace description and add search keywords
 ```
 
 ## 工作树
@@ -30,12 +30,12 @@ a81b564 feat(voice): align with Cortico 0.3.0 host and CooLink (0.18.0)
 ## 本机安装
 
 - 已装版本：**0.19.0**（与工作区一致）
-- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-27T02:35:42.689Z）
+- 日志：`D:\Program Files\Coopanion\data\logs\core.log`（最后写入 2026-12-27T06:14:26.161Z）
 
 ## 宿主配置（gpt-sovits）
 
 - 语音引擎：local
-- 推理档：auto　模型版本：v2ProPlus　文本语言：ja
+- 推理档：auto　模型版本：v2ProPlus　文本语言：zh
 - 当前音色：{"preset":"cv-mxj5ameq-adbn","audio":"D:\\Program Files\\Coopanion\\data\\home\\companion\\data\\gpt-sovits\\voices\\cv-mxj5ameq-adbn.wav","text":"はいそうですねルディ身長大きくなりましたね","name":"roxy","emotion":""}
 - 权重：{"gpt":"D:\\Download\\Roxy3.0\\模型文件\\Roxy3.0.ckpt","sovits":"D:\\Download\\Roxy3.0\\模型文件\\Roxy3.0.pth"}
 - 自定义音色：祀(cv-shi)、roxy(cv-mxj5ameq-adbn)
