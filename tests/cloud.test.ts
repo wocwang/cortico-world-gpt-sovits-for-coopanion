@@ -119,6 +119,54 @@ describe('Breeze Blue', () => {
     expect(JSON.parse(String(init.body))).toEqual({ text: 'hi', model_id: 'breeze-tts-2' });
   });
 
+  it('语速映射到 voice_settings.speed（0.5–2.0），1 倍默认不发', async () => {
+    const spy = stubFetch(async () => new Response(new Uint8Array(okWav())));
+    const base = { baseUrl: 'https://api.breeze.blue/v1', voice: 'voc_1' };
+    await synthCloud('hi', opts({ ...base, speed: 1.25 }));
+    expect(JSON.parse(String((spy.mock.calls[0] as [string, RequestInit])[1].body)).voice_settings).toEqual({ speed: 1.25 });
+    await synthCloud('hi', opts({ ...base, speed: 1 }));
+    expect(JSON.parse(String((spy.mock.calls[1] as [string, RequestInit])[1].body)).voice_settings).toBeUndefined();
+    await synthCloud('hi', opts({ ...base, speed: 9 }));
+    expect(JSON.parse(String((spy.mock.calls[2] as [string, RequestInit])[1].body)).voice_settings).toEqual({ speed: 2 });
+    await synthCloud('hi', opts({ ...base, speed: 0.1 }));
+    expect(JSON.parse(String((spy.mock.calls[3] as [string, RequestInit])[1].body)).voice_settings).toEqual({ speed: 0.5 });
+  });
+
+  it('breeze-tts-2.6 / breeze-tts-2 只支持 zh、en：其它语种发请求前明确报错', async () => {
+    const spy = stubFetch(async () => new Response(new Uint8Array(okWav())));
+    for (const model of ['breeze-tts-2.6', 'breeze-tts-2']) {
+      const err = await synthCloud('こんにちは', opts({
+        baseUrl: 'https://api.breeze.blue/v1', voice: 'voc_1', model, language: 'ja',
+      })).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(CloudError);
+      expect((err as CloudError).kind).toBe('config');
+      expect((err as CloudError).message).toContain(model);
+      expect((err as CloudError).message).toContain('zh');
+      expect((err as CloudError).message).toContain('breeze-tts-2-multilingual');
+    }
+    expect(spy).not.toHaveBeenCalled();
+    await synthCloud('你好', opts({ baseUrl: 'https://api.breeze.blue/v1', voice: 'voc_1', model: 'breeze-tts-2.6', language: 'zh' }));
+    expect(JSON.parse(String((spy.mock.calls[0] as [string, RequestInit])[1].body))).toEqual({
+      text: '你好', model_id: 'breeze-tts-2.6', language_code: 'zh',
+    });
+    await synthCloud('こんにちは', opts({ baseUrl: 'https://api.breeze.blue/v1', voice: 'voc_1', model: 'breeze-tts-2-multilingual', language: 'ja' }));
+    expect(JSON.parse(String((spy.mock.calls[1] as [string, RequestInit])[1].body))).toEqual({
+      text: 'こんにちは', model_id: 'breeze-tts-2-multilingual', language_code: 'ja',
+    });
+  });
+
+  it('422 附带 Breeze 模型/语种不匹配的排查提示', async () => {
+    stubFetch(async () => new Response(
+      JSON.stringify({ code: 'VALIDATION_ERROR', detail: 'Request validation failed.' }),
+      { status: 422, headers: { 'content-type': 'application/json' } },
+    ));
+    const err = await synthCloud('hi', opts({
+      provider: 'breeze', baseUrl: 'https://api.breeze.blue/v1', voice: 'voc_1', model: 'breeze-tts-2.6',
+    })).catch((e: unknown) => e);
+    expect((err as CloudError).message).toContain('HTTP 422');
+    expect((err as CloudError).message).toContain('breeze-tts-2-multilingual');
+  });
+
   it('表演指令去首尾空白后作为 instructions 发送，留空不发', async () => {
     const spy = stubFetch(async () => new Response(new Uint8Array(okWav())));
     await synthCloud('hi', opts({ baseUrl: 'https://api.breeze.blue/v1', voice: 'voc_1', instructions: '  say it softly  ' }));

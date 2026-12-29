@@ -258,6 +258,7 @@ ElevenLabs、火山引擎（V1 / V3）、小米 MiMo、Fish Audio（实验）、
    否则会把上一家的 key 发过去（401）；面板检测到 `brz_` / `sk-` 前缀与当前厂商不符时会给出警告；
 4. 「超时」默认 60 秒，慢厂商可以调大。
 5. 选 Breeze Blue 时还会出现「表演指令（Breeze Blue）」多行输入框：内容作为 `instructions` 字段发给服务商，用来控制语气、情绪与表演方式；建议与台词同语言写，最多 1000 字，留空就不发送。bot 调 `sovits_speak` 时可以传 `instruction` 按句临时覆盖这份面板默认（留空仍用面板默认），其它云端厂商暂不生效。
+   Breeze Blue 的模型框会给候选：`breeze-tts-2`、`breeze-tts-2.6`（仅支持中文/英文，选它却用日/韩等语种会直接提示改用多语种模型）和 `breeze-tts-2-multilingual`（多语种）；留空则由服务商按账号自动选。面板的语速会映射为 `voice_settings.speed`（0.5–2.0）。
 
 **火山引擎特别注意**（V1 / V3 的凭证和集群不是同一套）：
 

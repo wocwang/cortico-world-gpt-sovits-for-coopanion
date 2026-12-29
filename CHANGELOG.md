@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.19.1
+
+- **Breeze Blue 适配 Breeze TTS 2.6（轻量）**：
+  - Breeze Blue 下模型改为原生下拉：自动（留空，由服务商选择）/ `breeze-tts-2`（仅中/英）/ `breeze-tts-2.6`（仅中/英）/ `breeze-tts-2-multilingual`，并配专属提示；留空仍由服务端按账号自动选模型（实测默认走 Breeze TTS 2），不改变既有默认行为。不再使用 datalist，避免浏览器自动填充与候选下拉叠成两层；模型与集群文本输入框也关闭 `autocomplete`。
+  - `breeze-tts-2` / `breeze-tts-2.6` 仅支持 `zh` / `en`：显式选这两个模型又传其它语种时，发请求前直接报错并提示改用 `breeze-tts-2-multilingual`；服务端返回 422 时附带同样的模型/语种排查提示。
+  - Breeze Blue 的语速映射到 `voice_settings.speed`（夹取 0.5–2.0，1 倍默认不发）；`instructions` 发送方式不变。
+  - 配置页 `cloudModel` 说明与 README 同步，`describe.json` 重新生成。
+  - 单测：模型候选常量、语速映射与夹取、2.6 语种校验与多语种放行、422 提示。
+
 ## 0.19.0
 
 - **SoftVoice 语音语言扩到 10 种（对齐上游 0.5.9）**：

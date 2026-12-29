@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BREEZE_MODEL_IDS,
+  BREEZE_ZH_EN_MODELS,
   CLOUD_PROVIDERS,
   CUSTOM_PROVIDER_ID,
   cloudProvider,
@@ -65,6 +67,11 @@ describe('厂商目录', () => {
     expect(isVolcengineV3Cluster(' seed-icl-2.0 ')).toBe(true);
     expect(isVolcengineV3Cluster('volcano_tts')).toBe(false);
     expect(isVolcengineV3Cluster('')).toBe(false);
+  });
+
+  it('Breeze 模型候选含 2.6 与多语种，仅中英模型单独列出', () => {
+    expect(BREEZE_MODEL_IDS).toEqual(['breeze-tts-2', 'breeze-tts-2.6', 'breeze-tts-2-multilingual']);
+    expect(BREEZE_ZH_EN_MODELS).toEqual(['breeze-tts-2', 'breeze-tts-2.6']);
   });
 
   it('未开放的厂商不出现在下拉里，但目录与实现保留', () => {

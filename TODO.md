@@ -1,10 +1,23 @@
 # TODO — 更好的GPTSovits 语音（Coopanion 插件）
 
-> 最后更新：2026-12-27（Asia/Shanghai）
-> 工作区版本：**0.19.0**；本机 `data\extensions` 已安装 **0.19.0**（轻核语音 0.5.10 对齐 + 跨引擎增强；待真机验收）
+> 最后更新：2026-12-29（Asia/Shanghai）
+> 工作区版本：**0.19.1**；本机 `data\extensions` 已装 **0.19.1**（因 `cortico-world-opencode-quota` 已下架导致 `pnpm add` 解析失败，改为同步 package.json/lockfile 后从 0.19.1 tgz 手工覆盖安装目录；已重启宿主，模型下拉选项显示正常、不再重叠）
 > 详细交接见 [HANDOFF.md](HANDOFF.md)；机器可读的状态见 [docs/STATE.md](docs/STATE.md)（`node scripts/handoff.mjs --write` 重新生成）；
 > 开新会话的提示词见 [docs/handoff-prompt.md](docs/handoff-prompt.md)；ROCm 代验清单见 [docs/rocm-acceptance.md](docs/rocm-acceptance.md)。
 > 本机训练产物（「祀」音色）在 `D:/Program Files/Coopanion/data/home/companion/data/trainers/shi`，训练记录 `D:/Program Files/Coopanion/data/shi-training.md`。
+
+## 0.19.1 — Breeze Blue 适配 Breeze TTS 2.6（已完成代码与单测，已装并真机验收模型下拉）
+
+> 轻量适配（2026-12-28）：官方文档暂未写 2.6，实测 `GET /v1/models` 已返回 `breeze-tts-2.6`（仅 en/zh），默认留空仍走 Breeze TTS 2。
+
+- [x] 面板：Breeze Blue 模型改为原生下拉（自动留空 / `breeze-tts-2`（仅中/英）/ `breeze-tts-2.6`（仅中/英）/ `breeze-tts-2-multilingual`）与专属提示；模型留空默认行为不变；不再用 datalist，避免浏览器自动填充与候选下拉重叠（真机反馈两次修正）；模型与集群文本框仍加 `autocomplete="off"`。
+- [x] 语种校验：`breeze-tts-2` / `breeze-tts-2.6` 显式选定时仅允许 zh/en，其它语种发请求前明确报错并提示改用 `breeze-tts-2-multilingual`；服务端 422 附带模型/语种排查提示。
+- [x] 语速：Breeze Blue 的 `speed` 映射到 `voice_settings.speed`（夹取 0.5–2.0，1 倍不发）。
+- [x] 配置说明 / README / CHANGELOG 同步，`describe.json` 经 `extension-describe` 核对一致。
+- [x] 验证：`pnpm typecheck`、`pnpm test`（44 文件 694 例）、`pnpm build`、`pnpm check:audio`、Cortico `extension-check` 通过；`pnpm pack` 产出 0.19.1 tgz。
+- [x] **本机安装（绕过 pnpm 堵塞）**：`cortico-world-opencode-quota` 已于 2026-12-25 从 npm 下架（E404），`pnpm add` 报 `ERR_PNPM_NO_VERSIONS`，且 `pnpm install` 因既有 `cortico-world-avcall` link 路径不一致无法走 frozen lockfile；已备份 `package.json`/`pnpm-lock.yaml`（`*.bak-breeze-20261229`），同步 voice-allinone 指向 0.19.1 tgz 与 integrity，并用 `robocopy /MIR` 将 0.19.1 tgz 覆盖到已安装插件目录，核对 `package.json` version=0.19.1、`dist/webui.js` 含 2.6 逻辑。
+- [x] **真机验收（面板）**：完全退出宿主（含托盘）重启后，音色页云端选 Breeze Blue，模型下拉（自动 / `breeze-tts-2` / `breeze-tts-2.6` / `breeze-tts-2-multilingual`）显示正常、仅一层，不再与浏览器自动填充重叠。
+- [ ] **待后续使用确认**：`breeze-tts-2.6` 中英合成、显式 ja/ko 语种报错提示、调语速后请求带 `voice_settings.speed`。
 
 ## 0.19.0 — 轻核语音 0.5.10 对齐与跨引擎增强（已完成代码与单测，已装待真机验收）
 

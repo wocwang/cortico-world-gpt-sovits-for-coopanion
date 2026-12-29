@@ -5,7 +5,7 @@
  */
 import type { WebUiClientBundle, WebUiPanel, WebUiPanelContext, WebUiSheet } from 'cortico/web/shared/client-panel.ts';
 import { panelText } from '../i18n.ts';
-import { cloudProvider, isForeignCloudKey, isVolcengineV3Cluster, listedCloudProviders, resolveCloudProvider, VOLCENGINE_CLUSTERS } from '../cloud-providers.ts';
+import { BREEZE_MODEL_IDS, cloudProvider, isForeignCloudKey, isVolcengineV3Cluster, listedCloudProviders, resolveCloudProvider, VOLCENGINE_CLUSTERS } from '../cloud-providers.ts';
 import { cloudListChrome, cloudManualSaveDisabled, cloudVoiceLabel, cloudVoicePage, filterCloudVoicesByKeyword, showManualVoiceEntry } from '../cloud-voice-view.ts';
 import type { RvcProbe } from '../rvc-link.ts';
 import type { FolderReport } from '../gptsovits-folder.ts';
@@ -1667,6 +1667,27 @@ const voicesPanel: WebUiPanel = {
     const cloudFallbackNote = ui.h('div', 'gsv-detail gsv-warn');
     const fBase = ui.input({ placeholder: 'https://api.openai.com/v1', onChange: (v) => void call('setCloudField', ['cloudBaseUrl', v]) });
     const fModel = ui.input({ placeholder: 'tts-1', onChange: (v) => void call('setCloudField', ['cloudModel', v]) });
+    // 浏览器历史自动填充会和 datalist 候选项叠成两层下拉，单行输入一律关掉自动填充。
+    fModel.setAttribute('autocomplete', 'off');
+    // Breeze 改用原生下拉选模型：datalist 仍会和浏览器自动填充叠出两层菜单。
+    const fBreezeModel = ui.select({ onChange: (v) => void call('setCloudField', ['cloudModel', v]) });
+    let breezeModelSig = '';
+    const syncBreezeModels = (model: string): void => {
+      const value = model === 'tts-1' ? '' : model;
+      const custom = value && !(BREEZE_MODEL_IDS as readonly string[]).includes(value) ? value : '';
+      const sig = `${t.cloudModelAuto}\u0000${t.cloudModelZhEnTag}\u0000${custom}`;
+      if (sig !== breezeModelSig) {
+        breezeModelSig = sig;
+        fBreezeModel.replaceChildren();
+        fBreezeModel.append(new Option(t.cloudModelAuto, ''));
+        for (const id of BREEZE_MODEL_IDS) {
+          const suffix = id === 'breeze-tts-2-multilingual' ? '' : t.cloudModelZhEnTag;
+          fBreezeModel.append(new Option(`${id}${suffix}`, id));
+        }
+        if (custom) fBreezeModel.append(new Option(custom, custom));
+      }
+      fBreezeModel.value = value;
+    };
     const fRegion = ui.input({ placeholder: 'eastus', onChange: (v) => void call('setCloudField', ['cloudRegion', v]) });
     const fGroup = ui.input({ onChange: (v) => void call('setCloudField', ['cloudGroupId', v]) });
     const fAppId = ui.input({ onChange: (v) => void call('setCloudField', ['cloudAppId', v]) });
@@ -1678,6 +1699,7 @@ const voicesPanel: WebUiPanel = {
     clusterList.id = 'gsv-volc-clusters';
     for (const c of VOLCENGINE_CLUSTERS) clusterList.append(new Option(t[c.labelKey], c.id));
     fCluster.setAttribute('list', clusterList.id);
+    fCluster.setAttribute('autocomplete', 'off');
     const fVoice = ui.select({ onChange: (v) => void call('setCloudField', ['cloudVoiceId', v]) });
     const fInstructions = ui.textarea({ placeholder: t.cloudInstructionsPh, rows: 3, onChange: (v: string) => void call('setCloudField', ['cloudInstructions', v]) });
     fInstructions.maxLength = 1000;
@@ -1686,7 +1708,11 @@ const voicesPanel: WebUiPanel = {
     fTimeout.max = '300000';
     fTimeout.step = '1000';
     const baseRow = withHint(t.cloudBase, fBase, t.cloudBaseHint);
-    const modelRow = withHint(t.cloudModel, fModel, t.cloudModelHint);
+    const modelRow = ui.h('div');
+    const modelHint = ui.h('div', 'gsv-detail', t.cloudModelHint);
+    const modelControl = ui.h('div');
+    modelControl.append(fModel, fBreezeModel);
+    modelRow.append(ui.field(t.cloudModel, modelControl), modelHint);
     const regionRow = withHint(t.cloudRegion, fRegion, t.cloudRegionHint);
     const groupRow = withHint(t.cloudGroupId, fGroup, t.cloudGroupIdHint);
     const appIdRow = withHint(t.cloudAppId, fAppId, t.cloudAppIdHint);
@@ -1988,7 +2014,11 @@ const voicesPanel: WebUiPanel = {
       groupRow.hidden = !spec.extras.includes('groupId');
       appIdRow.hidden = !spec.extras.includes('appId');
       clusterRow.hidden = !spec.extras.includes('cluster');
-      instructionsRow.hidden = spec.id !== 'breeze';
+      const breeze = spec.id === 'breeze';
+      fModel.hidden = breeze;
+      fBreezeModel.hidden = !breeze;
+      modelHint.textContent = breeze ? t.cloudModelHintBreeze : t.cloudModelHint;
+      instructionsRow.hidden = !breeze;
       // 未支持的厂商：常驻一条说明，别让用户配完才发现发不出去。
       cloudProviderNote.hidden = spec.status === 'ok';
       if (spec.status !== 'ok') cloudProviderNote.textContent = t.cloudProviderNotes[spec.note ?? 'unverified'] ?? '';
@@ -2002,6 +2032,7 @@ const voicesPanel: WebUiPanel = {
         primedProvider = spec.id;
         fBase.value = c.baseUrl;
         fModel.value = c.model;
+        if (spec.id === 'breeze') syncBreezeModels(c.model);
         fRegion.value = c.region;
         fGroup.value = c.groupId;
         fAppId.value = c.appId;

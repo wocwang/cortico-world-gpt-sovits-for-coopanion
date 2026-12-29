@@ -13,7 +13,7 @@
  * Node 没有解码器，也不引 ffmpeg：回 mp3 / ogg 就明确报错，不静默降级。
  */
 import { randomUUID } from 'node:crypto';
-import { isVolcengineV3Cluster, resolveCloudProvider, type CloudProviderSpec } from './cloud-providers.ts';
+import { BREEZE_ZH_EN_MODELS, isVolcengineV3Cluster, resolveCloudProvider, type CloudProviderSpec } from './cloud-providers.ts';
 import { parseWavHeader } from './synth.ts';
 import { wavBytes } from './wav.ts';
 
@@ -278,9 +278,20 @@ function buildRequest(spec: CloudProviderSpec, text: string, opts: CloudOptions)
       const model = opts.model.trim();
       if (model && model !== 'tts-1') body.model_id = model;
       const lang = (opts.language ?? '').trim().toLowerCase();
-      if (/^[a-z]{2}$/.test(lang)) body.language_code = lang;
+      if (/^[a-z]{2}$/.test(lang)) {
+        if (BREEZE_ZH_EN_MODELS.includes(model) && lang !== 'zh' && lang !== 'en') {
+          throw new CloudError(
+            `Breeze Blue 模型 ${model} 只支持中文（zh）和英文（en），不支持当前语种 ${lang}；请把云端模型改为 breeze-tts-2-multilingual，或把语种改为中文/英文`,
+            'config',
+          );
+        }
+        body.language_code = lang;
+      }
       const instructions = (opts.instructions ?? '').trim();
       if (instructions) body.instructions = instructions;
+      // 语速映射到 Breeze 的 voice_settings.speed（0.5–2.0，1 倍默认不发）。
+      const speed = Number.isFinite(opts.speed) && opts.speed > 0 ? Math.min(2, Math.max(0.5, opts.speed)) : 1;
+      if (speed !== 1) body.voice_settings = { speed };
       return { url: `${breezeSpeechUrl(opts.baseUrl, opts.voice)}?output_format=wav`, headers, body: JSON.stringify(body) };
     }
     case 'azure': {
@@ -604,7 +615,10 @@ export async function synthCloud(text: string, opts: CloudOptions, signal?: Abor
     const clusterHint = spec.id === 'volcengine' && !req.v3 && /Init Engine Instance failed|Fail to feed text/i.test(detail)
       ? '；火山引擎：voice_type 与 cluster 不匹配。自己复刻的音色用 volcano_icl，系统音色用 volcano_tts'
       : '';
-    throw new CloudError(`云端合成失败（HTTP ${res.status}）：${detail}${clusterHint}`, 'failed');
+    const breezeHint = spec.id === 'breeze' && res.status === 422
+      ? '；Breeze Blue：请求参数校验失败，常见原因是模型与语种不匹配（breeze-tts-2 / breeze-tts-2.6 仅支持 zh、en，多语种请用 breeze-tts-2-multilingual）'
+      : '';
+    throw new CloudError(`云端合成失败（HTTP ${res.status}）：${detail}${clusterHint}${breezeHint}`, 'failed');
   }
 
   if (req.v3) {

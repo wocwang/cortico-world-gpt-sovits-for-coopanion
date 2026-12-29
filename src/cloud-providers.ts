@@ -100,6 +100,19 @@ export function isVolcengineV3Cluster(cluster: string | undefined): boolean {
 }
 
 /**
+ * Breeze Blue 面板的模型候选：留空 = 服务端按账号自动选（实测默认走 Breeze TTS 2）。
+ * `breeze-tts-2` 与 `breeze-tts-2.6` 只支持 zh / en，多语种用 `breeze-tts-2-multilingual`。
+ */
+export const BREEZE_MODEL_IDS = [
+  'breeze-tts-2',
+  'breeze-tts-2.6',
+  'breeze-tts-2-multilingual',
+] as const;
+
+/** Breeze Blue 里已确认只支持中/英的模型；显式选了它们又传其它语种时提前明确报错。 */
+export const BREEZE_ZH_EN_MODELS: readonly string[] = ['breeze-tts-2', 'breeze-tts-2.6'];
+
+/**
  * 内置厂商。第 1 批只放能直接拿到 WAV 的几家；其余在后续批次补，未核实的标 unsupported。
  */
 export const CLOUD_PROVIDERS: readonly CloudProviderSpec[] = [
